@@ -1,0 +1,46 @@
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+const PDFS = join(process.env.PAPERPATH_E2E_HOME!, "pdfs");
+
+async function token(page: Page): Promise<string> {
+  return page.locator('meta[name="paperpath-token"]').getAttribute("content").then((t) => t ?? "");
+}
+
+test("library: empty state, import a PDF, highlight in the reader, and it survives a reload", async ({ page }) => {
+  await page.goto("/library");
+  // keep the run offline and fast: no embedding model download
+  const t = await token(page);
+  const s = await (await page.request.get("/api/settings/reader", { headers: { "x-paperpath-token": t } })).json();
+  await page.request.put("/api/settings/reader", { headers: { "x-paperpath-token": t }, data: { ...s, embedding_backend: "off" } });
+
+  await expect(page.getByRole("heading", { name: "Your library is empty" })).toBeVisible();
+  await page.locator('input[type="file"][accept]').first().setInputFiles(join(PDFS, "gridpool.pdf"));
+  await expect(page.getByText(/Added 1 paper/)).toBeVisible();
+
+  const row = page.getByRole("list", { name: "Papers" }).getByRole("listitem").first();
+  await expect(row.getByText(/GridPool: Shared-Feature Region Pooling/)).toBeVisible({ timeout: 60_000 });
+  await row.getByRole("link", { name: "Read" }).click({ timeout: 60_000 });
+
+  await expect(page).toHaveURL(/\/read\/\d+$/);
+  const span = page.locator(".textLayer span", { hasText: /^Region-based detectors/ }).first();
+  await expect(span).toBeVisible({ timeout: 20_000 });
+  const box = (await span.boundingBox())!;
+  await page.mouse.move(box.x + 1, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+
+  const menu = page.getByRole("dialog", { name: "Selection" });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /Explain/ })).toBeDisabled();
+  await menu.getByRole("menuitem", { name: /Highlight/ }).click();
+
+  const notes = page.getByRole("list", { name: "Annotations" });
+  await expect(notes.getByText(/Region-based/)).toBeVisible();
+  await expect(page.locator(".pp-hl")).toHaveCount(1);
+
+  await page.reload();
+  await expect(page.locator(".pp-hl")).toHaveCount(1, { timeout: 20_000 });
+  await expect(page.getByRole("list", { name: "Annotations" }).getByText(/Region-based/)).toBeVisible();
+});

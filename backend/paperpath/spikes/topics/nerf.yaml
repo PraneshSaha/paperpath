@@ -1,0 +1,15 @@
+slug: nerf
+title: Neural radiance fields
+core_query: neural radiance fields view synthesis
+aliases: [NeRF, neural scene representation]
+subtopics: [volume rendering, positional encoding, anti-aliasing, fast training with hash grids, gaussian splatting]
+landmarks:
+  - "NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis"
+  - "Mip-NeRF: A Multiscale Representation for Anti-Aliasing Neural Radiance Fields"
+  - "Instant Neural Graphics Primitives with a Multiresolution Hash Encoding"
+  - "3D Gaussian Splatting for Real-Time Radiance Field Rendering"
+must_include:
+  - "NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis"
+  - "Instant Neural Graphics Primitives with a Multiresolution Hash Encoding"
+  - "3D Gaussian Splatting for Real-Time Radiance Field Rendering"
+depth: standard

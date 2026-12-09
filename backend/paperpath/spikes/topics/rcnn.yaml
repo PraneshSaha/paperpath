@@ -1,0 +1,16 @@
+slug: rcnn
+title: R-CNN and region-based object detection
+core_query: region-based convolutional object detection
+aliases: [two-stage object detector, region proposal network]
+subtopics: [region proposals, RoI pooling, feature pyramids, instance segmentation, detection transformers]
+landmarks:
+  - "Rich feature hierarchies for accurate object detection and semantic segmentation"
+  - "Fast R-CNN"
+  - "Faster R-CNN: Towards Real-Time Object Detection with Region Proposal Networks"
+  - "Mask R-CNN"
+must_include:
+  - "Rich feature hierarchies for accurate object detection and semantic segmentation"
+  - "Fast R-CNN"
+  - "Faster R-CNN"
+  - "Mask R-CNN"
+depth: standard

@@ -1,0 +1,40 @@
+# Fictional fixture papers for prompt previews, snapshot tests and Spike A probes.
+# Deliberately invented (not real papers), so answers can be checked exactly and nothing is copied.
+gridpool:
+  title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection"
+  year: 2016
+  abstract: >
+    Region-based detectors run a convolutional network once per candidate region, which makes them slow.
+    We propose GridPool, which computes one feature map for the whole image and pools a fixed 6x6 grid
+    of features for every candidate region from that shared map. A single network then classifies each
+    region and refines its box. GridPool trains in one stage with a multi-task loss and is 14 times
+    faster at test time than per-region feature extraction, at equal accuracy on the Harbor-20 benchmark.
+  sections: [Introduction, Related work, GridPool, Multi-task training, Experiments, Limitations, Conclusion]
+  pages:
+    - page: 1
+      text: >
+        GridPool: Shared-Feature Region Pooling for Fast Object Detection. Mira Okafor (Northlake Institute),
+        Tomas Lindqvist (Northlake Institute), Ana Ferreira (Vale University). 2016.
+        1 Introduction. Detectors that extract features separately for each of roughly 2000 candidate
+        regions spend most of their time repeating the same convolutions. Our key contributions are:
+        (1) GridPool, a layer that pools a fixed-size grid from a shared feature map for any region;
+        (2) single-stage training with a joint classification and box-regression loss;
+        (3) a 14x test-time speed-up with no loss in mean precision on Harbor-20.
+    - page: 2
+      text: >
+        3 GridPool. Given a candidate region of size h x w on the shared feature map, GridPool divides it into
+        a 6 x 6 grid of cells, each about h/6 x w/6, and max-pools the features inside each cell. The output is
+        always 6 x 6 x C regardless of the region's size, so a fixed fully connected head can follow.
+        Gradients flow back only to the feature-map cells that won the max in each grid cell.
+    - page: 3
+      text: >
+        4 Multi-task training. Each sampled region has a class label and a target box. The loss is the sum of
+        a softmax classification loss and a smooth L1 loss on the four box offsets, the latter only for
+        foreground regions. Training uses mini-batches of 2 images and 64 regions per image, so regions from
+        the same image share computation in both the forward and the backward pass.
+    - page: 4
+      text: >
+        5 Experiments. On Harbor-20, GridPool reaches 66.1 mean precision versus 66.0 for per-region features,
+        while test time drops from 9.8 s to 0.7 s per image (excluding proposal generation). 6 Limitations.
+        Candidate regions still come from an external proposal method, which now dominates run time; learning
+        the proposals inside the network is left for future work.

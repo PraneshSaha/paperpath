@@ -1,0 +1,234 @@
+#!/bin/zsh
+# M0 acceptance scenarios (docs/testing/M0-scenarios.md), driven through a real browser.
+# Usage: m0.sh <section>   sections: A B C D E F1 F2 F3 R F4  (R = after a server restart)
+# Safety: fake keys only. The fake OpenAI key targets an unreachable localhost URL. The fake S2 key is
+# never tested. No OpenAlex email is set while a build runs.
+set -u
+source "${0:A:h}/lib.sh"
+pickl() { $AB select "$1" "$2" --by label >/dev/null 2>&1 || echo "  (select failed: $1=$2)"; sleep $PAUSE; }
+SEC=${1:?section}
+
+case $SEC in
+A)
+  go /
+  check A1 "shell, nav and first-run state" '
+    const nav = txt("nav[aria-label=Main]");
+    const want = ["New path","Today","Paths","Library","Review","Preferences","Now reading"];
+    const miss = want.filter(w => !nav.toLowerCase().includes(w.toLowerCase()));
+    const ok = !miss.length && nav.includes("No AI provider yet") && (await waitFor(()=>nav.includes("live") || txt("nav[aria-label=Main]").includes("live")));
+    return [ok, miss.length ? "missing "+miss : "nav complete, no provider, live"];'
+  shot A1-shell
+  for pair in "/:M4" "/paths:M3" "/library:M1" "/review:M4" "/paths/new:M3" "/preferences/compute:M5" "/preferences/habit:M4"; do
+    p=${pair%%:*}; m=${pair##*:}; go $p
+    check A2 "placeholder $p names $m" "const l = await waitFor(()=>txt('main .label')); return [l === 'COMING IN $m' || l === 'Coming in $m', l || 'no panel'];"
+  done
+  n=$(page_errors); shcheck A2 "no page errors while navigating" $([ "$n" = 0 ] && echo 1 || echo 0) "$n uncaught errors"
+  go /nope
+  check A3 "unknown URL → not-found page with a way back" '
+    const t = await waitFor(()=>txt("main")); const a = qa("main a").find(x=>x.getAttribute("href")==="/");
+    return [t.includes("Page not found") && !!a, t.slice(0,80)];'
+  shot A3-notfound
+  $AB find text "Go to Today" click >/dev/null 2>&1; sleep 1
+  check A3 "…and the link goes home" 'return [location.pathname === "/", location.pathname];'
+  for pair in "/preferences/roles:Preferences" "/paths/spike:Spike B: deterministic path builder"; do
+    p=${pair%%:*}; h=${pair#*:}; go $p
+    check A4 "deep link $p renders" "const h = await waitFor(()=>txt('h1')); return [h === '$h', h];"
+  done
+  check A5 "API needs the token; header works" '
+    const tok = q("meta[name=paperpath-token]").content; const st = async (u,o)=>(await fetch(u,o)).status;
+    const r = {none: await st("/api/settings"), header: await st("/api/settings",{headers:{"x-paperpath-token":tok}}),
+      wrong: await st("/api/settings",{headers:{"x-paperpath-token":"nope"}}),
+      put: await st("/api/settings",{method:"PUT",headers:{"content-type":"application/json"},body:"{}"})};
+    return [r.none===403 && r.header===200 && r.wrong===403 && r.put===403, JSON.stringify(r)];'
+  check A6 "?t= token refused outside events/files" '
+    const tok = q("meta[name=paperpath-token]").content; const s = (await fetch("/api/settings?t="+tok)).status;
+    return [s === 403, "status "+s];'
+  ;;
+
+B)
+  go /preferences/providers
+  check B1 "empty state recommends an Anthropic API key" 'const t = await waitFor(()=>txt("main [class*=rounded]")); return [/No AI provider yet/.test(t) && /Anthropic API key/.test(t), t.slice(0,120)];'
+  btn "+ Add provider"
+  check B1 "add form pre-selects API key" 'return [q("#pv-kind")?.value === "api", q("#pv-kind")?.selectedOptions[0]?.text];'
+  shot B1-form-default
+  # B2: Claude Code (subscription)
+  pick "#pv-kind" claude_code
+  check B2 "subscription warning + no default checkbox" '
+    const n = txt("[role=note]"); const link = q("[role=note] a")?.href ?? "";
+    const cb = qa("label").some(l=>/Make this the default/.test(l.innerText));
+    return [/Not recommended: subscription login/.test(n) && link.includes("agent-sdk") && !cb, n.slice(0,90)+" | link "+link];'
+  shot B2-terms-warning
+  btn "Add provider"
+  check B2 "added as non-default, marked subscription" '
+    const c = await waitFor(()=>card("Claude Code")); const btns = qa("[data-testid=\"provider-Claude Code\"] button").map(b=>norm(b.innerText));
+    return [/subscription login/.test(c) && !isDefault("Claude Code") && !btns.includes("Make default"), "default badge: "+isDefault("Claude Code")+"; buttons: "+btns.join(",")];'
+  check B2 "no-default callout + sidebar badge" '
+    const t = txt("main"); const side = txt("nav[aria-label=Main]");
+    return [t.includes("No default provider") && side.includes("No default provider"), "sidebar: "+side.slice(-40)];'
+  # B3
+  cardbtn "Claude Code" Test
+  check B3 "Claude Code test: connected + full capability" '
+    const c = await waitFor(()=>/connected|✗/.test(card("Claude Code")) && card("Claude Code"), 90000);
+    return [!!c && /tools \+ structured output OK/.test(c), (c||"timeout").slice(0,140)];'
+  shot B3-claude-tested
+  # B8: dev fake API provider becomes the default
+  btn "+ Add provider"
+  pick "#pv-provider" test; fill "#pv-name" "Fake API"; fill "#pv-model" "test-model"
+  btn "Add provider"
+  check B8 "first API-key provider becomes default" 'await waitFor(()=>card("Fake API")); return [isDefault("Fake API"), "defaults: "+defaults()];'
+  cardbtn "Fake API" Test
+  check B8 "fake API test: full capability" 'const c = await waitFor(()=>/connected|✗/.test(card("Fake API")) && card("Fake API"), 30000); return [!!c && /structured output OK/.test(c), (c||"timeout").slice(0,120)];'
+  check B8 "sidebar shows the default" 'const s = txt("nav[aria-label=Main]"); return [s.includes("Fake API"), s.slice(-50)];'
+  # B4: Ollama
+  btn "+ Add provider"; pick "#pv-kind" ollama; btn "Add provider"
+  check B4 "empty model is caught inline" 'const a = await waitFor(()=>txt("form [role=alert]")); return [a === "Pick or type an Ollama model.", a];'
+  check B4 "local models offered as suggestions" 'const n = qa("#ollama-models option").length; return [n > 0, n+" models"];'
+  fill "#pv-model" "qwen3:1.7b"; btn "Add provider"
+  cardbtn "Ollama" Test
+  check B4 "small model tests as limited, not broken" 'const c = await waitFor(()=>/connected|✗/.test(card("Ollama")) && card("Ollama"), 120000); return [!!c && /limited/.test(c), (c||"timeout").slice(0,120)];'
+  # B5: unreachable Ollama
+  btn "+ Add provider"; pick "#pv-kind" ollama
+  fill "#pv-name" "Ollama bad URL"; fill "#pv-model" "qwen3:1.7b"; fill "#pv-url" "http://127.0.0.1:9"; btn "Add provider"
+  cardbtn "Ollama bad URL" Test
+  check B5 "unreachable endpoint fails readably" 'const c = await waitFor(()=>/connected|✗/.test(card("Ollama bad URL")) && card("Ollama bad URL"), 60000); return [!!c && /✗/.test(c) && !/Traceback/.test(c), (c||"timeout").slice(0,120)];'
+  shot B5-ollama
+  # B6: Codex form only
+  btn "+ Add provider"; pick "#pv-kind" codex
+  check B6 "Codex: subscription warning + login explanation" 'const t = txt("form"); return [/Not recommended: subscription login/.test(t) && /codex (logout|login)/.test(t), t.slice(0,160)];'
+  shot B6-codex
+  btn "Cancel"
+  # B7: API key validation, then a fake key aimed at an unreachable local URL
+  btn "+ Add provider"; pick "#pv-provider" openai; btn "Add provider"
+  check B7 "model required" 'const a = await waitFor(()=>txt("form [role=alert]")); return [a === "Enter a model name.", a];'
+  fill "#pv-model" "gpt-5"; btn "Add provider"
+  check B7 "key required" 'const a = await waitFor(()=>txt("form [role=alert]")); return [a === "An API key is required.", a];'
+  fill "#pv-name" "OpenAI fake"; fill "#pv-key" "sk-test-fake-0000"; fill "#pv-url" "http://127.0.0.1:9"; btn "Add provider"
+  check B7 "added; key stored in the keychain, not shown" 'const c = await waitFor(()=>card("OpenAI fake")); return [/key in OS keychain/.test(c) && !/sk-test/.test(document.body.innerText), c.slice(0,100)];'
+  cardbtn "OpenAI fake" Test
+  check B7 "fake key test fails readably" 'const c = await waitFor(()=>/connected|✗/.test(card("OpenAI fake")) && card("OpenAI fake"), 60000); return [!!c && /✗/.test(c), (c||"timeout").slice(0,140)];'
+  check B11 "API refuses making a subscription provider default" '
+    const tok = q("meta[name=paperpath-token]").content; const ps = await (await fetch("/api/providers",{headers:{"x-paperpath-token":tok}})).json();
+    const cc = ps.find(p=>p.kind==="claude_code"); const r = await fetch("/api/providers/"+cc.id,{method:"PATCH",headers:{"x-paperpath-token":tok,"content-type":"application/json"},body:JSON.stringify({is_default:true})});
+    return [r.status === 422, "status "+r.status];'
+  shot B-providers
+  ;;
+
+C)
+  go /preferences/roles
+  pickl "#role-reader_qa" "Ollama · qwen3:1.7b"
+  check C1 "routing saved toast" 'const t = await waitFor(()=>txt("[role=status]"), 4000); return [t === "Routing saved", t || "no toast"];'
+  check C1 "reader_qa shows the limited warning" 'const r = q("#role-reader_qa").closest("tr"); return [/limited/.test(norm(r.innerText)), norm(r.innerText).slice(0,120)];'
+  pickl "#role-socratic" "Claude Code"
+  check C1b "socratic → Claude Code shows the subscription pill" 'await sleep(500); const r = q("#role-socratic").closest("tr"); return [/subscription login/.test(norm(r.innerText)), norm(r.innerText).slice(0,120)];'
+  pickl "#role-grader" "OpenAI fake · gpt-5"
+  check C2 "failed provider flagged" 'await sleep(500); const r = q("#role-grader").closest("tr"); return [/last test failed/.test(norm(r.innerText)), norm(r.innerText).slice(0,120)];'
+  pickl "#role-path_builder" "Fake API · test-model"
+  shot C-roles
+  go /preferences/roles
+  check C3 "routing persists after reload" '
+    await waitFor(()=>q("#role-reader_qa"));
+    const v = (id)=>q(id).selectedOptions[0].text;
+    const got = [v("#role-reader_qa"), v("#role-socratic"), v("#role-grader"), v("#role-path_builder")];
+    return [got[0].startsWith("Ollama") && got[1].startsWith("Claude Code") && got[2].startsWith("OpenAI fake") && got[3].startsWith("Fake API"), got.join(" | ")];'
+  pickl "#role-reader_qa" "Default (Fake API)"
+  check C4 "back to Default clears the warning" 'await sleep(600); const r = q("#role-reader_qa").closest("tr"); return [!/limited|failed|not tested/.test(norm(r.innerText)), norm(r.innerText).slice(0,100)];'
+  # B9 / B10 / C2b / B11 / B12 (need the routing above)
+  go /preferences/providers
+  cardbtn "Ollama" Edit; fill "#pv-name" "Ollama local"; btn "Save"
+  check B9 "rename keeps the saved test result" 'const c = await waitFor(()=>card("Ollama local")); return [/limited/.test(c), c.slice(0,100)];'
+  cardbtn "Ollama local" Edit; fill "#pv-model" "qwen3.5:0.8b"; btn "Save"
+  check B10 "model change clears the stale test result" 'await sleep(800); const c = card("Ollama local"); return [/qwen3.5:0.8b/.test(c) && !/connected|✗/.test(c), c.slice(0,100)];'
+  go /preferences/roles
+  pickl "#role-impl" "Ollama local · qwen3.5:0.8b"
+  check C2 "never-tested provider shows not tested" 'await sleep(500); const r = q("#role-impl").closest("tr"); return [/not tested/.test(norm(r.innerText)), norm(r.innerText).slice(0,100)];'
+  go /preferences/providers
+  cardbtn "Ollama local" "Make default"
+  check B11 "default moves; sidebar follows" '
+    const ok = await waitFor(()=>isDefault("Ollama local") && !isDefault("Fake API"));
+    const s = txt("nav[aria-label=Main]"); return [!!ok && s.includes("Ollama local"), "sidebar: "+s.slice(-45)];'
+  cardbtn "Ollama local" Remove
+  check B12 "removing the default promotes the next API/Ollama provider" '
+    const d = await waitFor(()=>!card("Ollama local") && defaults().length===1 && defaults());
+    return [!!d && d[0] !== "Claude Code", "new default: "+(d ? d[0] : "none")];'
+  go /preferences/roles
+  check B12 "role routed to the removed provider falls back to Default" 'await waitFor(()=>q("#role-impl")); const v = q("#role-impl").value; return [v === "", "impl = "+(q("#role-impl").selectedOptions[0].text)];'
+  shot C-after-remove
+  ;;
+
+R)
+  go /preferences/providers
+  check B13 "providers, default, test results and keys survive a restart" '
+    await waitFor(()=>card("OpenAI fake"));
+    const all = qa("[data-testid^=provider-]").map(e=>norm(e.innerText));
+    const cc = card("Claude Code"), oa = card("OpenAI fake");
+    const def = defaults();
+    return [all.length === 4 && /structured output OK/.test(cc) && /key in OS keychain/.test(oa) && def.length === 1, all.length+" providers; default: "+def];'
+  ;;
+
+D)
+  go /preferences/data-sources
+  check D1 "fresh: keyless + email not set" 'const t = await waitFor(()=>txt("main")); return [/not set · keyless/.test(t) && /OpenAlex contact email not set/.test(t), "ok"];'
+  btn "Test"
+  check D1 "keyless S2 test is green or amber, never red" '
+    const p = await waitFor(()=>{ const s = qa("#s2-h ~ * , section *").length; const t = txt("[role=region]"); return /keyless \(shared pool\)|rate-limited|✗/.test(t) && t; }, 20000);
+    return [!!p && !/✗/.test(p), (p||"timeout").match(/(✓[^|]*|reachable[^.]*|✗[^.]*)/)?.[0] ?? (p||"").slice(-80)];'
+  fill "#s2-key" "fake-s2-key-000000000000"; btn "Save key"
+  check D2 "fake S2 key saved and masked" 'const t = await waitFor(()=>/set · /.test(txt("main")) && txt("main")); return [!!t && /set · fake…0000/.test(t) && !q("#s2-key").value, (t||"").match(/set · \S+/)?.[0] ?? "not set"];'
+  shot D2-key-masked
+  btn "Remove key"
+  check D2 "removing the key returns to keyless" 'const t = await waitFor(()=>/not set · keyless/.test(txt("main"))); return [!!t, t ? "keyless" : txt("main").slice(0,80)];'
+  fill "#oa-email" "notanemail"; btn "Save email"
+  check D3 "invalid email rejected inline, nothing saved" 'const a = txt("[role=region]:nth-of-type(2) [role=alert]") || qa("[role=alert]").map(e=>e.innerText).join(" / "); return [/look like an email/.test(a) && /not set/.test(txt("main")), a];'
+  fill "#oa-email" "test@example.org"; btn "Save email"
+  go /preferences/data-sources
+  check D4 "valid email persists across reload" 'const t = await waitFor(()=>txt("main")); return [/OpenAlex contact email set/.test(t) && q("#oa-email").value === "test@example.org", q("#oa-email")?.value];'
+  btn "Remove"
+  check D4 "remove clears it" 'const t = await waitFor(()=>/OpenAlex contact email not set/.test(txt("main"))); return [!!t, t ? "cleared" : "still set"];'
+  ;;
+
+E)
+  go /preferences/agents
+  check E1 "four probes listed with versions" 'const li = await waitFor(()=>qa("ul[aria-label=Agents] li").length===4 && qa("ul[aria-label=Agents] li")); return [!!li, li ? li.map(l=>norm(l.innerText)).join(", ") : "not 4"];'
+  $AB find text "probe_tools" click >/dev/null 2>&1; sleep 1
+  check E2 "probe_tools shows deps, output and rendered prompt" '
+    const t = await waitFor(()=>/Instructions/.test(txt("main")) && txt("main").includes("probe_tools") && txt("main"));
+    const pre = qa("main pre").map(e=>e.innerText);
+    return [!!t && /Deps/.test(t) && pre.length===2 && pre[0].length>40, (pre[0]||"").slice(0,70)];'
+  shot E2-probe-tools
+  ;;
+
+F1|F2)
+  go /paths/spike
+  check F1 "keyless warning on Spike B" 'const t = await waitFor(()=>txt("[role=note]")); return [/No Semantic Scholar key/.test(t), t.slice(0,70)];'
+  pickl "#spike-topic" "RLHF"; btn "Build path"
+  check F2 "live log appears" 'const l = await waitFor(()=>/building|picked up|finding/.test(txt("main pre")) && txt("main pre"), 20000); return [!!l, (l||"no log").slice(0,90)];'
+  btn "Cancel"
+  check F2 "cancel → cancelled; Build enabled again" '
+    const ok = await waitFor(()=>/cancelled/.test(txt("main")) && !q("button[disabled]"), 20000);
+    return [!!ok, txt("main").match(/(queued|running|cancelled|failed|succeeded)/)?.[0] ?? "?"];'
+  shot F2-cancelled
+  ;;
+
+F3)
+  go /paths/spike
+  pickl "#spike-topic" "R-CNN and region-based detection"; btn "Build path"
+  check F3 "R-CNN build finishes (keyless; may be rate-limited)" '
+    const st = await waitFor(()=>/succeeded|failed/.test(txt("main")) && txt("main").match(/succeeded|failed/)[0], 600000);
+    return [st === "succeeded", st ? st+": "+(txt("main [role=alert]")||"").slice(0,150) : "still running after 10 min"];'
+  check F3 "spine in year order with R-CNN → Fast → Faster" '
+    const titles = qa("main b.font-paper").map(b=>b.innerText); if(!titles.length) return [false, "no spine (build did not succeed)"];
+    const i = (s)=>titles.findIndex(t=>t.toLowerCase().startsWith(s));
+    const a=i("rich feature hierarchies"), b=i("fast r-cnn"), c=i("faster r-cnn");
+    return [a>=0 && b>a && c>b, titles.slice(0,6).join(" → ")];'
+  shot F3-spine
+  ;;
+
+F4)
+  go /paths/spike
+  check F4 "job interrupted by the restart resumed on its own" '
+    const tok = q("meta[name=paperpath-token]").content;
+    const j = await waitFor(async()=>{ const js = await (await fetch("/api/jobs",{headers:{"x-paperpath-token":tok}})).json(); const x = js[0]; return x && x.status !== "queued" && x; }, 30000);
+    const ev = j ? await (await fetch("/api/jobs/"+j.id,{headers:{"x-paperpath-token":tok}})).json() : null;
+    return [!!j && ["running","succeeded","failed"].includes(j.status) && j.started_at !== null, j ? j.status+" · "+(j.error||"").slice(0,100) : "no job"];'
+  ;;
+esac

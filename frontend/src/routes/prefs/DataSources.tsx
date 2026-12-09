@@ -1,0 +1,132 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useToast } from "../../components/toast";
+import { Button } from "../../components/ui/button";
+import { Card, CardHeader } from "../../components/ui/card";
+import { ErrorText, Field } from "../../components/ui/field";
+import { BusyPill, Pill } from "../../components/ui/pill";
+import { QueryState } from "../../components/ui/state";
+import { Toolbar } from "../../components/ui/toolbar";
+import { get, post, put, type DataSources as DS } from "../../lib/api";
+
+interface S2Test {
+  ok: boolean;
+  has_key: boolean;
+  detail?: string;
+  error?: string;
+  rate_limited?: boolean;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function DataSources() {
+  const qc = useQueryClient();
+  const toast = useToast((s) => s.show);
+  const ds = useQuery({ queryKey: ["data-sources"], queryFn: () => get<DS>("/settings/data-sources") });
+  const [key, setKey] = useState("");
+  const [email, setEmail] = useState<string | null>(null);
+  const [test, setTest] = useState<S2Test | "running" | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (body: Record<string, unknown>) => put<DS>("/settings/data-sources", body),
+    onSuccess: (data) => {
+      qc.setQueryData(["data-sources"], data);
+      setKey("");
+      setEmail(null);
+      setTest(null);
+      toast("Saved");
+    },
+  });
+  async function runTest() {
+    setTest("running");
+    try {
+      setTest(await post<S2Test>("/settings/data-sources/test-s2"));
+    } catch (e) {
+      setTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  if (!ds.data) return <QueryState pending={ds.isPending} error={ds.error}>{null}</QueryState>;
+  const masked = ds.data.s2_key_masked;
+  return (
+    <div className="flex flex-col gap-3">
+      <Card aria-labelledby="s2-h" role="region">
+        <CardHeader
+          title={<h2 id="s2-h">Semantic Scholar API key</h2>}
+          badges={masked ? <Pill tone="good">set · {masked}</Pill> : <Pill tone="warn">not set · keyless</Pill>}
+        />
+        <p className="text-[13px] text-muted">
+          Optional. Without a key, PaperPath shares Semantic Scholar's public pool at about 1 request every 3 s and often gets
+          rate-limited, so a path build can take several minutes. With a key it runs at 1 request/s. The key is stored in your OS keychain.
+        </p>
+        <Field label={masked ? "Replace key" : "Key"} htmlFor="s2-key">
+          <input id="s2-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
+        </Field>
+        <Toolbar>
+          <Button variant="primary" disabled={!key.trim() || save.isPending} onClick={() => save.mutate({ s2_key: key.trim() })}>
+            Save key
+          </Button>
+          <Button onClick={runTest} disabled={test === "running"}>
+            Test
+          </Button>
+          {masked && (
+            <Button variant="danger" onClick={() => save.mutate({ s2_key: "" })}>
+              Remove key
+            </Button>
+          )}
+          {test === "running" && <BusyPill>testing…</BusyPill>}
+          {test &&
+            test !== "running" &&
+            (test.ok ? (
+              <Pill tone="good">✓ {test.detail}</Pill>
+            ) : test.rate_limited ? (
+              <Pill tone="warn" wrap>
+                {test.error}
+              </Pill>
+            ) : (
+              <Pill tone="bad" wrap>
+                ✗ {test.error}
+              </Pill>
+            ))}
+        </Toolbar>
+      </Card>
+      <Card aria-labelledby="oa-h" role="region">
+        <CardHeader
+          title={<h2 id="oa-h">OpenAlex contact email</h2>}
+          badges={ds.data.openalex_email ? <Pill tone="good">set</Pill> : <Pill tone="warn">not set</Pill>}
+        />
+        <p className="text-[13px] text-muted">
+          Optional. OpenAlex serves requests that include a contact email from its faster "polite pool" (10 requests/s instead of
+          3). It is sent to OpenAlex only, and only when you set it.
+        </p>
+        <Field label="Email" htmlFor="oa-email">
+          <input id="oa-email" type="email" value={email ?? ds.data.openalex_email ?? ""} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+        {emailError && <p role="alert" className="text-[13px] text-bad">{emailError}</p>}
+        <Toolbar>
+          <Button
+            variant="primary"
+            disabled={email === null || !email.trim()}
+            onClick={() => {
+              const v = email?.trim() ?? "";
+              if (!EMAIL_RE.test(v)) return setEmailError("That doesn't look like an email address (name@domain.org).");
+              setEmailError(null);
+              save.mutate({ openalex_email: v });
+            }}
+          >
+            Save email
+          </Button>
+          {ds.data.openalex_email && (
+            <Button variant="danger" onClick={() => save.mutate({ clear_openalex_email: true })}>
+              Remove
+            </Button>
+          )}
+        </Toolbar>
+      </Card>
+      <ErrorText error={save.error} />
+      <p className="text-xs text-muted">
+        Terminal equivalents: <code className="font-mono">paperpath config set s2-key</code> (prompts, never echoed) and{" "}
+        <code className="font-mono">paperpath config set openalex-email you@example.org</code>.
+      </p>
+    </div>
+  );
+}

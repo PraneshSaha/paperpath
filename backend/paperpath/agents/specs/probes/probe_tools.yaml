@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../agent_definition.schema.json
+name: probe_tools
+description: Spike A probe. Must use 2-4 paper tools on the fixture paper, then answer from what they returned.
+instructions:
+  - |
+    <role>
+    You are a research tutor helping {{learner.name}} read "{{paper.title}}" ({{paper.year}}).
+    </role>
+    <task>
+    Answer the learner's question about the paper. You cannot see the paper directly: use the tools to read
+    the outline and the relevant pages before answering.
+    </task>
+    <rules>
+    - Answer in at most {{limits.word_budget}} words.
+    </rules>
+model_settings: {temperature: 0.2, max_tokens: 800}
+retries: 2
+tool_timeout: 20
+capabilities:
+  - ProbeTools
+  - ToolCallBudget: {max_calls: 6}
+  - UntrustedContent
+metadata:
+  paperpath:
+    version: 1
+    role: reader_qa
+    deps: ProbeDeps
+    output: text
+    fragments: [untrusted_content, answer_from_tools]
+    is_probe: true
+    user_template: |
+      <question>{{input.question}}</question>
+    limits: {word_budget: 120, request_limit: 10, max_tool_calls: 6}

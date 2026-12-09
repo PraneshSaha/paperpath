@@ -1,0 +1,137 @@
+"""Step 7: ordering — prerequisite DAG from citation edges (M0), spine between anchors, branches."""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass, field
+
+import networkx as nx
+
+from paperpath.pathbuilder.pool import Pool
+from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, TopicSpec
+
+
+@dataclass
+class Ordered:
+    spine: list[str]
+    branches: dict[str, str]  # node → spine node it hangs off (latest spine prereq, or first dependent)
+    stages: list[list[str]]  # spine segments
+    dag: nx.DiGraph  # prereq → dependent, transitively reduced
+    order: list[str] = field(
+        default_factory=list
+    )  # full reading order (spine with branches after their parent)
+    removed_cycle_edges: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _year(pool: Pool, k: str) -> int:
+    return pool.cands[k].rec.year or 0
+
+
+def prereq_dag(pool: Pool, nodes: list[str]) -> tuple[nx.DiGraph, list[tuple[str, str]]]:
+    s = set(nodes)
+    g = nx.DiGraph()
+    g.add_nodes_from(nodes)
+    for citing, cited in pool.graph.edges:
+        if citing in s and cited in s:
+            g.add_edge(cited, citing)  # read the cited paper first
+    removed = []
+    while True:
+        try:
+            cyc = nx.find_cycle(g)
+        except nx.NetworkXNoCycle:
+            break
+        # break by year: drop the edge whose prerequisite is the newest
+        u, v = max(((u, v) for u, v, *_ in cyc), key=lambda e: (_year(pool, e[0]), -_year(pool, e[1])))
+        g.remove_edge(u, v)
+        removed.append((u, v))
+    red = nx.transitive_reduction(g)
+    red.add_nodes_from(g.nodes)
+    return red, removed
+
+
+def _best_chain(g: nx.DiGraph, pool: Pool, src: str, dst: str, max_inner: int) -> list[str] | None:
+    """Max total-score path src→dst with ≤ max_inner inner nodes (None if dst unreachable)."""
+    if not nx.has_path(g, src, dst):
+        return None
+    between = (nx.descendants(g, src) & nx.ancestors(g, dst)) | {src, dst}
+    sub = g.subgraph(between)
+    topo = list(nx.topological_sort(sub))
+    best: dict[tuple[str, int], tuple[float, list[str]]] = {(src, 0): (0.0, [src])}
+    for u in topo:
+        for n in range(max_inner + 1):
+            if (u, n) not in best:
+                continue
+            sc, path = best[(u, n)]
+            for v in sub.successors(u):
+                nn = n + (0 if v == dst else 1)
+                if nn > max_inner:
+                    continue
+                cand = (sc + pool.cands[v].score, [*path, v])
+                if (v, nn) not in best or cand[0] > best[(v, nn)][0]:
+                    best[(v, nn)] = cand
+    ends = [best[(dst, n)] for n in range(max_inner + 1) if (dst, n) in best]
+    return max(ends, key=lambda t: t[0])[1] if ends else None
+
+
+def order(pool: Pool, spec: TopicSpec, selected: list[str]) -> Ordered:
+    spine_max, _ = DEPTH_BUDGET[spec.depth]
+    dag, removed = prereq_dag(pool, selected)
+    yr = {k: _year(pool, k) for k in selected}
+    anchors = [a for a in pool.anchors if a in dag]
+    if not anchors:  # no landmarks: the best-scoring non-frontier paper anchors the spine
+        anchors = [max(selected, key=lambda k: pool.cands[k].score)]
+    topo_rank = {
+        k: i for i, k in enumerate(nx.lexicographical_topological_sort(dag, key=lambda k: (yr[k], k)))
+    }
+    anchors.sort(key=lambda k: topo_rank[k])
+    inner_budget = max(0, spine_max - len(anchors))
+    gaps = max(1, len(anchors) - 1)
+    spine: list[str] = [anchors[0]]
+    for a, b in itertools.pairwise(anchors):
+        chain = _best_chain(dag, pool, a, b, max(0, inner_budget // gaps)) or [a, b]
+        spine.extend(chain[1:])
+    # frontier tail: best-scoring descendant chain of the last anchor, using the remaining budget
+    left = spine_max - len(spine)
+    if left > 0:
+        desc = [k for k in nx.descendants(dag, spine[-1]) if k not in spine]
+        tail: list[str] = []
+        for k in sorted(desc, key=lambda k: topo_rank[k]):
+            if len(tail) >= min(left, 3):
+                break
+            if not tail or nx.has_path(dag, tail[-1], k):
+                tail.append(k)
+        spine.extend(tail)
+    spine_idx = {k: i for i, k in enumerate(spine)}
+    branches: dict[str, str] = {}
+    prelude: set[str] = set()
+    # topo order so a branch's own non-spine prerequisites already have a parent
+    for k in sorted((k for k in selected if k not in spine_idx), key=lambda k: topo_rank[k]):
+        anc = nx.ancestors(dag, k)
+        pre = [s for s in anc if s in spine_idx] + [branches[a] for a in anc if a in branches]
+        if pre:
+            branches[k] = max(pre, key=lambda s: spine_idx[s])
+            continue
+        later = [s for s in nx.descendants(dag, k) if s in spine_idx]
+        if later:  # a prerequisite of the spine with nothing before it: prelude to its first dependent
+            branches[k] = min(later, key=lambda s: spine_idx[s])
+            prelude.add(k)
+        else:  # unrelated by citation: hang it off the latest spine paper not newer than it
+            older = [s for s in spine if yr[s] <= yr[k]]
+            branches[k] = older[-1] if older else spine[0]
+    # stages: a new stage starts at each anchor
+    stages: list[list[str]] = []
+    for k in spine:
+        if not stages or (k in anchors and stages[-1]):
+            stages.append([])
+        stages[-1].append(k)
+
+    # Reading order: a topological sort (prerequisites always first), grouped by spine position:
+    # prelude of spine[i] → spine[i] → branches of spine[i].
+    def group(k: str) -> tuple[int, int]:
+        if k in spine_idx:
+            return (2 * spine_idx[k], 0)
+        p = spine_idx[branches[k]]
+        return (2 * p - 1, topo_rank[k]) if k in prelude else (2 * p + 1, topo_rank[k])
+
+    full = list(nx.lexicographical_topological_sort(dag, key=lambda k: (*group(k), k)))
+    return Ordered(spine, branches, stages, dag, full, removed)

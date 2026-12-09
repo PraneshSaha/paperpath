@@ -1,0 +1,631 @@
+import { Link, useParams } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { useToast } from "../../components/toast";
+import { EmptyState, Kbd } from "../../components/ui/bits";
+import { Button } from "../../components/ui/button";
+import { Callout } from "../../components/ui/callout";
+import { ErrorText } from "../../components/ui/field";
+import { anchorOf, type Anchor } from "../../components/ui/popover";
+import { QueryState } from "../../components/ui/state";
+import { lib, reader, type Annotation, type CitationHit, type HighlightTag, type Rect, type ReaderBoot, type ReaderTheme } from "../../lib/library";
+import { useSSE } from "../../lib/sse";
+import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
+import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
+import { AboveLayer, BelowLayer } from "./overlays";
+import { Panel } from "./Panel";
+import { useReader } from "./store";
+import { scrollToPdf, usePdfViewer, type PageInfo } from "./usePdfViewer";
+
+const ICON = { size: 15, strokeWidth: 1.6 } as const;
+
+export function Reader() {
+  const { paperId } = useParams({ from: "/read/$paperId" });
+  const id = Number(paperId);
+  const qc = useQueryClient();
+  const boot = useQuery({ queryKey: ["reader", id], queryFn: () => reader.boot(id) });
+  // re-check while the paper is still being processed
+  useSSE(() => void qc.invalidateQueries({ queryKey: ["reader", id] }), ["library.changed"]);
+  return (
+    <QueryState pending={boot.isPending} error={boot.error}>
+      {boot.data && <ReaderBody key={boot.data.file?.id ?? "none"} boot={boot.data} />}
+    </QueryState>
+  );
+}
+
+function ReaderBody({ boot }: { boot: ReaderBoot }) {
+  const f = boot.file;
+  const qc = useQueryClient();
+  const fetchPdf = useMutation({ mutationFn: () => lib.fetch({ paper_id: boot.paper.id }), onSuccess: () => void qc.invalidateQueries() });
+  if (!f || !f.exists)
+    return (
+      <div className="wrap">
+        <BackLink />
+        <h1 className="font-paper">{boot.paper.title}</h1>
+        <EmptyState
+          title={f ? "The PDF file is missing" : "No PDF for this paper yet"}
+          actions={
+            !f && (
+              <Button variant="primary" onClick={() => fetchPdf.mutate()} disabled={fetchPdf.isPending}>
+                Get the PDF
+              </Button>
+            )
+          }
+        >
+          {f
+            ? "The file was moved or deleted. Put it back (or add it again from the Library) and your highlights will return."
+            : "PaperPath only has this paper's details. Download an open-access copy, or upload one from the Library."}
+        </EmptyState>
+        <ErrorText error={fetchPdf.error} />
+      </div>
+    );
+  return <Viewer boot={boot} fileId={f.id} />;
+}
+
+function BackLink() {
+  return (
+    <Button variant="ghost" size="sm" asChild className="self-start">
+      <Link to="/library">
+        <ArrowLeft {...ICON} /> Library
+      </Link>
+    </Button>
+  );
+}
+
+interface Pending {
+  page0: number;
+  rects: Rect[];
+  anchor: Anchor;
+  text: string;
+}
+
+function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
+  const paperId = boot.paper.id;
+  const qc = useQueryClient();
+  const toast = useToast((s) => s.show);
+  const container = useRef<HTMLDivElement>(null);
+  const { tool, tag, theme, setTool, setTag, setTheme, togglePanel } = useReader();
+  const url = useMemo(() => reader.pdfUrl(fileId), [fileId]);
+  const { pdf, error, pages, page, scale } = usePdfViewer(container, url, (boot.progress?.last_page ?? 0) + 1);
+  const pageCount = pdf?.doc.numPages ?? boot.file?.page_count ?? 0;
+  const parsing = boot.file?.parse_status === "queued" || boot.file?.parse_status === "parsing";
+  const noText = boot.file?.parse_status === "no_text";
+
+  // settings from the server: tags and theme
+  const settings = useQuery({ queryKey: ["reader-settings"], queryFn: reader.settings, initialData: undefined });
+  const tags: HighlightTag[] = settings.data?.tags ?? boot.tags;
+  useEffect(() => {
+    setTheme(settings.data?.theme ?? boot.theme);
+    if (!tags.some((t) => t.id === useReader.getState().tag)) setTag(tags[0]?.id ?? "key");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.data, boot.theme]);
+
+  // the toolbar's theme is the same preference as Preferences → Reader, so it sticks
+  const saveTheme = (t: ReaderTheme) => {
+    setTheme(t);
+    if (settings.data) {
+      const next = { ...settings.data, theme: t };
+      qc.setQueryData(["reader-settings"], next);
+      void reader.saveSettings(next).catch(() => toast("Couldn't save the theme"));
+    }
+  };
+
+  const annsQ = useQuery({ queryKey: ["annotations", paperId], queryFn: () => reader.annotations(paperId) });
+  const anns = useMemo(() => annsQ.data ?? [], [annsQ.data]);
+  const refreshAnns = useCallback(() => void qc.invalidateQueries({ queryKey: ["annotations", paperId] }), [qc, paperId]);
+  useSSE((e) => e.paper_id === paperId && refreshAnns(), ["annotations.changed"]);
+  const sections = useQuery({ queryKey: ["sections", paperId, boot.file?.parse_status], queryFn: () => reader.sections(paperId) });
+  const cites = useQuery({ queryKey: ["citations", fileId, boot.file?.parse_status], queryFn: () => reader.citations(fileId), enabled: !parsing });
+  const entryById = useMemo(() => new Map((cites.data?.entries ?? []).map((e) => [e.id, e])), [cites.data]);
+
+  const byPage = useMemo(() => {
+    const m = new Map<number, Annotation[]>();
+    for (const a of anns) if (!a.is_orphaned) m.set(a.page, [...(m.get(a.page) ?? []), a]);
+    return m;
+  }, [anns]);
+
+  // ---- popovers ----
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [openAnn, setOpenAnn] = useState<{ id: string; anchor: Anchor; edit?: boolean } | null>(null);
+  const [cite, setCite] = useState<{ hit: CitationHit; anchor: Anchor; keyboard: boolean } | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const citeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const insideCard = useRef(false);
+
+  const create = useMutation({
+    mutationFn: (body: Parameters<typeof reader.create>[1]) => reader.create(fileId, body),
+    onSuccess: (a) => {
+      qc.setQueryData<Annotation[]>(["annotations", paperId], (old) => [...(old ?? []), a]);
+      refreshAnns();
+    },
+  });
+
+  const highlight = (t: HighlightTag, note = false) => {
+    if (!pending) return;
+    const p = pending;
+    setTag(t.id);
+    create.mutate(
+      { kind: note ? "note" : "highlight", page: p.page0, rects: p.rects, tag: t.id, color: t.color },
+      {
+        onSuccess: (a) => {
+          window.getSelection()?.removeAllRanges();
+          setPending(null);
+          if (note) setOpenAnn({ id: a.id, anchor: p.anchor, edit: true });
+        },
+      },
+    );
+  };
+
+  // ---- selection → pending ----
+  const readSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    const startEl = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)?.closest<HTMLElement>(".page");
+    if (!startEl || !container.current?.contains(startEl)) return null;
+    const n = Number(startEl.dataset.pageNumber);
+    const info = pages[n];
+    if (!info) return null;
+    const pr = startEl.getBoundingClientRect();
+    const client = [...range.getClientRects()].filter((r) => contains({ left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom }, r.left + r.width / 2, r.top + r.height / 2));
+    const rel = client.map((r) => ({ left: r.left - pr.left, top: r.top - pr.top, right: r.right - pr.left, bottom: r.bottom - pr.top }));
+    const lines = mergeRects(rel, Math.min(pr.width, pr.height) * 0.08).slice(0, 200);
+    if (!lines.length) return null;
+    const u = union(client.map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })))!;
+    return { page0: n - 1, rects: lines.map((b) => toPdfRect(info.vp, b)) as Rect[], anchor: u, text: sel.toString() };
+  }, [pages]);
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (tool !== "select" || (e.target as HTMLElement).closest(".pp-cite,.pp-margin,.annotationLayer a")) return;
+    const x = e.clientX;
+    const y = e.clientY;
+    setTimeout(() => {
+      const p = readSelection();
+      if (p) {
+        if (parsing) {
+          toast("Highlights work once this paper has been processed");
+          return;
+        }
+        setPending(p);
+        setOpenAnn(null);
+        return;
+      }
+      // a plain click: did it land on a highlight?
+      const pageEl = document.elementsFromPoint(x, y).find((el) => el.classList.contains("page")) as HTMLElement | undefined;
+      if (!pageEl) return;
+      const info = pages[Number(pageEl.dataset.pageNumber)];
+      if (!info) return;
+      const pr = pageEl.getBoundingClientRect();
+      const hit = (byPage.get(info.n - 1) ?? []).find((a) => a.rects.some((r) => contains(toCssBox(info.vp, r), x - pr.left, y - pr.top, 1)));
+      if (hit) {
+        const b = toCssBox(info.vp, hit.rects[0]);
+        setOpenAnn({ id: hit.id, anchor: { left: pr.left + b.left, top: pr.top + b.top, right: pr.left + b.right, bottom: pr.top + b.bottom } });
+      }
+    }, 0);
+  };
+
+  // ---- area tool ----
+  const onArea = async (info: PageInfo, box: Box) => {
+    if (!pdf) return;
+    const rect = toPdfRect(info.vp, box);
+    const t = tags.find((x) => x.id === tag) ?? tags[0];
+    try {
+      const a = await create.mutateAsync({ kind: "area", page: info.n - 1, rects: [rect], tag: t.id, color: t.color });
+      const blob = await cropArea(pdf.doc, info.n, rect);
+      if (blob) await reader.putImage(fileId, a.id, blob);
+      refreshAnns();
+      setTool("select");
+      const pr = info.div.getBoundingClientRect();
+      setOpenAnn({ id: a.id, anchor: { left: pr.left + box.left, top: pr.top + box.top, right: pr.left + box.right, bottom: pr.top + box.bottom } });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't save that area");
+    }
+  };
+
+  // ---- citations ----
+  const showCite = (h: CitationHit, el: HTMLElement, keyboard: boolean) => {
+    if (citeTimer.current) clearTimeout(citeTimer.current);
+    const go = () => setCite({ hit: h, anchor: anchorOf(el), keyboard });
+    if (keyboard) go();
+    else citeTimer.current = setTimeout(go, 250);
+  };
+  const leaveCite = () => {
+    if (citeTimer.current) clearTimeout(citeTimer.current);
+    citeTimer.current = setTimeout(() => !insideCard.current && setCite((c) => (c?.keyboard ? c : null)), 300);
+  };
+  const goToEntry = (eid: string) => {
+    const e = entryById.get(eid);
+    if (e && pdf) scrollToPdf(pdf.viewer, e.page, e.rects[0]);
+    setCite(null);
+  };
+
+  const jump = (a: Annotation) => {
+    if (!pdf) return;
+    scrollToPdf(pdf.viewer, a.page, a.rects[0]);
+    setFlash(a.id);
+    setTimeout(() => setFlash((f) => (f === a.id ? null : f)), 1600);
+  };
+
+  // ---- find ----
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<{ current: number; total: number } | null>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!pdf) return;
+    const on = (e: { matchesCount: { current: number; total: number } }) => setMatches(e.matchesCount);
+    pdf.bus.on("updatefindmatchescount", on);
+    pdf.bus.on("updatefindcontrolstate", on);
+    return () => {
+      pdf.bus.off("updatefindmatchescount", on);
+      pdf.bus.off("updatefindcontrolstate", on);
+    };
+  }, [pdf]);
+  const find = (type: "" | "again", previous = false) => {
+    if (!pdf || !query.trim()) return;
+    pdf.bus.dispatch("find", { source: null, type, query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
+  };
+
+  // ---- keyboard ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        if ((e.key === "f" || e.key === "F") && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          findInput.current?.focus();
+        }
+        return;
+      }
+      const v = pdf?.viewer;
+      const digit = Number(e.key);
+      if (pending && digit >= 1 && digit <= tags.length) return highlight(tags[digit - 1]);
+      switch (e.key) {
+        case "h":
+          if (pending) highlight(tags.find((x) => x.id === tag) ?? tags[0]);
+          break;
+        case "n":
+          if (pending) highlight(tags.find((x) => x.id === tag) ?? tags[0], true);
+          else togglePanel("notes");
+          break;
+        case "/":
+          e.preventDefault();
+          findInput.current?.focus();
+          break;
+        case "j":
+          if (v) v.nextPage();
+          break;
+        case "k":
+          if (v) v.previousPage();
+          break;
+        case "a":
+          setTool(tool === "area" ? "select" : "area");
+          break;
+        case "+":
+        case "=":
+          if (v) v.increaseScale();
+          break;
+        case "-":
+          if (v) v.decreaseScale();
+          break;
+        case "Escape":
+          if (tool === "area") setTool("select");
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // ---- reading progress: heartbeat every 15 s while visible, focused and recently active ----
+  const lastInput = useRef(Date.now());
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  useEffect(() => {
+    const mark = () => (lastInput.current = Date.now());
+    const el = container.current;
+    window.addEventListener("pointerdown", mark);
+    window.addEventListener("keydown", mark);
+    window.addEventListener("wheel", mark, { passive: true });
+    el?.addEventListener("scroll", mark, { passive: true });
+    const beat = setInterval(() => {
+      const ok = shouldBeat({ visible: document.visibilityState === "visible", focused: document.hasFocus(), lastInput: lastInput.current, now: Date.now() });
+      if (ok) void reader.progress(paperId, { page: pageRef.current - 1, active_s: 15 }).catch(() => undefined);
+    }, 15_000);
+    return () => {
+      clearInterval(beat);
+      window.removeEventListener("pointerdown", mark);
+      window.removeEventListener("keydown", mark);
+      window.removeEventListener("wheel", mark);
+      el?.removeEventListener("scroll", mark);
+    };
+  }, [paperId]);
+  // record the page soon after it changes (no active time), so pages you flip through count as seen
+  useEffect(() => {
+    if (!pdf) return;
+    const t = setTimeout(() => {
+      if (document.visibilityState === "visible") void reader.progress(paperId, { page: page - 1 }).catch(() => undefined);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [page, pdf, paperId]);
+
+  const [finished, setFinished] = useState(Boolean(boot.progress?.finished));
+  const markFinished = useMutation({
+    mutationFn: (v: boolean) => reader.progress(paperId, { page: page - 1, finished: v }),
+    onSuccess: (r) => {
+      setFinished(r.finished);
+      toast(r.finished ? "Marked as finished" : "Marked as not finished");
+      void qc.invalidateQueries({ queryKey: ["library"] });
+    },
+  });
+
+  const [exported, setExported] = useState<string | null>(null);
+  const exportPdf = useMutation({
+    mutationFn: () => reader.exportPdf(fileId),
+    onSuccess: (r) => {
+      setExported(r.name);
+      toast(`Exported ${r.count} annotation${r.count === 1 ? "" : "s"}`);
+    },
+  });
+
+  const openAnnotation = openAnn && anns.find((a) => a.id === openAnn.id);
+  const citeEntries = cite ? cite.hit.entries.map((e) => entryById.get(e)).filter((x): x is NonNullable<typeof x> => Boolean(x)) : [];
+
+  return (
+    <div className="absolute inset-0 flex flex-col">
+      <header className="flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2">
+        <div className="flex items-center gap-2">
+          <BackLink />
+        <h1 className="min-w-0 flex-1 truncate font-paper text-[16px]" title={boot.paper.title}>
+          {boot.paper.title}
+        </h1>
+        <Button size="sm" variant="ghost" onClick={() => markFinished.mutate(!finished)} aria-pressed={finished} title="Mark finished">
+          <CheckCircle2 {...ICON} className={finished ? "text-good" : undefined} /> {finished ? "Finished" : "Mark finished"}
+        </Button>
+        {exported ? (
+          <Button size="sm" asChild>
+            <a href={reader.exportedUrl(fileId)} download={exported}>
+              <Download {...ICON} /> Download
+            </a>
+          </Button>
+        ) : (
+          <Button size="sm" onClick={() => exportPdf.mutate()} disabled={exportPdf.isPending || !anns.length} title="Write your highlights and notes into a copy of the PDF">
+            <Download {...ICON} /> Export
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" aria-label="Outline" onClick={() => togglePanel("outline")}>
+          <ListTree {...ICON} />
+        </Button>
+        <Button size="sm" variant="ghost" aria-label="Notes" onClick={() => togglePanel("notes")}>
+          <NotebookPen {...ICON} /> {anns.length > 0 && <span className="text-xs">{anns.length}</span>}
+        </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className="flex items-center gap-1" role="group" aria-label="Pages">
+          <Button size="sm" variant="ghost" aria-label="Previous page" onClick={() => pdf?.viewer.previousPage()} disabled={page <= 1}>
+            <ChevronUp {...ICON} />
+          </Button>
+          <PageInput page={page} count={pageCount} onGo={(n) => pdf && (pdf.viewer.currentPageNumber = n)} />
+          <Button size="sm" variant="ghost" aria-label="Next page" onClick={() => pdf?.viewer.nextPage()} disabled={page >= pageCount}>
+            <ChevronDown {...ICON} />
+          </Button>
+        </div>
+        <div className="flex items-center gap-1" role="group" aria-label="Zoom">
+          <Button size="sm" variant="ghost" aria-label="Zoom out" onClick={() => pdf?.viewer.decreaseScale()}>
+            <Minus {...ICON} />
+          </Button>
+          <span className="w-11 text-center text-xs text-muted tabular-nums">{Math.round(scale * 100)}%</span>
+          <Button size="sm" variant="ghost" aria-label="Zoom in" onClick={() => pdf?.viewer.increaseScale()}>
+            <Plus {...ICON} />
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => pdf && (pdf.viewer.currentScaleValue = "page-width")}>
+            Fit width
+          </Button>
+        </div>
+        <div className="flex items-center gap-1">
+          <input
+            ref={findInput}
+            aria-label="Find in paper"
+            placeholder="Find  /"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setMatches(null);
+            }}
+            onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+              if (e.key === "Enter") find(matches && query ? "again" : "", e.shiftKey);
+              if (e.key === "Escape") (e.target as HTMLInputElement).blur();
+            }}
+            className="!h-[var(--h-control-sm)] w-40 text-[13px]"
+          />
+          {matches && query && <span className="text-xs text-muted tabular-nums">{matches.total ? `${matches.current}/${matches.total}` : "no matches"}</span>}
+        </div>
+        <div className="flex items-center gap-1" role="group" aria-label="Tool">
+          <Button size="sm" variant={tool === "select" ? "default" : "ghost"} aria-pressed={tool === "select"} onClick={() => setTool("select")} title="Select text">
+            <TextCursor {...ICON} />
+          </Button>
+          <Button size="sm" variant={tool === "area" ? "primary" : "ghost"} aria-pressed={tool === "area"} onClick={() => setTool(tool === "area" ? "select" : "area")} title="Area tool (A)">
+            <BoxSelect {...ICON} /> Area
+          </Button>
+        </div>
+        <select aria-label="Page theme" value={theme} onChange={(e) => saveTheme(e.target.value as ReaderTheme)} className="!h-[var(--h-control-sm)] text-[13px]">
+          <option value="light">Light</option>
+          <option value="sepia">Sepia</option>
+          <option value="dark">Dark</option>
+        </select>
+        </div>
+      </header>
+      {(parsing || noText || error || exportPdf.error) && (
+        <div className="flex flex-col gap-2 border-b border-line bg-bg px-3 py-2">
+          {parsing && <Callout>Still reading this paper. You can read now; highlights and citation cards turn on when processing finishes.</Callout>}
+          {noText && <Callout tone="warn">This PDF has no text layer (probably a scan), so text highlights aren't possible. The area tool still works.</Callout>}
+          {error ? <ErrorText error={new Error("Couldn't open the PDF. Try reloading; if it persists, re-add the paper from the Library.")} /> : null}
+          <ErrorText error={exportPdf.error} />
+        </div>
+      )}
+      <div className="relative flex min-h-0 flex-1">
+        <div className="relative min-w-0 flex-1">
+          <div
+            ref={container}
+            data-reader-theme={theme}
+            data-tool={tool}
+            className="reader-pages absolute inset-0 overflow-auto"
+            onPointerUp={onPointerUp}
+            aria-label="Paper pages"
+          >
+            <div className="pdfViewer" />
+          </div>
+        </div>
+        <Panel
+          anns={anns}
+          tags={tags}
+          sections={sections.data ?? []}
+          fileId={fileId}
+          page={page}
+          onJump={jump}
+          onJumpPage={(p) => pdf && scrollToPdf(pdf.viewer, p)}
+          onChanged={refreshAnns}
+        />
+      </div>
+      {Object.values(pages).map((info) => (
+        <PageLayers
+          key={`${info.n}-${info.v}`}
+          info={info}
+          anns={byPage.get(info.n - 1) ?? []}
+          hits={cites.data?.hits[String(info.n - 1)] ?? []}
+          tags={tags}
+          flash={flash}
+          areaMode={tool === "area"}
+          onCiteEnter={showCite}
+          onCiteLeave={leaveCite}
+          onCiteClick={(h) => h.entries[0] && goToEntry(h.entries[0])}
+          onNoteClick={(a, el) => setOpenAnn({ id: a.id, anchor: anchorOf(el) })}
+          onArea={(i, b) => void onArea(i, b)}
+        />
+      ))}
+      {pending && (
+        <SelectionMenu
+          anchor={pending.anchor}
+          tags={tags}
+          tag={tag}
+          text={pending.text}
+          busy={create.isPending}
+          error={create.error}
+          onHighlight={(t) => highlight(t)}
+          onNote={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], true)}
+          onClose={() => setPending(null)}
+        />
+      )}
+      {openAnn && openAnnotation && (
+        <AnnotationCard
+          key={openAnnotation.id}
+          anchor={openAnn.anchor}
+          ann={openAnnotation}
+          fileId={fileId}
+          tags={tags}
+          startEditing={openAnn.edit}
+          onClose={() => setOpenAnn(null)}
+          onChanged={refreshAnns}
+        />
+      )}
+      {cite && citeEntries.length > 0 && (
+        <CitationCard
+          anchor={cite.anchor}
+          entries={citeEntries}
+          fileId={fileId}
+          autoFocus={cite.keyboard}
+          onClose={() => setCite(null)}
+          onHover={(inside) => {
+            insideCard.current = inside;
+            if (!inside) leaveCite();
+            else if (citeTimer.current) clearTimeout(citeTimer.current);
+          }}
+          onGoTo={(e) => goToEntry(e.id)}
+          onResolved={() => void qc.invalidateQueries({ queryKey: ["citations", fileId] })}
+        />
+      )}
+      <span className="sr-only" aria-live="polite">
+        Page {page} of {pageCount}
+      </span>
+      <ShortcutHint />
+    </div>
+  );
+}
+
+function PageLayers(props: Parameters<typeof AboveLayer>[0] & { flash: string | null }) {
+  const { info, anns, tags, flash } = props;
+  return (
+    <>
+      {createPortal(<BelowLayer info={info} anns={anns} tags={tags} flash={flash} />, info.below)}
+      {createPortal(<AboveLayer {...props} />, info.above)}
+    </>
+  );
+}
+
+function PageInput({ page, count, onGo }: { page: number; count: number; onGo: (n: number) => void }) {
+  const [v, setV] = useState(String(page));
+  useEffect(() => setV(String(page)), [page]);
+  return (
+    <span className="flex items-center gap-1 text-xs text-muted">
+      <input
+        aria-label="Page number"
+        value={v}
+        inputMode="numeric"
+        onChange={(e) => setV(e.target.value.replace(/\D/g, ""))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const n = Math.max(1, Math.min(count, Number(v) || 1));
+            onGo(n);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        onBlur={() => setV(String(page))}
+        className="!h-[var(--h-control-sm)] w-11 !px-1 text-center text-[13px] tabular-nums"
+      />
+      / {count || "…"}
+    </span>
+  );
+}
+
+function ShortcutHint() {
+  return (
+    <div className="pointer-events-none absolute bottom-3 left-3 hidden gap-2 rounded-md bg-surface/90 px-2 py-1 text-[11px] text-muted shadow-[var(--shadow)] lg:flex">
+      <span>
+        <Kbd>j</Kbd>/<Kbd>k</Kbd> page
+      </span>
+      <span>
+        <Kbd>h</Kbd> highlight
+      </span>
+      <span>
+        <Kbd>n</Kbd> note
+      </span>
+      <span>
+        <Kbd>/</Kbd> find
+      </span>
+      <span>
+        <Kbd>a</Kbd> area
+      </span>
+    </div>
+  );
+}
+
+/** Render a page at 2× and cut out a PDF-space rect as a PNG. */
+async function cropArea(doc: import("pdfjs-dist").PDFDocumentProxy, pageNumber: number, rect: Rect): Promise<Blob | null> {
+  const pg = await doc.getPage(pageNumber);
+  const vp = pg.getViewport({ scale: 2 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(vp.width);
+  canvas.height = Math.ceil(vp.height);
+  await pg.render({ canvas, viewport: vp }).promise;
+  const b = toCssBox(vp, rect);
+  const w = Math.max(1, Math.round(b.right - b.left));
+  const h = Math.max(1, Math.round(b.bottom - b.top));
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  out.getContext("2d")?.drawImage(canvas, Math.round(b.left), Math.round(b.top), w, h, 0, 0, w, h);
+  return new Promise((res) => out.toBlob((bl) => res(bl), "image/png"));
+}
+

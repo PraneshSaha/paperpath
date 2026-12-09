@@ -1,0 +1,70 @@
+#!/bin/zsh
+# Shared helpers for browser scenario runs (docs/testing/M<n>-scenarios.md).
+# Real input events come from agent-browser (click/fill/select); checks run as page JS.
+#   AB       agent-browser wrapper (session + --headed), required
+#   BASE     app URL, default http://127.0.0.1:7911
+#   EVIDENCE screenshot dir, required
+#   RESULTS  results file (tab-separated: id, PASS/FAIL, detail), required
+
+: ${BASE:=http://127.0.0.1:7911}
+: ${PAUSE:=0.6}   # seconds between steps, so a person watching can follow
+
+# JS prelude available to every check: q, txt, card, sleep, waitFor
+PRELUDE='const q=(s)=>document.querySelector(s); const qa=(s)=>[...document.querySelectorAll(s)];
+const norm=(t)=>(t||"").replace(/\s+/g," ").trim(); const txt=(s)=>norm(q(s)?.innerText);
+const card=(n)=>txt(`[data-testid="provider-${n}"]`);
+const isDefault=(n)=>qa(`[data-testid="provider-${n}"] span`).some(e=>norm(e.innerText)==="default");
+const defaults=()=>qa("[data-testid^=provider-]").filter(e=>[...e.querySelectorAll("span")].some(x=>norm(x.innerText)==="default")).map(e=>e.dataset.testid.slice(9));
+const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+const waitFor=async(f,ms=20000)=>{const t=Date.now(); while(Date.now()-t<ms){try{const v=await f(); if(v) return v;}catch{} await sleep(250);} return null;};'
+
+js() {  # js '<body returning a value>'  → prints JSON
+  printf '%s' "(async()=>{ $PRELUDE try { return JSON.stringify(await (async()=>{ $1 })()); } catch(e) { return JSON.stringify({exc: String(e)}); } })()" \
+    | $AB eval --stdin 2>&1 | python3 -c 'import sys,json; r=sys.stdin.read().strip();
+try: v=json.loads(r); print(json.loads(v) if isinstance(v,str) else v)
+except Exception: print(r)' 2>/dev/null
+}
+
+check() {  # check ID "description" '<JS returning [ok:boolean, detail:string]>'
+  local id=$1 desc=$2 body=$3 out try
+  for try in 1 2 3; do
+    out=$(printf '%s' "(async()=>{ $PRELUDE try { const r = await (async()=>{ $body })(); return JSON.stringify(r); } catch(e) { return JSON.stringify([false, 'exception: '+e]); } })()" \
+      | $AB eval --stdin 2>&1)
+    # agent-browser's daemon can time out on a long in-page wait (os error 35) and drop the tab to a
+    # blank page; the checks only read state, so re-open the last page and run the check again
+    [[ $out == *"os error 35"* ]] || break
+    echo "  ($id: browser daemon timed out, retry $try)"
+    sleep 2; [[ "$($AB get url 2>/dev/null)" == "$BASE"* ]] || { $AB open "${LAST_URL:-$BASE/}" >/dev/null 2>&1; sleep 2; }
+  done
+  python3 - "$id" "$desc" "$out" "$RESULTS" <<'PY'
+import json, sys
+id_, desc, raw, results = sys.argv[1:5]
+try:
+    v = json.loads(raw)
+    v = json.loads(v) if isinstance(v, str) else v
+    ok, detail = bool(v[0]), str(v[1])
+except Exception:
+    ok, detail = False, f"bad check output: {raw[:200]}"
+mark = "PASS" if ok else "FAIL"
+print(f"{mark}  {id_:<5} {desc} — {detail}")
+with open(results, "a") as f:
+    f.write(f"{id_}\t{mark}\t{desc}\t{detail}\n")
+PY
+  sleep $PAUSE
+}
+
+# a check decided in the shell: shcheck ID "description" <0|1 ok> "detail"
+shcheck() {
+  local mark=FAIL; [ "$3" = 1 ] && mark=PASS
+  printf '%s  %-5s %s — %s\n' $mark "$1" "$2" "$4"; printf '%s\t%s\t%s\t%s\n' "$1" $mark "$2" "$4" >> "$RESULTS"
+}
+page_errors() { $AB errors 2>&1 | grep -v -E '^(✓|No )' | grep -c . ; }
+
+go()    { LAST_URL="$BASE$1"; $AB open "$LAST_URL" >/dev/null 2>&1; sleep 1; }
+shot()  { $AB screenshot "$EVIDENCE/$1.png" >/dev/null 2>&1; }
+click() { $AB click "$1" >/dev/null 2>&1 || echo "  (click failed: $1)"; sleep $PAUSE; }
+btn()   { $AB find role button click --name "$1" >/dev/null 2>&1 || echo "  (no button: $1)"; sleep $PAUSE; }
+fill()  { $AB fill "$1" "$2" >/dev/null 2>&1 || echo "  (fill failed: $1)"; sleep 0.3; }
+pick()  { $AB select "$1" "$2" >/dev/null 2>&1 || echo "  (select failed: $1=$2)"; sleep $PAUSE; }
+# click a button inside the provider card named $1, by visible text $2
+cardbtn() { js "const b=qa('[data-testid=\"provider-$1\"] button').find(x=>norm(x.innerText)==='$2'); if(!b) return 'missing'; b.click(); return 'ok';" >/dev/null; sleep $PAUSE; }

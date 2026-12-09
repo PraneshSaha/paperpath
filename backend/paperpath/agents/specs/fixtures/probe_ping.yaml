@@ -1,0 +1,2 @@
+default:
+  input: {question: "pineapple"}

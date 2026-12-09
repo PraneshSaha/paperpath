@@ -1,0 +1,15 @@
+slug: gnn
+title: Graph neural networks
+core_query: graph neural networks
+aliases: [graph convolutional networks, message passing neural networks]
+subtopics: [spectral graph convolution, neighbourhood sampling, attention on graphs, expressive power, graph transformers]
+landmarks:
+  - "Semi-Supervised Classification with Graph Convolutional Networks"
+  - "Neural Message Passing for Quantum Chemistry"
+  - "Graph Attention Networks"
+  - "How Powerful are Graph Neural Networks?"
+must_include:
+  - "Semi-Supervised Classification with Graph Convolutional Networks"
+  - "Graph Attention Networks"
+  - "How Powerful are Graph Neural Networks?"
+depth: standard

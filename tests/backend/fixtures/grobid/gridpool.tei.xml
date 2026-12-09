@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written in GROBID 0.8 TEI shape for the synthetic gridpool.pdf fixture (not a real GROBID run). -->
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <text>
+    <body>
+      <div><head n="1">Introduction</head><p>Region-based detectors…</p></div>
+      <div><head n="2">Related Work</head></div>
+      <div><head n="3">Method</head></div>
+    </body>
+    <back>
+      <div type="references"><listBibl>
+        <biblStruct><analytic><title level="a">Rich feature hierarchies for accurate object detection and semantic segmentation</title>
+          <author><persName><surname>Girshick</surname></persName></author></analytic>
+          <monogr><imprint><date when="2014"/></imprint></monogr></biblStruct>
+        <biblStruct><analytic><title level="a">Fast R-CNN</title><author><persName><surname>Girshick</surname></persName></author></analytic>
+          <monogr><imprint><date when="2015"/></imprint></monogr></biblStruct>
+        <biblStruct><analytic><title level="a">Spatial Pyramid Pooling in Deep Convolutional Networks for Visual Recognition</title>
+          <author><persName><surname>He</surname></persName></author></analytic><monogr><imprint><date when="2014"/></imprint></monogr></biblStruct>
+        <biblStruct><analytic><title level="a">Faster R-CNN: Towards Real-Time Object Detection with Region Proposal Networks</title>
+          <author><persName><surname>Ren</surname></persName></author></analytic><monogr><imprint><date when="2015"/></imprint></monogr></biblStruct>
+        <biblStruct><analytic><title level="a">Deep Residual Learning for Image Recognition</title>
+          <author><persName><surname>He</surname></persName></author></analytic><monogr><imprint><date when="2016"/></imprint></monogr></biblStruct>
+      </listBibl></div>
+    </back>
+  </text>
+</TEI>

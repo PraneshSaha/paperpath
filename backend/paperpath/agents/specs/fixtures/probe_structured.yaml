@@ -1,0 +1,3 @@
+default:
+  paper: {title: "GridPool", year: 2016}
+  fixture: gridpool

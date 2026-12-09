@@ -1,0 +1,15 @@
+slug: diffusion
+title: Diffusion models
+core_query: denoising diffusion generative models
+aliases: [score-based generative models, diffusion probabilistic models]
+subtopics: [score matching, noise schedules and samplers, guidance, latent diffusion, consistency and distillation]
+landmarks:
+  - "Deep Unsupervised Learning using Nonequilibrium Thermodynamics"
+  - "Denoising Diffusion Probabilistic Models"
+  - "Score-Based Generative Modeling through Stochastic Differential Equations"
+  - "High-Resolution Image Synthesis with Latent Diffusion Models"
+must_include:
+  - "Denoising Diffusion Probabilistic Models"
+  - "Score-Based Generative Modeling through Stochastic Differential Equations"
+  - "High-Resolution Image Synthesis with Latent Diffusion Models"
+depth: standard

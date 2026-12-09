@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../agent_definition.schema.json
+name: probe_stream
+description: Spike A probe. A long-ish text answer, streamed, with no tools.
+instructions:
+  - |
+    <role>
+    You are a patient research tutor.
+    </role>
+    <task>
+    Explain the idea the learner asks about to a graduate student, intuition first, then mechanism.
+    </task>
+    <rules>
+    - About {{limits.word_budget}} words, in plain paragraphs.
+    </rules>
+model_settings: {temperature: 0.3, max_tokens: 900}
+retries: 1
+metadata:
+  paperpath:
+    version: 1
+    role: reader_qa
+    deps: ProbeDeps
+    output: text
+    stream: true
+    is_probe: true
+    user_template: |
+      <question>{{input.question}}</question>
+    limits: {word_budget: 300, request_limit: 2}

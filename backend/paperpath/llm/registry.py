@@ -1,0 +1,399 @@
+"""Providers + role routing → pydantic-ai Model (PLAN §3.1).
+
+Four kinds:
+* `api`        any pydantic-ai provider (anthropic, openai, xai, google, …) — generic, no per-vendor code
+* `ollama`     local models via Ollama's OpenAI-compatible endpoint
+* `codex`      ChatGPT/Codex subscription via pydantic-ai's OpenAICodexModel (reads ~/.codex/auth.json, never writes)
+* `claude_code` Claude subscription via our ClaudeCodeModel (llm/claude_code.py)
+
+Secrets live in the OS keyring (services/secrets.py); the DB stores only `secret_ref`.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import re
+import sqlite3
+import tomllib
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+from pydantic_ai.models import Model
+from pydantic_ai.providers import infer_provider_class
+
+from paperpath.services import secrets
+
+ProviderKind = Literal["claude_code", "codex", "api", "ollama"]
+DEFAULT_ROLE = "default"
+ROLES = ("default", "path_builder", "reader_qa", "quiz", "grader", "impl", "socratic")
+OLLAMA_DEFAULT_URL = "http://localhost:11434"
+
+# pydantic-ai provider ids that are not "bring your own API key" chat providers
+_NOT_API_KEY = {
+    "openai-codex",
+    "openai-chatgpt",
+    "github-copilot",
+    "gateway",
+    "sentence-transformers",
+    "voyageai",
+    "elevenlabs",
+    "openai-decisions",
+    "google-decisions",
+    "ollama",
+    "litellm",
+    "vllm",
+    "bedrock",
+    "bedrock-mantle",
+    "google-cloud",
+    "azure",
+    "azure-responses",
+    "openai-chat",
+    "openai-responses",
+}
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+# Kinds that drive a consumer subscription login (claude.ai via the Claude Code CLI; ChatGPT via Codex).
+# Anthropic's Agent SDK docs say third-party products may not offer claude.ai login without approval, and
+# its Consumer Terms allow automated access only via an API key. OpenAI's position on ChatGPT-login reuse is
+# unverified. So these stay available but are never the default and always carry this warning.
+SUBSCRIPTION_KINDS = frozenset({"claude_code", "codex"})
+TERMS_WARNING = {
+    "claude_code": (
+        "Uses your Claude subscription (claude.ai login) through the Claude Code CLI. Anthropic does not allow "
+        "third-party apps to use claude.ai login without its approval, and its Consumer Terms permit automated "
+        "access only with an API key. PaperPath has no such approval: use this at your own risk, for personal "
+        "experiments. An Anthropic API key is the supported way."
+    ),
+    "codex": (
+        "Uses your ChatGPT login through the Codex CLI. OpenAI's terms on third-party apps reusing that login "
+        "have not been checked, and PaperPath has no approval from OpenAI: use this at your own risk. An OpenAI "
+        "API key is the supported way."
+    ),
+}
+TERMS_URL = "https://code.claude.com/docs/en/agent-sdk/overview"
+
+
+class ProviderConfig(BaseModel):
+    id: str = Field(default_factory=lambda: f"pv-{uuid.uuid4().hex[:10]}")
+    kind: ProviderKind
+    provider: str | None = None  # kind=api: pydantic-ai provider id
+    name: str
+    model: str | None = None
+    base_url: str | None = None
+    secret_ref: str | None = None
+    capabilities: dict[str, Any] = {}
+    is_default: bool = False
+
+    @model_validator(mode="after")
+    def _check(self) -> ProviderConfig:
+        if self.kind == "api":
+            if not self.provider:
+                raise ValueError(
+                    "kind=api needs `provider` (a pydantic-ai provider id, e.g. anthropic, openai, xai)"
+                )
+            if not self.model:
+                raise ValueError("kind=api needs `model`")
+        if self.kind == "ollama" and not self.model:
+            raise ValueError("kind=ollama needs `model` (e.g. qwen3:1.7b)")
+        return self
+
+
+# ---- pydantic-ai provider catalogue (generated from the installed pydantic-ai, not hand-listed) ----
+@dataclass(frozen=True)
+class ApiProviderInfo:
+    id: str
+    installed: bool
+    install_hint: str | None
+
+
+@cache
+def api_provider_catalogue() -> tuple[ApiProviderInfo, ...]:
+    src = inspect.getsource(infer_provider_class)
+    names: list[str] = []
+    for case in re.findall(r"case (['\"][^:]+):", src):
+        for n in re.findall(r"['\"]([a-z0-9_-]+)['\"]", case):
+            if n not in names and n not in _NOT_API_KEY:
+                names.append(n)
+    out = []
+    for n in names:
+        try:
+            infer_provider_class(n)
+            out.append(ApiProviderInfo(n, True, None))
+        except ImportError as e:
+            hint = re.search(r"pydantic-ai-slim\[([a-z0-9_-]+)\]", str(e))
+            out.append(
+                ApiProviderInfo(n, False, f'uv add "pydantic-ai-slim[{hint.group(1) if hint else n}]"')
+            )
+        except Exception:
+            continue
+    return tuple(sorted(out, key=lambda p: (not p.installed, p.id)))
+
+
+# ---- building models --------------------------------------------------------------------------
+def codex_auth_path() -> Path:
+    return Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+
+
+def codex_login_status() -> dict[str, Any]:
+    """Which way the Codex CLI is logged in. Reads only non-secret fields of auth.json.
+
+    pydantic-ai's OpenAICodexModel needs a ChatGPT-account login (OAuth `tokens`); an API-key login
+    (`codex login --api-key`) is not a subscription and cannot drive it.
+    """
+    p = codex_auth_path()
+    if not p.exists():
+        return {
+            "logged_in": False,
+            "mode": None,
+            "usable": False,
+            "hint": "Run `codex login` and sign in with your ChatGPT account.",
+        }
+    try:
+        data = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {
+            "logged_in": False,
+            "mode": None,
+            "usable": False,
+            "hint": "~/.codex/auth.json is unreadable.",
+        }
+    has_tokens = isinstance(data.get("tokens"), dict)
+    mode = "chatgpt" if has_tokens else ("apikey" if "OPENAI_API_KEY" in data else str(data.get("auth_mode")))
+    hint = None
+    if not has_tokens:
+        hint = (
+            "Codex is logged in with an API key, not a ChatGPT account, so there is no subscription to use. "
+            "Run `codex logout && codex login` and choose ChatGPT, or add an OpenAI API-key provider instead."
+        )
+    return {"logged_in": True, "mode": mode, "usable": has_tokens, "hint": hint}
+
+
+def codex_default_model() -> str | None:
+    cfg = codex_auth_path().with_name("config.toml")
+    try:
+        model = tomllib.loads(cfg.read_text()).get("model")
+        return model if isinstance(model, str) else None
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+DEV_TEST_PROVIDER = "test"  # dev-only fake (pydantic-ai TestModel) for UI and e2e tests
+
+
+def dev_mode() -> bool:
+    from paperpath.config import get_settings
+
+    return get_settings().dev
+
+
+def _dev_fake_model(name: str) -> Model:
+    """Dev-only stand-in that answers the provider-test probes correctly, so the UI's full-capability
+    path can be exercised in e2e and scenario runs without a real key. Never available outside dev mode."""
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    facts = {
+        "title": "GridPool: Shared-Feature Region Pooling for Fast Object Detection",
+        "year": 2016,
+        "authors": [{"name": "Dev Fake"}],
+        "key_contributions": ["fixed-size pooling over regions", "features shared across proposals"],
+    }
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if info.output_tools:
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, facts)])
+        if info.model_request_parameters.output_object is not None:
+            return ModelResponse(parts=[TextPart(json.dumps(facts))])
+        return ModelResponse(parts=[TextPart("pineapple")])
+
+    return FunctionModel(respond, model_name=name)
+
+
+def build_model(cfg: ProviderConfig) -> Model:
+    if cfg.kind == "api" and cfg.provider == DEV_TEST_PROVIDER:
+        if not dev_mode():
+            raise ProviderError("the `test` provider exists only in dev mode (PAPERPATH_DEV=1)")
+        return _dev_fake_model(cfg.model or "test")
+    if cfg.kind == "api":
+        assert cfg.provider and cfg.model
+        try:
+            cls = infer_provider_class(cfg.provider)
+        except ImportError as e:
+            raise ProviderError(f"{cfg.provider}: SDK not installed ({e})") from e
+        except ValueError as e:
+            raise ProviderError(f"unknown pydantic-ai provider {cfg.provider!r}") from e
+        key = secrets.get_secret(cfg.secret_ref) if cfg.secret_ref else None
+        if not key:
+            raise ProviderError(f"{cfg.name}: no API key stored; add it in Preferences → Providers")
+        kwargs: dict[str, Any] = {"api_key": key}
+        if cfg.base_url:
+            kwargs["base_url"] = cfg.base_url
+        provider = cls(**kwargs)
+        from pydantic_ai.models import infer_model
+
+        return infer_model(f"{cfg.provider}:{cfg.model}", provider_factory=lambda _name: provider)
+    if cfg.kind == "ollama":
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.ollama import OllamaProvider
+
+        base = (cfg.base_url or OLLAMA_DEFAULT_URL).rstrip("/")
+        assert cfg.model
+        return OpenAIChatModel(cfg.model, provider=OllamaProvider(base_url=f"{base}/v1"))
+    if cfg.kind == "codex":
+        status = codex_login_status()
+        if not status["usable"]:
+            raise ProviderError(f"Codex: {status['hint']}")
+        from pydantic_ai.models.openai_codex import OpenAICodexModel
+
+        model = cfg.model or codex_default_model()
+        if not model:
+            raise ProviderError("Codex: set a model name (none in ~/.codex/config.toml)")
+        return OpenAICodexModel(model)
+    if cfg.kind == "claude_code":
+        from paperpath.llm.claude_code import ClaudeCodeModel
+
+        return ClaudeCodeModel(model_name=cfg.model)
+    raise ProviderError(f"unknown provider kind {cfg.kind}")
+
+
+# ---- persistence ------------------------------------------------------------------------------
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _row_to_cfg(r: sqlite3.Row) -> ProviderConfig:
+    return ProviderConfig(
+        id=r["id"],
+        kind=r["kind"],
+        provider=r["provider"],
+        name=r["name"],
+        model=r["model"],
+        base_url=r["base_url"],
+        secret_ref=r["secret_ref"],
+        capabilities=json.loads(r["capabilities_json"] or "{}"),
+        # rows saved before the subscription rule may still be flagged; they are never the default
+        is_default=bool(r["is_default"]) and r["kind"] not in SUBSCRIPTION_KINDS,
+    )
+
+
+def list_providers(c: sqlite3.Connection) -> list[ProviderConfig]:
+    return [_row_to_cfg(r) for r in c.execute("SELECT * FROM providers ORDER BY is_default DESC, name")]
+
+
+def get_provider(c: sqlite3.Connection, provider_id: str) -> ProviderConfig | None:
+    r = c.execute("SELECT * FROM providers WHERE id = ?", (provider_id,)).fetchone()
+    return _row_to_cfg(r) if r else None
+
+
+def upsert_provider(c: sqlite3.Connection, cfg: ProviderConfig) -> ProviderConfig:
+    """Caller owns the transaction. Making one provider default clears the others.
+
+    The first API-key or Ollama provider becomes the default automatically. Subscription kinds never do and
+    can't be made default (see SUBSCRIPTION_KINDS); route individual roles to them instead.
+    """
+    if cfg.kind in SUBSCRIPTION_KINDS:
+        cfg = cfg.model_copy(update={"is_default": False})  # also demotes rows saved before this rule
+    elif (
+        cfg.is_default
+        or not c.execute("SELECT 1 FROM providers WHERE id != ? AND is_default = 1", (cfg.id,)).fetchone()
+    ):
+        c.execute("UPDATE providers SET is_default = 0 WHERE id != ?", (cfg.id,))
+        cfg = cfg.model_copy(update={"is_default": True})
+    now = _now()
+    c.execute(
+        "INSERT INTO providers(id, kind, provider, name, model, base_url, secret_ref, capabilities_json, is_default, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, "
+        "provider=excluded.provider, name=excluded.name, model=excluded.model, base_url=excluded.base_url, "
+        "secret_ref=excluded.secret_ref, capabilities_json=excluded.capabilities_json, "
+        "is_default=excluded.is_default, updated_at=excluded.updated_at",
+        (
+            cfg.id,
+            cfg.kind,
+            cfg.provider,
+            cfg.name,
+            cfg.model,
+            cfg.base_url,
+            cfg.secret_ref,
+            json.dumps(cfg.capabilities),
+            int(cfg.is_default),
+            now,
+            now,
+        ),
+    )
+    return cfg
+
+
+def delete_provider(c: sqlite3.Connection, provider_id: str) -> None:
+    cfg = get_provider(c, provider_id)
+    c.execute("DELETE FROM providers WHERE id = ?", (provider_id,))  # role_routing rows cascade
+    if cfg and cfg.is_default:
+        nxt = c.execute(
+            "SELECT id FROM providers WHERE kind NOT IN ('claude_code', 'codex') ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if nxt:
+            c.execute("UPDATE providers SET is_default = 1 WHERE id = ?", (nxt[0],))
+    if cfg and cfg.secret_ref:
+        secrets.delete_secret(cfg.secret_ref)
+
+
+def get_routing(c: sqlite3.Connection) -> dict[str, str]:
+    return {r[0]: r[1] for r in c.execute("SELECT role, provider_id FROM role_routing")}
+
+
+def set_routing(c: sqlite3.Connection, routing: dict[str, str | None]) -> None:
+    for role, pid in routing.items():
+        if role not in ROLES:
+            raise ProviderError(f"unknown role {role!r}; roles: {', '.join(ROLES)}")
+        if pid is None:
+            c.execute("DELETE FROM role_routing WHERE role = ?", (role,))
+        else:
+            if get_provider(c, pid) is None:
+                raise ProviderError(f"unknown provider {pid!r}")
+            c.execute(
+                "INSERT INTO role_routing(role, provider_id) VALUES (?,?) "
+                "ON CONFLICT(role) DO UPDATE SET provider_id = excluded.provider_id",
+                (role, pid),
+            )
+
+
+# ---- routing ----------------------------------------------------------------------------------
+class DbModelRouter:
+    """role → (provider_id, Model). Reads routing on every call, so changes apply without a restart."""
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+        self._cache: dict[tuple[str, str], Model] = {}
+
+    def resolve(self, role: str) -> ProviderConfig:
+        with self.db.read() as c:
+            pid = get_routing(c).get(role)
+            cfg = get_provider(c, pid) if pid else None
+            if cfg is None:
+                r = c.execute(
+                    "SELECT * FROM providers WHERE is_default = 1 AND kind NOT IN ('claude_code', 'codex')"
+                ).fetchone()
+                cfg = _row_to_cfg(r) if r else None
+        if cfg is None:
+            raise ProviderError("no AI provider configured: add one in Preferences → Providers")
+        return cfg
+
+    def for_role(self, role: str) -> tuple[str, Model]:
+        cfg = self.resolve(role)
+        key = (cfg.id, cfg.model_dump_json())
+        if key not in self._cache:
+            self._cache[key] = build_model(cfg)
+        return cfg.id, self._cache[key]
+
+    def invalidate(self) -> None:
+        self._cache.clear()

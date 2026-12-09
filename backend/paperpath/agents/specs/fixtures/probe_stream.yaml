@@ -1,0 +1,2 @@
+default:
+  input: {question: "Why does sharing one feature map across all candidate regions make detection faster?"}

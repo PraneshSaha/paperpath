@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+backend/paperpath/static/*
+!backend/paperpath/static/.gitkeep
+frontend/node_modules/
+frontend/dist/
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store
+docs/design/db/stress/*.db

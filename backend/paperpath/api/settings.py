@@ -1,0 +1,100 @@
+"""GET/PUT /api/settings (non-secret preferences) and /api/settings/data-sources (S2 key, OpenAlex email)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, EmailStr
+
+from paperpath.api.deps import DB
+from paperpath.ingest.http import unreachable_message
+from paperpath.services import prefs, secrets
+
+router = APIRouter(tags=["settings"])
+
+
+@router.get("/settings")
+async def read_settings(db: DB) -> dict[str, Any]:
+    with db.read() as c:
+        return prefs.all_prefs(c)
+
+
+@router.put("/settings")
+async def write_settings(body: dict[str, Any], db: DB) -> dict[str, Any]:
+    unknown = set(body) - set(prefs.DEFAULTS)
+    if unknown:
+        raise HTTPException(422, f"unknown settings: {sorted(unknown)}")
+    async with db.write() as c:
+        for k, v in body.items():
+            prefs.put_pref(c, k, v)
+    with db.read() as c:
+        return prefs.all_prefs(c)
+
+
+class DataSourcesOut(BaseModel):
+    s2_key_masked: str | None
+    openalex_email: str | None
+
+
+class DataSourcesIn(BaseModel):
+    s2_key: str | None = None  # "" clears it
+    openalex_email: EmailStr | None = None
+    clear_openalex_email: bool = False
+
+
+@router.get("/settings/data-sources")
+async def read_data_sources(db: DB) -> DataSourcesOut:
+    with db.read() as c:
+        email = prefs.get_pref(c, "openalex_email")
+    return DataSourcesOut(
+        s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)), openalex_email=email
+    )
+
+
+@router.put("/settings/data-sources")
+async def write_data_sources(body: DataSourcesIn, db: DB) -> DataSourcesOut:
+    if body.s2_key is not None:
+        if body.s2_key == "":
+            secrets.delete_secret(secrets.S2_API_KEY)
+        else:
+            secrets.set_secret(secrets.S2_API_KEY, body.s2_key)
+    if body.openalex_email is not None or body.clear_openalex_email:
+        async with db.write() as c:
+            prefs.put_pref(
+                c, "openalex_email", None if body.clear_openalex_email else str(body.openalex_email)
+            )
+    return await read_data_sources(db)
+
+
+@router.post("/settings/data-sources/test-s2")
+async def test_s2_key() -> dict[str, Any]:
+    key = secrets.get_secret(secrets.S2_API_KEY)
+    headers = {"x-api-key": key} if key else {}
+    url = "https://api.semanticscholar.org/graph/v1/paper/arXiv:1504.08083?fields=title"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(url, headers=headers)
+    except httpx.HTTPError as e:
+        return {"ok": False, "has_key": bool(key), "error": unreachable_message("Semantic Scholar", e)}
+    if r.status_code == 200:
+        return {
+            "ok": True,
+            "has_key": bool(key),
+            "detail": "key accepted" if key else "keyless (shared pool)",
+        }
+    if r.status_code in (401, 403):
+        return {"ok": False, "has_key": bool(key), "error": "key rejected by Semantic Scholar"}
+    if r.status_code == 429:
+        return {
+            "ok": False,
+            "has_key": bool(key),
+            "rate_limited": True,
+            "error": (
+                "reachable, but rate-limited right now (429). Normal on the shared keyless pool; builds wait and retry"
+                if not key
+                else "reachable, but rate-limited right now (429); builds wait and retry"
+            ),
+        }
+    return {"ok": False, "has_key": bool(key), "error": f"HTTP {r.status_code}"}

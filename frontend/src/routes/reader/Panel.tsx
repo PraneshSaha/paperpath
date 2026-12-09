@@ -1,0 +1,152 @@
+import { useMutation } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
+import { TagSwatch } from "../../components/ui/bits";
+import { Button } from "../../components/ui/button";
+import { Callout } from "../../components/ui/callout";
+import { Label } from "../../components/ui/card";
+import { reader, type Annotation, type HighlightTag, type Section } from "../../lib/library";
+import { cn } from "../../lib/utils";
+import { tagColor } from "./overlays";
+import { useReader, type PanelTab } from "./store";
+
+const TABS: { id: PanelTab | "threads" | "concepts" | "path"; label: string; soon?: string }[] = [
+  { id: "notes", label: "Notes" },
+  { id: "outline", label: "Outline" },
+  { id: "threads", label: "Threads", soon: "M2" },
+  { id: "concepts", label: "Concepts", soon: "M3" },
+  { id: "path", label: "Path context", soon: "M3" },
+];
+
+/** The reader's right panel: Notes (live), Outline, and later-milestone tabs shown disabled. */
+export function Panel({
+  anns,
+  tags,
+  sections,
+  fileId,
+  page,
+  onJump,
+  onJumpPage,
+  onChanged,
+}: {
+  anns: Annotation[];
+  tags: HighlightTag[];
+  sections: Section[];
+  fileId: number;
+  page: number;
+  onJump: (a: Annotation) => void;
+  onJumpPage: (page0: number) => void;
+  onChanged: () => void;
+}) {
+  const panel = useReader((s) => s.panel);
+  const setPanel = useReader((s) => s.setPanel);
+  if (!panel) return null;
+  return (
+    <aside aria-label="Reader panel" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-surface max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:z-[20] max-[900px]:shadow-[var(--shadow)]">
+      <nav className="tabs px-1 [&>button]:px-1.5 [&>button]:text-[12.5px]" aria-label="Panel">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            disabled={Boolean(t.soon)}
+            title={t.soon ? `Coming in ${t.soon}` : undefined}
+            className={cn(panel === t.id && "on", t.soon && "cursor-not-allowed opacity-50")}
+            aria-current={panel === t.id ? "page" : undefined}
+            onClick={() => !t.soon && setPanel(t.id as PanelTab)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        {panel === "notes" ? (
+          <Notes anns={anns} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />
+        ) : (
+          <Outline sections={sections} page={page} onJumpPage={onJumpPage} />
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function Notes({ anns, tags, fileId, onJump, onChanged }: { anns: Annotation[]; tags: HighlightTag[]; fileId: number; onJump: (a: Annotation) => void; onChanged: () => void }) {
+  const live = anns.filter((a) => !a.is_orphaned);
+  const orphans = anns.filter((a) => a.is_orphaned);
+  if (!anns.length)
+    return (
+      <Callout>
+        Select text to highlight it or add a note. Use the area tool (<b>A</b>) for figures and equations.
+      </Callout>
+    );
+  return (
+    <>
+      <ul className="flex flex-col gap-1.5" aria-label="Annotations">
+        {live.map((a) => (
+          <li key={a.id}>
+            <button type="button" onClick={() => onJump(a)} className="flex w-full flex-col gap-1 rounded-md border border-line p-2 text-left hover:bg-surface-2">
+              <span className="flex items-center gap-2 text-xs text-muted">
+                <TagSwatch color={tagColor(a, tags)} name={tags.find((t) => t.id === a.tag)?.name ?? a.kind} size={10} />
+                <span className="ml-auto">p. {a.page + 1}</span>
+              </span>
+              {a.kind === "area" && a.has_image && <img src={reader.imageUrl(fileId, a.id, a.updated_at)} alt="" className="max-h-24 self-start rounded border border-line" />}
+              {a.quote && <span className="line-clamp-3 font-paper text-[13px]">{a.quote}</span>}
+              {a.note_md && <span className="line-clamp-3 text-[12.5px] text-muted">✎ {a.note_md}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {orphans.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <Label>Not found in this version</Label>
+          <p className="text-xs text-muted">The PDF changed and these passages couldn't be found again. Your notes are kept here.</p>
+          <ul className="flex flex-col gap-1.5" aria-label="Orphaned annotations">
+            {orphans.map((a) => (
+              <Orphan key={a.id} a={a} fileId={fileId} tags={tags} onChanged={onChanged} />
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Orphan({ a, fileId, tags, onChanged }: { a: Annotation; fileId: number; tags: HighlightTag[]; onChanged: () => void }) {
+  const remove = useMutation({ mutationFn: () => reader.remove(fileId, a.id), onSuccess: onChanged });
+  return (
+    <li className="flex items-start gap-2 rounded-md border border-dashed border-line p-2">
+      <TagSwatch color={tagColor(a, tags)} size={10} />
+      <div className="min-w-0 flex-1">
+        {a.quote && <div className="line-clamp-3 font-paper text-[13px] text-muted">{a.quote}</div>}
+        {a.note_md && <div className="text-[12.5px]">✎ {a.note_md}</div>}
+      </div>
+      <Button size="sm" variant="ghost" aria-label="Delete orphaned annotation" onClick={() => remove.mutate()} disabled={remove.isPending}>
+        <Trash2 size={14} strokeWidth={1.6} />
+      </Button>
+    </li>
+  );
+}
+
+function Outline({ sections, page, onJumpPage }: { sections: Section[]; page: number; onJumpPage: (p: number) => void }) {
+  if (!sections.length) return <Callout>No sections were found in this paper.</Callout>;
+  const current = [...sections].reverse().find((s) => s.page <= page - 1);
+  return (
+    <ul className="flex flex-col" aria-label="Sections">
+      {sections.map((s) => (
+        <li key={s.id}>
+          <button
+            type="button"
+            onClick={() => onJumpPage(s.page)}
+            aria-current={current?.id === s.id ? "location" : undefined}
+            className={cn(
+              "flex w-full items-baseline gap-2 rounded-md py-1 pr-2 text-left text-[13px] hover:bg-surface-2",
+              current?.id === s.id && "bg-accent-weak text-accent hover:bg-accent-weak",
+            )}
+            style={{ paddingLeft: 8 + (s.level - 1) * 12 }}
+          >
+            <span className="min-w-0 flex-1">{s.title}</span>
+            <span className="text-xs text-muted">{s.page + 1}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}

@@ -1,0 +1,5 @@
+default:
+  learner: {name: Sam}
+  paper: {title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input: {question: "How does GridPool get a fixed-size output from regions of different sizes?"}
+  fixture: gridpool

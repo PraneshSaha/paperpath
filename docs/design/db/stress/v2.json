@@ -1,0 +1,643 @@
+[
+ {
+  "id": "home.today_points",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.02,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH activity_events USING COVERING INDEX ix_activity_events_day_points (day=?)"
+  ]
+ },
+ {
+  "id": "home.heatmap_182d",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.14,
+  "max_ms": 0.17,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH daily_stats USING INDEX sqlite_autoindex_daily_stats_1 (day>?)"
+  ]
+ },
+ {
+  "id": "home.due_count",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.74,
+  "max_ms": 0.8,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH review_cards USING INDEX ix_review_cards_due_at (due_at<?)"
+  ]
+ },
+ {
+  "id": "home.current_path_progress",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH path_nodes USING INDEX ix_path_nodes_path_id_order_idx (path_id=?)"
+  ]
+ },
+ {
+  "id": "paths.list_by_status",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.14,
+  "max_ms": 0.16,
+  "ok": false,
+  "flags": [
+   "SCAN p USING INDEX sqlite_autoindex_paths_1",
+   "USE TEMP B-TREE FOR ORDER BY"
+  ],
+  "plan": [
+   "SCAN p USING INDEX sqlite_autoindex_paths_1",
+   "SEARCH n USING INDEX ix_path_nodes_path_id_order_idx (path_id=?) LEFT-JOIN",
+   "USE TEMP B-TREE FOR ORDER BY"
+  ]
+ },
+ {
+  "id": "path.nodes_view",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.05,
+  "max_ms": 0.16,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH n USING INDEX ix_path_nodes_path_id_order_idx (path_id=?)",
+   "SEARCH p USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN"
+  ]
+ },
+ {
+  "id": "path.edges",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.02,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH path_edges USING INDEX ix_path_edges_path_id (path_id=?)"
+  ]
+ },
+ {
+  "id": "path.citation_subgraph",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.06,
+  "max_ms": 0.06,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH citations USING COVERING INDEX ix_citations_cited_id_citing_id (cited_id=?)"
+  ]
+ },
+ {
+  "id": "path.concept_map_nodes",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.15,
+  "max_ms": 0.55,
+  "ok": false,
+  "flags": [
+   "USE TEMP B-TREE FOR DISTINCT"
+  ],
+  "plan": [
+   "SEARCH n USING INDEX ix_path_nodes_path_id_order_idx (path_id=?)",
+   "SEARCH pc USING PRIMARY KEY (paper_id=?)",
+   "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+   "SEARCH cm USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
+   "USE TEMP B-TREE FOR DISTINCT"
+  ]
+ },
+ {
+  "id": "path.concept_map_edges",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.12,
+  "max_ms": 0.13,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH concept_edges USING COVERING INDEX ix_concept_edges_dst (dst=?)"
+  ]
+ },
+ {
+  "id": "path.concept_detail_papers",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH paper_concepts USING COVERING INDEX ix_paper_concepts_concept_id (concept_id=?)"
+  ]
+ },
+ {
+  "id": "path.why_not_candidates",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.02,
+  "max_ms": 0.03,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH candidate_pool USING INDEX ix_candidate_pool_path_sel_score (path_id=? AND is_selected=?)"
+  ]
+ },
+ {
+  "id": "path.paper_membership",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.0,
+  "max_ms": 0.0,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH path_nodes USING INDEX ix_path_nodes_paper_id (paper_id=?)"
+  ]
+ },
+ {
+  "id": "library.page1_recent",
+  "area": "UI",
+  "budget": 30,
+  "med_ms": 0.11,
+  "max_ms": 0.12,
+  "ok": false,
+  "flags": [
+   "SCAN f USING INDEX ix_paper_files_created_at"
+  ],
+  "plan": [
+   "SCAN f USING INDEX ix_paper_files_created_at",
+   "SEARCH p USING INTEGER PRIMARY KEY (rowid=?)",
+   "SEARCH rp USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
+   "CORRELATED SCALAR SUBQUERY 1",
+   "SEARCH a USING COVERING INDEX ix_annotations_paper_id_page (paper_id=?)"
+  ]
+ },
+ {
+  "id": "library.title_search",
+  "area": "UI",
+  "budget": 30,
+  "med_ms": 79.27,
+  "max_ms": 84.26,
+  "ok": false,
+  "flags": [],
+  "plan": [
+   "SCAN papers_fts VIRTUAL TABLE INDEX 32:M2",
+   "SEARCH p USING INTEGER PRIMARY KEY (rowid=?)"
+  ]
+ },
+ {
+  "id": "resolver.by_arxiv",
+  "area": "BG",
+  "budget": 5,
+  "med_ms": 0.0,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH papers USING COVERING INDEX uq_papers_arxiv_id (arxiv_id=?)"
+  ]
+ },
+ {
+  "id": "resolver.by_title_year",
+  "area": "BG",
+  "budget": 5,
+  "med_ms": 0.0,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH papers USING COVERING INDEX ix_papers_title_norm_year (title_norm=? AND year=?)"
+  ]
+ },
+ {
+  "id": "reader.annotations",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.06,
+  "max_ms": 0.08,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH annotations USING INDEX ix_annotations_paper_id_page (paper_id=?)"
+  ]
+ },
+ {
+  "id": "reader.threads",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH threads USING INDEX ix_threads_paper_id_updated_at (paper_id=?)"
+  ]
+ },
+ {
+  "id": "reader.thread_messages",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.0,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH thread_turn_refs USING INDEX ix_thread_turn_refs_thread_id (thread_id=?)"
+  ]
+ },
+ {
+  "id": "reader.bib_entries",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.03,
+  "max_ms": 0.03,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH bib_entries USING INDEX ix_bib_entries_paper_file_id (paper_file_id=?)"
+  ]
+ },
+ {
+  "id": "reader.outline",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH sections USING INDEX ix_sections_paper_file_id_idx (paper_file_id=?)"
+  ]
+ },
+ {
+  "id": "tool.get_page_text",
+  "area": "TOOL",
+  "budget": 50,
+  "med_ms": 0.01,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH chunks USING INDEX ix_chunks_paper_file_id_page (paper_file_id=? AND page=?)"
+  ]
+ },
+ {
+  "id": "tool.search_paper_fts",
+  "area": "TOOL",
+  "budget": 50,
+  "med_ms": 15.28,
+  "max_ms": 15.86,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SCAN chunks_fts VIRTUAL TABLE INDEX 32:M1><",
+   "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"
+  ]
+ },
+ {
+  "id": "tool.search_paper_vec",
+  "area": "TOOL",
+  "budget": 50,
+  "med_ms": 0.08,
+  "max_ms": 0.17,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SCAN vec_chunks VIRTUAL TABLE INDEX 0:3{___}___]Aa_"
+  ]
+ },
+ {
+  "id": "tool.library_vec_search_all",
+  "area": "TOOL",
+  "budget": 150,
+  "med_ms": 117.37,
+  "max_ms": 120.51,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SCAN vec_chunks VIRTUAL TABLE INDEX 0:3{___}___"
+  ]
+ },
+ {
+  "id": "pathbuilder.backward_cocited",
+  "area": "BG",
+  "budget": 300,
+  "med_ms": 0.35,
+  "max_ms": 0.42,
+  "ok": false,
+  "flags": [
+   "USE TEMP B-TREE FOR GROUP BY"
+  ],
+  "plan": [
+   "SEARCH citations USING PRIMARY KEY (citing_id=?)",
+   "USE TEMP B-TREE FOR GROUP BY"
+  ]
+ },
+ {
+  "id": "pathbuilder.forward_citers",
+  "area": "BG",
+  "budget": 300,
+  "med_ms": 0.5,
+  "max_ms": 0.54,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH citations USING COVERING INDEX ix_citations_cited_id_citing_id (cited_id=?)"
+  ]
+ },
+ {
+  "id": "pathbuilder.induced_subgraph_300",
+  "area": "BG",
+  "budget": 300,
+  "med_ms": 38.0,
+  "max_ms": 39.09,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "(python: 300-id IN list both sides)"
+  ]
+ },
+ {
+  "id": "review.due_list",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.05,
+  "max_ms": 0.06,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH review_cards USING INDEX ix_review_cards_due_at (due_at<?)"
+  ]
+ },
+ {
+  "id": "review.cards_for_concept",
+  "area": "BG",
+  "budget": 20,
+  "med_ms": 0.0,
+  "max_ms": 0.0,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH review_cards USING INDEX ix_review_cards_concept_id (concept_id=?)"
+  ]
+ },
+ {
+  "id": "review.logs_for_card",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH review_logs USING INDEX ix_review_logs_card_id_reviewed_at (card_id=?)"
+  ]
+ },
+ {
+  "id": "streak.rollover_14d",
+  "area": "BG",
+  "budget": 20,
+  "med_ms": 0.4,
+  "max_ms": 0.41,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH activity_events USING COVERING INDEX ix_activity_events_day_points (day>? AND day<?)"
+  ]
+ },
+ {
+  "id": "streak.idempotency_check",
+  "area": "BG",
+  "budget": 5,
+  "med_ms": 0.0,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH activity_events USING COVERING INDEX sqlite_autoindex_activity_events_2 (idempotency_key=?)"
+  ]
+ },
+ {
+  "id": "quiz.for_node",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH quizzes USING INDEX ix_quizzes_path_node_id (path_node_id=?)"
+  ]
+ },
+ {
+  "id": "quiz.sessions_for_quiz",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH quiz_sessions USING INDEX ix_quiz_sessions_quiz_id_attempt_no (quiz_id=?)"
+  ]
+ },
+ {
+  "id": "quiz.attempts_for_session",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.02,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH quiz_attempts USING INDEX ix_quiz_attempts_session_id (session_id=?)"
+  ]
+ },
+ {
+  "id": "conv.history_walk",
+  "area": "TOOL",
+  "budget": 20,
+  "med_ms": 0.03,
+  "max_ms": 0.04,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "CO-ROUTINE h",
+   "SETUP",
+   "SEARCH conversation_entries USING INDEX sqlite_autoindex_conversation_entries_1 (id=?)",
+   "SCALAR SUBQUERY 1",
+   "SEARCH conversations USING INDEX sqlite_autoindex_conversations_1 (conversation_id=?)",
+   "RECURSIVE STEP",
+   "SCAN h",
+   "SEARCH e USING INDEX sqlite_autoindex_conversation_entries_1 (id=?)",
+   "SCAN h"
+  ]
+ },
+ {
+  "id": "conv.entries_for_conversation",
+  "area": "BG",
+  "budget": 20,
+  "med_ms": 0.01,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH conversation_entries USING INDEX ix_conversation_entries_conversation_id (conversation_id=?)"
+  ]
+ },
+ {
+  "id": "jobs.events_tail",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.14,
+  "max_ms": 0.17,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH job_events USING INDEX ix_job_events_job_id_id (job_id=? AND id>?)"
+  ]
+ },
+ {
+  "id": "jobs.active",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.0,
+  "max_ms": 0.0,
+  "ok": false,
+  "flags": [
+   "SCAN jobs USING INDEX ix_jobs_active"
+  ],
+  "plan": [
+   "SCAN jobs USING INDEX ix_jobs_active"
+  ]
+ },
+ {
+  "id": "runs.recent_by_agent",
+  "area": "UI",
+  "budget": 30,
+  "med_ms": 0.05,
+  "max_ms": 0.07,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH agent_runs USING INDEX ix_agent_runs_agent_created_at (agent=?)"
+  ]
+ },
+ {
+  "id": "cache.get",
+  "area": "BG",
+  "budget": 5,
+  "med_ms": 0.0,
+  "max_ms": 0.01,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH http_cache USING INDEX sqlite_autoindex_http_cache_1 (key=?)"
+  ]
+ },
+ {
+  "id": "cache.purge_expired_count",
+  "area": "BG",
+  "budget": 100,
+  "med_ms": 1.77,
+  "max_ms": 1.9,
+  "ok": true,
+  "flags": [],
+  "plan": [
+   "SEARCH http_cache USING COVERING INDEX ix_http_cache_expires_at (expires_at<?)"
+  ]
+ },
+ {
+  "id": "cascade.delete_library_paper",
+  "area": "WRITE",
+  "budget": 200,
+  "med_ms": 46.0,
+  "max_ms": 46.0,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "cascade.remove_from_library",
+  "area": "WRITE",
+  "budget": 200,
+  "med_ms": 15.5,
+  "max_ms": 15.5,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "cascade.delete_path",
+  "area": "WRITE",
+  "budget": 200,
+  "med_ms": 17.6,
+  "max_ms": 17.6,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "cascade.delete_review_card",
+  "area": "WRITE",
+  "budget": 50,
+  "med_ms": 0.3,
+  "max_ms": 0.3,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "cascade.delete_conversation",
+  "area": "WRITE",
+  "budget": 50,
+  "med_ms": 0.3,
+  "max_ms": 0.3,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "prune.agent_runs_older_30d",
+  "area": "WRITE",
+  "budget": 2000,
+  "med_ms": 368.8,
+  "max_ms": 368.8,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "write.heartbeat_insert_commit",
+  "area": "WRITE",
+  "budget": 5,
+  "med_ms": 0.05,
+  "max_ms": 0.05,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ },
+ {
+  "id": "concurrency.reader_p95_idle_vs_ingest",
+  "area": "UI",
+  "budget": 20,
+  "med_ms": 0.11,
+  "max_ms": 0.13,
+  "ok": true,
+  "flags": [],
+  "plan": []
+ }
+]

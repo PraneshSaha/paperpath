@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+/* Design tokens: the approved UI mock (light + dark). No web fonts are fetched: local-first, so the
+   IBM Plex / Source Serif names are used if installed, otherwise the system stack. */
+:root {
+  --bg: #f3f5f8; --surface: #ffffff; --surface-2: #ebeef3; --line: #d9dee6; --fg: #17202b; --muted: #5a6576;
+  --accent: #2c52c4; --accent-fg: #ffffff; --accent-weak: #e2e8fa;
+  --good: #1d8048; --good-weak: #ddf2e4; --warn: #a96a12; --warn-weak: #fbefd9; --bad: #bc3b33; --bad-weak: #fbe3e1;
+  --flame: #e2702a;
+  --code-bg: #f7f8fa; --code-fg: #1f2937;
+  --shadow: 0 1px 2px rgba(20, 30, 50, 0.06), 0 4px 14px rgba(20, 30, 50, 0.06);
+  --f-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-paper: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Control heights: every button, input and select is one of these, so mixed rows align. */
+  --h-control: 34px; --h-control-sm: 28px;
+  --radius-control: 7px; --radius-card: 10px;
+  /* Reader: default highlight tag colours (the user's tags live in prefs) and page backdrops per theme. */
+  --hl-key: #f5d547; --hl-confusing: #f0857a; --hl-method: #7fb2f0; --hl-result: #86d19a; --hl-question: #c39bf0;
+  --reader-bg: #e6e9ee; --reader-bg-sepia: #e9e0cc; --reader-bg-dark: #0b0e13;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f131a; --surface: #161b23; --surface-2: #1e2430; --line: #2b3341; --fg: #e5e9f0; --muted: #97a1b2;
+    --accent: #86a2f5; --accent-fg: #0f131a; --accent-weak: #222d52;
+    --good: #5cc98a; --good-weak: #163323; --warn: #e0a84b; --warn-weak: #3a2c14; --bad: #f0837a; --bad-weak: #3d1f1d;
+    --flame: #f59a55; --code-bg: #121720; --code-fg: #d6dce6;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.25);
+    --reader-bg: #0b0e13;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f131a; --surface: #161b23; --surface-2: #1e2430; --line: #2b3341; --fg: #e5e9f0; --muted: #97a1b2;
+  --accent: #86a2f5; --accent-fg: #0f131a; --accent-weak: #222d52;
+  --good: #5cc98a; --good-weak: #163323; --warn: #e0a84b; --warn-weak: #3a2c14; --bad: #f0837a; --bad-weak: #3d1f1d;
+  --flame: #f59a55; --code-bg: #121720; --code-fg: #d6dce6;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.25);
+  --reader-bg: #0b0e13;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg); --color-surface: var(--surface); --color-surface-2: var(--surface-2);
+  --color-line: var(--line); --color-fg: var(--fg); --color-muted: var(--muted);
+  --color-accent: var(--accent); --color-accent-fg: var(--accent-fg); --color-accent-weak: var(--accent-weak);
+  --color-good: var(--good); --color-good-weak: var(--good-weak); --color-warn: var(--warn);
+  --color-warn-weak: var(--warn-weak); --color-bad: var(--bad); --color-bad-weak: var(--bad-weak);
+  --font-ui: var(--f-ui); --font-paper: var(--f-paper); --font-mono: var(--f-mono);
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--f-ui); font-size: 14px; line-height: 1.5; }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+  h2 { font-size: 16px; font-weight: 600; }
+  h3 { font-size: 14px; font-weight: 600; }
+  button { cursor: pointer; }
+  input, textarea, select {
+    font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius-control); padding: 0 10px; box-sizing: border-box;
+  }
+  input:not([type="checkbox"]):not([type="radio"]), select { height: var(--h-control); }
+  textarea { padding: 7px 10px; }
+  input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+  :is(input, textarea, select, button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+}
+
+@layer components {
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 600; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 16px; min-width: 0; }
+  .wrap { padding: 24px 24px 48px; max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tabs a, .tabs button {
+    border: 0; background: transparent; padding: 9px 12px; font-weight: 500; color: var(--muted);
+    border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; text-decoration: none;
+  }
+  .tabs .on { color: var(--fg); border-bottom-color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  /* Cells top-align; in rows with controls, wrap text cells in .cell-line so they centre on the first control. */
+  td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .cell-line { display: flex; align-items: center; min-height: var(--h-control); }
+  tr:last-child td { border-bottom: 0; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 13px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent); border-top-color: transparent; animation: spin 0.8s linear infinite; display: inline-block; }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---- Reader (pdf.js pages + our overlay layers) ----------------------------------------------------
+   Themes filter only the page canvas, so highlights keep their true colours. */
+.reader-pages { background: var(--reader-bg); }
+.reader-pages[data-reader-theme="sepia"] { background: var(--reader-bg-sepia); }
+.reader-pages[data-reader-theme="dark"] { background: var(--reader-bg-dark); }
+.reader-pages .pdfViewer { padding: 12px 0 48px; }
+.reader-pages .pdfViewer .page { box-shadow: var(--shadow); margin: 0 auto 12px; }
+.reader-pages[data-reader-theme="sepia"] .page .canvasWrapper { filter: sepia(0.4) saturate(1.15) brightness(0.97); }
+.reader-pages[data-reader-theme="dark"] .page .canvasWrapper { filter: invert(0.9) hue-rotate(180deg) brightness(1.05); }
+.pp-below, .pp-above { position: absolute; inset: 0; pointer-events: none; }
+.pp-below { z-index: 0; }
+.pp-above { z-index: 4; }
+.pp-hl { position: absolute; background: var(--hl); opacity: 0.42; mix-blend-mode: multiply; border-radius: 2px; transition: outline-color 0.3s; }
+.reader-pages[data-reader-theme="dark"] .pp-hl { mix-blend-mode: normal; opacity: 0.35; }
+.pp-area { position: absolute; border: 2px solid var(--hl); background: color-mix(in srgb, var(--hl) 12%, transparent); border-radius: 3px; }
+.pp-cite { position: absolute; pointer-events: auto; background: transparent; border: 0; padding: 0; border-bottom: 1.5px dotted transparent; cursor: pointer; }
+.pp-cite:hover, .pp-cite:focus-visible { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); outline: none; }
+.pp-margin { position: absolute; pointer-events: auto; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: var(--surface); box-shadow: var(--shadow); cursor: pointer; }
+.pp-area-surface { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; touch-action: none; }
+.pp-area-draft { position: absolute; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.reader-pages[data-tool="area"] .textLayer { pointer-events: none; }
+@media (max-width: 760px) { .wrap { padding: 16px 16px 40px; } }

@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../agent_definition.schema.json
+name: probe_structured
+description: Spike A probe. Reads the fixture paper with tools and returns nested structured facts (native output + retries).
+instructions:
+  - |
+    <task>
+    Read the abstract and the first page of the paper with the tools, then extract its facts.
+    </task>
+model_settings: {temperature: 0}
+retries: 3
+tool_timeout: 20
+capabilities:
+  - ProbeTools
+  - ToolCallBudget: {max_calls: 4}
+  - UntrustedContent
+metadata:
+  paperpath:
+    version: 1
+    role: path_builder
+    deps: ProbeDeps
+    output: ProbePaperFacts
+    fragments: [untrusted_content, json_output_discipline]
+    is_probe: true
+    user_template: |
+      <question>Extract the paper's title, year, authors (with affiliation if stated) and 2-5 key contributions.</question>
+    limits: {request_limit: 8, max_tool_calls: 4}

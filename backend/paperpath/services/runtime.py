@@ -1,0 +1,69 @@
+"""Process-wide runtime: owns the DB, job worker and agent factory for one server launch.
+
+Workstreams plug in here as they land (W3 database, W4 agents, W8 jobs).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from paperpath.config import Settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Runtime:
+    settings: Settings
+    parts: dict[str, Any] = field(default_factory=dict)
+    db: Any = None
+    conversations: Any = None
+    router: Any = None
+    factory: Any = None
+    bus: Any = None
+    worker: Any = None
+
+    @classmethod
+    async def start(cls, settings: Settings) -> Runtime:
+        from paperpath.db import Database
+        from paperpath.db.conversations import SqliteConversationStore
+
+        rt = cls(settings)
+        log.info("PaperPath runtime starting (home=%s)", settings.home)
+        from paperpath.agents.factory import hashes
+        from paperpath.agents.factory.factory import AgentFactory, DbRunRecorder
+        from paperpath.llm.registry import DbModelRouter
+
+        rt.db = Database.open(settings.db_path, strict=settings.dev)
+        rt.conversations = SqliteConversationStore(rt.db)
+        rt.router = DbModelRouter(rt.db)
+        rt.factory = AgentFactory(rt.router, conversations=rt.conversations, recorder=DbRunRecorder(rt.db))
+        rt.factory.load_all()  # fail fast: an invalid agent definition stops the server
+        for problem in hashes.check(rt.factory.specs_dir, rt.factory.definitions):
+            log.warning("agent definitions: %s", problem)
+
+        from paperpath.jobs.events import EventBus
+        from paperpath.jobs.registry import load_builtin
+        from paperpath.jobs.worker import Worker
+
+        load_builtin()
+        rt.bus = EventBus()
+        rt.worker = Worker(rt.db, rt.bus, runtime=rt)
+        await rt.worker.start()
+
+        from paperpath.ingest.watcher import Watcher
+
+        rt.parts["watcher"] = Watcher(rt)
+        await rt.parts["watcher"].start()
+        return rt
+
+    async def stop(self) -> None:
+        if "watcher" in self.parts:
+            await self.parts["watcher"].stop()
+        if self.worker is not None:
+            await self.worker.stop()
+        if self.db is not None:
+            self.db.close()
+        log.info("PaperPath runtime stopped")

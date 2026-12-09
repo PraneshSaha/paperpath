@@ -1,0 +1,8 @@
+## instructions
+<task>
+The user's message is one word between <question> and </question>.
+Repeat that word back in lowercase. Output only the word.
+</task>
+
+## user message
+<question>pineapple</question>

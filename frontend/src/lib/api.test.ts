@@ -1,0 +1,73 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, _setToken, api, del, post, readToken } from "./api";
+
+const fetchMock = vi.fn();
+
+beforeEach(() => {
+  _setToken("tok-123");
+  vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => {
+  fetchMock.mockReset();
+  vi.unstubAllGlobals();
+  _setToken(null);
+});
+
+const res = (status: number, body?: unknown) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+describe("api", () => {
+  it("reads the token from the meta tag the backend injects", () => {
+    document.head.innerHTML = '<meta name="paperpath-token" content="abc">';
+    expect(readToken()).toBe("abc");
+  });
+
+  it("sends the token header and JSON body", async () => {
+    fetchMock.mockResolvedValue(res(200, { id: "p1" }));
+    const out = await post<{ id: string }>("/providers", { name: "x" });
+    expect(out.id).toBe("p1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/providers");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("x-paperpath-token")).toBe("tok-123");
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ name: "x" });
+  });
+
+  it("handles 204 No Content", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(del("/providers/x")).resolves.toBeUndefined();
+  });
+
+  it("surfaces FastAPI detail strings and validation lists", async () => {
+    fetchMock.mockResolvedValueOnce(res(422, { detail: "an API key is required for kind=api" }));
+    await expect(api("/providers")).rejects.toMatchObject({ status: 422, message: "an API key is required for kind=api" });
+    fetchMock.mockResolvedValueOnce(res(422, { detail: [{ msg: "field required" }, { msg: "bad email" }] }));
+    await expect(api("/x")).rejects.toThrow("field required; bad email");
+  });
+
+  it("explains a stale token", async () => {
+    fetchMock.mockImplementation(async () => res(403, { error: "bad_token" })); // page has no new token either
+    const err = (await api("/x").catch((e: unknown) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toMatch(/Reload the page/);
+  });
+
+  it("after a server restart, picks up the new token from the page and retries once", async () => {
+    const page = new Response('<html><head><meta name="paperpath-token" content="tok-new"></head></html>', { status: 200 });
+    fetchMock
+      .mockResolvedValueOnce(res(403, { error: "bad_token" }))
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(res(200, { ok: true }));
+    expect(await api<{ ok: boolean }>("/settings")).toEqual({ ok: true });
+    expect(fetchMock.mock.calls[1][0]).toBe("/");
+    expect(new Headers(fetchMock.mock.calls[2][1].headers).get("x-paperpath-token")).toBe("tok-new");
+  });
+
+  it("a 403 with an unchanged token is reported, not retried forever", async () => {
+    const page = new Response('<meta name="paperpath-token" content="tok-123">', { status: 200 });
+    fetchMock.mockResolvedValueOnce(res(403, { error: "bad_token" })).mockResolvedValueOnce(page);
+    await expect(api("/settings")).rejects.toBeInstanceOf(ApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

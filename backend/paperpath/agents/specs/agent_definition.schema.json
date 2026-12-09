@@ -1,0 +1,4802 @@
+{
+ "$defs": {
+  "AdvisorProviderSettings": {
+   "additionalProperties": true,
+   "description": "Provider-specific advisor settings, keyed by the model class that reads them.",
+   "properties": {
+    "anthropic": {
+     "$ref": "#/$defs/AnthropicAdvisorToolSettings"
+    },
+    "openrouter": {
+     "$ref": "#/$defs/OpenRouterAdvisorToolSettings"
+    }
+   },
+   "title": "AdvisorProviderSettings",
+   "type": "object"
+  },
+  "AdvisorTool": {
+   "additionalProperties": false,
+   "description": "A native tool that lets a faster executor model consult a stronger advisor model mid-generation.\n\nThe first-class fields describe behavior shared by the supported systems; system-specific options\nlive in `provider_settings`. See the per-field docstrings for which provider supports each option.\n\nSupported by:\n\n* Anthropic\n* OpenRouter",
+   "properties": {
+    "caching": {
+     "anyOf": [
+      {
+       "enum": [
+        "5m",
+        "1h"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Caching"
+    },
+    "kind": {
+     "default": "advisor",
+     "title": "Kind",
+     "type": "string"
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Tokens"
+    },
+    "max_uses": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Uses"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "enum": [
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-opus-4-8",
+        "claude-sonnet-4-6"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Model"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "provider_settings": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/AdvisorProviderSettings"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "title": "AdvisorTool",
+   "type": "object"
+  },
+  "AgentRetries": {
+   "additionalProperties": false,
+   "description": "Per-category retry budgets for an [`Agent`][pydantic_ai.agent.Agent].\n\nPass to `Agent(retries=...)` as a dict to set different budgets per category.\n\nA bare `int` is shorthand for setting both `tools` and `output` to that value \u2014 the same at\nevery call site (`Agent(retries=N)`, `run()`, `iter()`, `override()`, and a run-time `spec`).\nTo set only one budget, pass a dict, e.g. `retries={'tools': ...}` or `retries={'output': ...}`.\n\nKeys:\n    tools: Default number of retries for tool calls before raising an error. Applies to function\n        tools, output tools, and MCP tools, unless a more specific per-tool or per-toolset limit\n        is set.\n    output: Maximum number of retries for output validation. On the text path\n        this is a global per-run budget; on the tool path it is the default\n        per-tool `max_retries` for each output tool, overridable via\n        [`ToolOutput(max_retries=...)`][pydantic_ai.output.ToolOutput.max_retries].",
+   "properties": {
+    "output": {
+     "title": "Output",
+     "type": "integer"
+    },
+    "tools": {
+     "title": "Tools",
+     "type": "integer"
+    }
+   },
+   "title": "AgentRetries",
+   "type": "object"
+  },
+  "AnthropicAdvisorToolSettings": {
+   "additionalProperties": true,
+   "description": "Anthropic-specific settings for [`AdvisorTool`][pydantic_ai.native_tools.AdvisorTool].",
+   "properties": {
+    "caching": {
+     "enum": [
+      "5m",
+      "1h"
+     ],
+     "title": "Caching",
+     "type": "string"
+    }
+   },
+   "title": "AnthropicAdvisorToolSettings",
+   "type": "object"
+  },
+  "AnthropicWebFetchToolSettings": {
+   "additionalProperties": true,
+   "description": "Anthropic-specific settings for [`WebFetchTool`][pydantic_ai.native_tools.WebFetchTool].",
+   "properties": {
+    "enable_citations": {
+     "title": "Enable Citations",
+     "type": "boolean"
+    },
+    "max_content_tokens": {
+     "title": "Max Content Tokens",
+     "type": "integer"
+    },
+    "response_inclusion": {
+     "enum": [
+      "full",
+      "excluded"
+     ],
+     "title": "Response Inclusion",
+     "type": "string"
+    },
+    "use_cache": {
+     "title": "Use Cache",
+     "type": "boolean"
+    }
+   },
+   "title": "AnthropicWebFetchToolSettings",
+   "type": "object"
+  },
+  "AnthropicWebSearchToolSettings": {
+   "additionalProperties": true,
+   "description": "Anthropic-specific settings for [`WebSearchTool`][pydantic_ai.native_tools.WebSearchTool].",
+   "properties": {
+    "response_inclusion": {
+     "enum": [
+      "full",
+      "excluded"
+     ],
+     "title": "Response Inclusion",
+     "type": "string"
+    }
+   },
+   "title": "AnthropicWebSearchToolSettings",
+   "type": "object"
+  },
+  "CacheConfig": {
+   "additionalProperties": false,
+   "description": "Detailed prompt-cache configuration, for the [`cache`][pydantic_ai.settings.ModelSettings.cache] setting.\n\n`{}` is the same as `cache=True`, and `{'retention': '1h'}` the same as `cache='1h'`.",
+   "properties": {
+    "messages": {
+     "title": "Messages",
+     "type": "boolean"
+    },
+    "retention": {
+     "enum": [
+      "5m",
+      "30m",
+      "1h",
+      "12h"
+     ],
+     "title": "Retention",
+     "type": "string"
+    }
+   },
+   "title": "CacheConfig",
+   "type": "object"
+  },
+  "CodeExecutionTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to execute code.\n\nSupported by:\n\n* Anthropic\n* OpenAI Responses\n* Google\n* Bedrock (Nova2.0)\n* xAI",
+   "properties": {
+    "files": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/UploadedFile"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Files"
+    },
+    "kind": {
+     "default": "code_execution",
+     "title": "Kind",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    }
+   },
+   "title": "CodeExecutionTool",
+   "type": "object"
+  },
+  "FileSearchProviderSettings": {
+   "additionalProperties": true,
+   "description": "Provider-specific file search settings, keyed by the model class that reads them.",
+   "properties": {
+    "xai": {
+     "$ref": "#/$defs/XaiFileSearchToolSettings"
+    }
+   },
+   "title": "FileSearchProviderSettings",
+   "type": "object"
+  },
+  "FileSearchTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to search through uploaded files using vector search.\n\nThis tool provides a fully managed Retrieval-Augmented Generation (RAG) system that handles\nfile storage, chunking, embedding generation, and context injection into prompts.\n\nSupported by:\n\n* OpenAI Responses\n* Google (Gemini)\n* xAI (mapped to collections search)",
+   "properties": {
+    "file_store_ids": {
+     "items": {
+      "type": "string"
+     },
+     "title": "File Store Ids",
+     "type": "array"
+    },
+    "instructions": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Instructions"
+    },
+    "kind": {
+     "default": "file_search",
+     "title": "Kind",
+     "type": "string"
+    },
+    "max_num_results": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Num Results"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "provider_settings": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FileSearchProviderSettings"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "retrieval_mode": {
+     "anyOf": [
+      {
+       "enum": [
+        "hybrid",
+        "semantic",
+        "keyword"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Retrieval Mode"
+    }
+   },
+   "required": [
+    "file_store_ids"
+   ],
+   "title": "FileSearchTool",
+   "type": "object"
+  },
+  "ImageGenerationProviderSettings": {
+   "additionalProperties": true,
+   "description": "Provider-specific image generation settings, keyed by the model class that reads them.",
+   "properties": {
+    "openai": {
+     "$ref": "#/$defs/OpenAIImageGenerationToolSettings"
+    }
+   },
+   "title": "ImageGenerationProviderSettings",
+   "type": "object"
+  },
+  "ImageGenerationTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to generate images.\n\nSupported by:\n\n* OpenAI Responses\n* Google",
+   "properties": {
+    "action": {
+     "default": "auto",
+     "deprecated": true,
+     "enum": [
+      "generate",
+      "edit",
+      "auto"
+     ],
+     "title": "Action",
+     "type": "string"
+    },
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "enum": [
+        "21:9",
+        "16:9",
+        "4:3",
+        "3:2",
+        "1:1",
+        "9:16",
+        "3:4",
+        "2:3",
+        "5:4",
+        "4:5"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Aspect Ratio"
+    },
+    "background": {
+     "default": "auto",
+     "deprecated": true,
+     "enum": [
+      "transparent",
+      "opaque",
+      "auto"
+     ],
+     "title": "Background",
+     "type": "string"
+    },
+    "input_fidelity": {
+     "anyOf": [
+      {
+       "enum": [
+        "high",
+        "low"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Input Fidelity"
+    },
+    "kind": {
+     "default": "image_generation",
+     "title": "Kind",
+     "type": "string"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "enum": [
+        "gpt-image-2.6-flare",
+        "gpt-image-2.6-sunburst",
+        "gpt-image-2",
+        "gpt-image-1.5",
+        "gpt-image-1-mini"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Model"
+    },
+    "moderation": {
+     "default": "auto",
+     "deprecated": true,
+     "enum": [
+      "auto",
+      "low"
+     ],
+     "title": "Moderation",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "output_compression": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Output Compression"
+    },
+    "output_format": {
+     "anyOf": [
+      {
+       "enum": [
+        "png",
+        "webp",
+        "jpeg"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Output Format"
+    },
+    "partial_images": {
+     "default": 0,
+     "deprecated": true,
+     "title": "Partial Images",
+     "type": "integer"
+    },
+    "provider_settings": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ImageGenerationProviderSettings"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "quality": {
+     "default": "auto",
+     "deprecated": true,
+     "enum": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "auto"
+     ],
+     "title": "Quality",
+     "type": "string"
+    },
+    "size": {
+     "anyOf": [
+      {
+       "enum": [
+        "auto",
+        "1024x1024",
+        "1024x1536",
+        "1536x1024",
+        "512",
+        "1K",
+        "2K",
+        "4K"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Size"
+    }
+   },
+   "title": "ImageGenerationTool",
+   "type": "object"
+  },
+  "KnownModelName": {
+   "enum": [
+    "anthropic:claude-fable-5-2",
+    "anthropic:claude-haiku-4-5",
+    "anthropic:claude-haiku-5-5",
+    "anthropic:claude-opus-4-8",
+    "anthropic:claude-opus-5-5",
+    "anthropic:claude-sonnet-4-6",
+    "anthropic:claude-sonnet-5-5",
+    "bedrock-mantle:openai.gpt-5.6-luna",
+    "bedrock-mantle:openai.gpt-5.6-sol",
+    "bedrock-mantle:openai.gpt-5.6-terra",
+    "bedrock-mantle:openai.gpt-6-astra",
+    "bedrock-mantle:openai.gpt-6-luna",
+    "bedrock-mantle:openai.gpt-6.1-sol",
+    "bedrock-mantle:openai.gpt-6.1-terra",
+    "bedrock-mantle:openai.gpt-oss-120b",
+    "bedrock-mantle:openai.gpt-oss-20b",
+    "bedrock:deepseek.v3.2",
+    "bedrock:global.amazon.nova-2-lite-v1:0",
+    "bedrock:global.anthropic.claude-fable-5-2",
+    "bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "bedrock:global.anthropic.claude-haiku-5-5",
+    "bedrock:global.anthropic.claude-opus-4-8",
+    "bedrock:global.anthropic.claude-opus-5-5",
+    "bedrock:global.anthropic.claude-sonnet-4-6",
+    "bedrock:global.anthropic.claude-sonnet-5-5",
+    "bedrock:global.moonshotai.kimi-k3",
+    "bedrock:global.moonshotai.kimi-k3.1",
+    "bedrock:global.openai.gpt-5.6-luna",
+    "bedrock:global.openai.gpt-5.6-sol",
+    "bedrock:global.openai.gpt-5.6-terra",
+    "bedrock:global.openai.gpt-6-astra",
+    "bedrock:global.openai.gpt-6-luna",
+    "bedrock:global.openai.gpt-6.1-sol",
+    "bedrock:global.openai.gpt-6.1-terra",
+    "bedrock:global.xai.grok-4.7",
+    "bedrock:global.zai.glm-5.3",
+    "bedrock:google.gemma-3-27b-it",
+    "bedrock:minimax.minimax-m2.5",
+    "bedrock:mistral.devstral-2-123b",
+    "bedrock:mistral.magistral-small-2509",
+    "bedrock:mistral.ministral-3-14b-instruct",
+    "bedrock:mistral.mistral-large-3-675b-instruct",
+    "bedrock:moonshotai.kimi-k2.5",
+    "bedrock:nvidia.nemotron-nano-3-30b",
+    "bedrock:nvidia.nemotron-super-3-120b",
+    "bedrock:openai.gpt-oss-120b-1:0",
+    "bedrock:openai.gpt-oss-20b-1:0",
+    "bedrock:qwen.qwen3-coder-next",
+    "bedrock:qwen.qwen3-next-80b-a3b",
+    "bedrock:qwen.qwen3-vl-235b-a22b",
+    "bedrock:us.amazon.nova-lite-v1:0",
+    "bedrock:us.amazon.nova-micro-v1:0",
+    "bedrock:us.amazon.nova-premier-v1:0",
+    "bedrock:us.amazon.nova-pro-v1:0",
+    "bedrock:us.deepseek.r1-v1:0",
+    "bedrock:us.meta.llama3-3-70b-instruct-v1:0",
+    "bedrock:us.meta.llama4-maverick-17b-instruct-v1:0",
+    "bedrock:us.meta.llama4-scout-17b-instruct-v1:0",
+    "bedrock:us.mistral.pixtral-large-2502-v1:0",
+    "bedrock:us.writer.palmyra-x5-v1:0",
+    "bedrock:zai.glm-4.7",
+    "cerebras:gpt-oss-120b",
+    "cerebras:qwen-3.8-27b",
+    "cohere:command-a-03-2025",
+    "cohere:command-a-plus-05-2026",
+    "cohere:command-a-reasoning-08-2025",
+    "cohere:command-a-vision-07-2025",
+    "cohere:command-r-08-2024",
+    "cohere:command-r-plus-08-2024",
+    "cohere:command-r7b-12-2024",
+    "crusoe:deepseek-ai/DeepSeek-V4.1-Flash",
+    "crusoe:google/gemma-4-31b-it",
+    "crusoe:nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B",
+    "crusoe:nvidia/nemotron-3.5-lightning-30b-a3b",
+    "crusoe:nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "crusoe:openai/gpt-oss-120b",
+    "crusoe:qwen/Qwen3.8-27B",
+    "crusoe:zai-org/GLM-5.3",
+    "crusoe:zai-org/GLM-5.3-Flash",
+    "deepseek:deepseek-flash",
+    "deepseek:deepseek-v4-pro",
+    "gateway/anthropic:claude-fable-5-2",
+    "gateway/anthropic:claude-haiku-4-5",
+    "gateway/anthropic:claude-haiku-5-5",
+    "gateway/anthropic:claude-opus-4-8",
+    "gateway/anthropic:claude-opus-5-5",
+    "gateway/anthropic:claude-sonnet-4-6",
+    "gateway/anthropic:claude-sonnet-5-5",
+    "gateway/bedrock:deepseek.v3.2",
+    "gateway/bedrock:global.amazon.nova-2-lite-v1:0",
+    "gateway/bedrock:global.anthropic.claude-fable-5-2",
+    "gateway/bedrock:global.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "gateway/bedrock:global.anthropic.claude-haiku-5-5",
+    "gateway/bedrock:global.anthropic.claude-opus-4-8",
+    "gateway/bedrock:global.anthropic.claude-opus-5-5",
+    "gateway/bedrock:global.anthropic.claude-sonnet-4-6",
+    "gateway/bedrock:global.anthropic.claude-sonnet-5-5",
+    "gateway/bedrock:global.moonshotai.kimi-k3",
+    "gateway/bedrock:global.moonshotai.kimi-k3.1",
+    "gateway/bedrock:global.openai.gpt-5.6-luna",
+    "gateway/bedrock:global.openai.gpt-5.6-sol",
+    "gateway/bedrock:global.openai.gpt-5.6-terra",
+    "gateway/bedrock:global.openai.gpt-6-astra",
+    "gateway/bedrock:global.openai.gpt-6-luna",
+    "gateway/bedrock:global.openai.gpt-6.1-sol",
+    "gateway/bedrock:global.openai.gpt-6.1-terra",
+    "gateway/bedrock:global.xai.grok-4.7",
+    "gateway/bedrock:google.gemma-3-27b-it",
+    "gateway/bedrock:minimax.minimax-m2.5",
+    "gateway/bedrock:mistral.devstral-2-123b",
+    "gateway/bedrock:mistral.magistral-small-2509",
+    "gateway/bedrock:mistral.ministral-3-14b-instruct",
+    "gateway/bedrock:mistral.mistral-large-3-675b-instruct",
+    "gateway/bedrock:moonshotai.kimi-k2.5",
+    "gateway/bedrock:nvidia.nemotron-nano-3-30b",
+    "gateway/bedrock:nvidia.nemotron-super-3-120b",
+    "gateway/bedrock:openai.gpt-oss-120b-1:0",
+    "gateway/bedrock:openai.gpt-oss-20b-1:0",
+    "gateway/bedrock:qwen.qwen3-coder-next",
+    "gateway/bedrock:qwen.qwen3-next-80b-a3b",
+    "gateway/bedrock:qwen.qwen3-vl-235b-a22b",
+    "gateway/bedrock:us.amazon.nova-premier-v1:0",
+    "gateway/bedrock:us.meta.llama4-maverick-17b-instruct-v1:0",
+    "gateway/bedrock:us.meta.llama4-scout-17b-instruct-v1:0",
+    "gateway/bedrock:us.mistral.pixtral-large-2502-v1:0",
+    "gateway/bedrock:us.writer.palmyra-x5-v1:0",
+    "gateway/bedrock:zai.glm-4.7",
+    "gateway/google-cloud:gemini-3-pro-image",
+    "gateway/google-cloud:gemini-3.1-flash-image",
+    "gateway/google-cloud:gemini-3.1-flash-lite",
+    "gateway/google-cloud:gemini-3.1-flash-lite-image",
+    "gateway/google-cloud:gemini-3.1-pro-preview",
+    "gateway/google-cloud:gemini-3.5-flash-lite",
+    "gateway/google-cloud:gemini-3.8-flash",
+    "gateway/google-cloud:gemini-4-argon",
+    "gateway/google-cloud:gemini-4-carbon",
+    "gateway/google-cloud:gemini-4-hydrogen",
+    "gateway/google-cloud:gemini-4-neon",
+    "gateway/google:gemini-3-pro-image",
+    "gateway/google:gemini-3.1-flash-image",
+    "gateway/google:gemini-3.1-flash-lite",
+    "gateway/google:gemini-3.1-flash-lite-image",
+    "gateway/google:gemini-3.1-pro-preview",
+    "gateway/google:gemini-3.5-flash-lite",
+    "gateway/google:gemini-3.8-flash",
+    "gateway/google:gemini-4-argon",
+    "gateway/google:gemini-4-carbon",
+    "gateway/google:gemini-4-hydrogen",
+    "gateway/google:gemini-4-neon",
+    "gateway/groq:openai/gpt-oss-120b",
+    "gateway/groq:openai/gpt-oss-20b",
+    "gateway/groq:qwen/qwen3.8-27b",
+    "gateway/openai:gpt-5.6-luna",
+    "gateway/openai:gpt-5.6-sol",
+    "gateway/openai:gpt-5.6-terra",
+    "gateway/openai:gpt-6-astra",
+    "gateway/openai:gpt-6-luna",
+    "gateway/openai:gpt-6.1-sol",
+    "gateway/openai:gpt-6.1-terra",
+    "gateway/openai:gpt-6.2-astra",
+    "gateway/openai:gpt-6.2-sol",
+    "google-cloud:gemini-3-pro-image",
+    "google-cloud:gemini-3.1-flash-image",
+    "google-cloud:gemini-3.1-flash-lite",
+    "google-cloud:gemini-3.1-flash-lite-image",
+    "google-cloud:gemini-3.1-pro-preview",
+    "google-cloud:gemini-3.5-flash-lite",
+    "google-cloud:gemini-3.8-flash",
+    "google-cloud:gemini-4-argon",
+    "google-cloud:gemini-4-carbon",
+    "google-cloud:gemini-4-hydrogen",
+    "google-cloud:gemini-4-neon",
+    "google-decisions:gemini-decision-1",
+    "google:gemini-3-pro-image",
+    "google:gemini-3.1-flash-image",
+    "google:gemini-3.1-flash-lite",
+    "google:gemini-3.1-flash-lite-image",
+    "google:gemini-3.1-pro-preview",
+    "google:gemini-3.5-flash-lite",
+    "google:gemini-3.8-flash",
+    "google:gemini-4-argon",
+    "google:gemini-4-carbon",
+    "google:gemini-4-hydrogen",
+    "google:gemini-4-neon",
+    "groq:openai/gpt-oss-120b",
+    "groq:openai/gpt-oss-20b",
+    "groq:qwen/qwen3.8-27b",
+    "heroku:claude-4-5-haiku",
+    "heroku:claude-4-6-sonnet",
+    "heroku:claude-fable-5-1",
+    "heroku:claude-haiku-5-5",
+    "heroku:claude-opus-4-8",
+    "heroku:claude-opus-5-5",
+    "heroku:claude-sonnet-5-5",
+    "heroku:gpt-oss-120b",
+    "heroku:nova-2-lite",
+    "heroku:nova-pro",
+    "huggingface:MiniMaxAI/MiniMax-M3",
+    "huggingface:Qwen/Qwen3.8-27B",
+    "huggingface:deepseek-ai/DeepSeek-V4-Pro",
+    "huggingface:deepseek-ai/DeepSeek-V4.1-Flash",
+    "huggingface:google/gemma-4-31B-it",
+    "huggingface:meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+    "huggingface:moonshotai/Kimi-K3",
+    "huggingface:openai/gpt-oss-120b",
+    "huggingface:zai-org/GLM-5.3",
+    "meta:muse-spark-1.3",
+    "meta:muse-spark-1.3-contributor",
+    "meta:muse-wonder-1.0",
+    "mistral:codestral-latest",
+    "mistral:magistral-medium-latest",
+    "mistral:magistral-small-latest",
+    "mistral:ministral-14b-latest",
+    "mistral:ministral-3b-latest",
+    "mistral:ministral-8b-latest",
+    "mistral:mistral-large-latest",
+    "mistral:mistral-medium-latest",
+    "mistral:mistral-small-latest",
+    "moonshotai:kimi-k2.6",
+    "moonshotai:kimi-k2.7-code",
+    "moonshotai:kimi-k2.7-code-highspeed",
+    "moonshotai:kimi-k3",
+    "moonshotai:kimi-k3.1-pro",
+    "moonshotai:kimi-k3.1-pro-highspeed",
+    "openai-chat:gpt-5.6-luna",
+    "openai-chat:gpt-5.6-sol",
+    "openai-chat:gpt-5.6-terra",
+    "openai-chat:gpt-6-astra",
+    "openai-chat:gpt-6-luna",
+    "openai-chat:gpt-6.1-sol",
+    "openai-chat:gpt-6.1-terra",
+    "openai-chat:gpt-6.2-astra",
+    "openai-chat:gpt-6.2-sol",
+    "openai-decisions:gpt-6-luna",
+    "openai:gpt-5.6-luna",
+    "openai:gpt-5.6-sol",
+    "openai:gpt-5.6-terra",
+    "openai:gpt-6-astra",
+    "openai:gpt-6-luna",
+    "openai:gpt-6.1-sol",
+    "openai:gpt-6.1-terra",
+    "openai:gpt-6.2-astra",
+    "openai:gpt-6.2-sol",
+    "snowflake:claude-haiku-4-5",
+    "snowflake:claude-opus-4-8",
+    "snowflake:claude-opus-5-5",
+    "snowflake:claude-sonnet-4-6",
+    "snowflake:claude-sonnet-5-5",
+    "snowflake:llama3.3-70b",
+    "snowflake:llama4-maverick",
+    "snowflake:mistral-large2",
+    "snowflake:mistral-large3",
+    "snowflake:openai-gpt-5.6-luna",
+    "snowflake:openai-gpt-5.6-sol",
+    "snowflake:openai-gpt-5.6-terra",
+    "snowflake:openai-gpt-6-astra",
+    "snowflake:openai-gpt-6-luna",
+    "snowflake:openai-gpt-6-sol",
+    "snowflake:openai-gpt-6.1-terra",
+    "test",
+    "typesafe:jev-latest",
+    "typesafe:jev-preview",
+    "xai:grok-3",
+    "xai:grok-3-mini",
+    "xai:grok-4-1-fast-non-reasoning",
+    "xai:grok-4-1-fast-reasoning",
+    "xai:grok-4.20-multi-agent",
+    "xai:grok-4.3",
+    "xai:grok-4.7",
+    "xai:grok-build-0.1",
+    "zai:glm-4.5-air",
+    "zai:glm-4.6v",
+    "zai:glm-4.7",
+    "zai:glm-4.7-flash",
+    "zai:glm-5-turbo",
+    "zai:glm-5.3",
+    "zai:glm-5.3-flash",
+    "zai:glm-5.3-flashx",
+    "zai:glm-5v-turbo"
+   ],
+   "type": "string"
+  },
+  "Limits": {
+   "additionalProperties": false,
+   "description": "Numbers from a definition's `metadata.paperpath.limits`. Unknown keys are rejected.",
+   "properties": {
+    "max_questions": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Questions"
+    },
+    "max_tool_calls": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Tool Calls"
+    },
+    "request_limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Request Limit"
+    },
+    "word_budget": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Word Budget"
+    }
+   },
+   "title": "Limits",
+   "type": "object"
+  },
+  "MCPServerTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to use MCP servers.\n\nSupported by:\n\n* OpenAI Responses\n* Anthropic\n* xAI",
+   "properties": {
+    "allowed_tools": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Tools"
+    },
+    "authorization_token": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Authorization Token"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Description"
+    },
+    "headers": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Headers"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "kind": {
+     "default": "mcp_server",
+     "title": "Kind",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "url": {
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "url"
+   ],
+   "title": "MCPServerTool",
+   "type": "object"
+  },
+  "MemoryTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to use memory.\n\nSupported by:\n\n* Anthropic",
+   "properties": {
+    "kind": {
+     "default": "memory",
+     "title": "Kind",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    }
+   },
+   "title": "MemoryTool",
+   "type": "object"
+  },
+  "ModelSettings": {
+   "description": "Settings to configure an LLM.\n\nIncludes only settings which apply to multiple models / model providers,\nthough not all of these settings are supported by all models.\n\nEach field's `Supported by:` list names the model classes that put the setting on the wire. A bare\nname covers every interface that model serves, so `OpenAI` means both\n[`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel] and\n[`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]; a name qualified with an\ninterface, like `OpenAI Chat Completions`, covers only that one, because the Responses API does\nnot accept the setting at all.\n\nThese lists are parsed and checked against the wire by\n`tests/models/test_model_settings_support.py`, so keep the `* Name` bullet shape and put any nuance in\nparentheses after the name.\n\nA model ignores a setting it doesn't support, so the same settings work across models. For the settings\nwhose absence changes what the request guarantees (`timeout`, `max_retries`, `stop_sequences`,\n`parallel_tool_calls=False`, `extra_headers` and `extra_body`), it emits an\n[`UnsupportedSettingWarning`][pydantic_ai.exceptions.UnsupportedSettingWarning]; the others, like `temperature`,\nare ignored silently. A model class declares what it ignores in\n[`Model.unsupported_settings`][pydantic_ai.models.Model.unsupported_settings].\n\nBeing listed means Pydantic AI sends the setting, not that the service honors it: the\nOpenAI-compatible model classes forward whatever the OpenAI schema accepts, and an individual\nprovider behind one of them may ignore a field its own API doesn't define, or reject it. Where we\nknow of such a case it is noted on the entry, but the provider's own API reference is the\nauthority.\n\nAll types must be serializable using Pydantic.",
+   "properties": {
+    "cache": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "enum": [
+        "5m",
+        "30m",
+        "1h",
+        "12h"
+       ],
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/CacheConfig"
+      }
+     ],
+     "title": "Cache"
+    },
+    "citations": {
+     "title": "Citations",
+     "type": "boolean"
+    },
+    "extra_body": {
+     "title": "Extra Body"
+    },
+    "extra_headers": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "title": "Extra Headers",
+     "type": "object"
+    },
+    "first_event_timeout": {
+     "title": "First Event Timeout",
+     "type": "number"
+    },
+    "framing_announcement": {
+     "enum": [
+      "always",
+      "when_needed",
+      "never"
+     ],
+     "title": "Framing Announcement",
+     "type": "string"
+    },
+    "frequency_penalty": {
+     "title": "Frequency Penalty",
+     "type": "number"
+    },
+    "logit_bias": {
+     "additionalProperties": {
+      "type": "integer"
+     },
+     "title": "Logit Bias",
+     "type": "object"
+    },
+    "max_retries": {
+     "title": "Max Retries",
+     "type": "integer"
+    },
+    "max_tokens": {
+     "title": "Max Tokens",
+     "type": "integer"
+    },
+    "parallel_tool_calls": {
+     "title": "Parallel Tool Calls",
+     "type": "boolean"
+    },
+    "presence_penalty": {
+     "title": "Presence Penalty",
+     "type": "number"
+    },
+    "request_timeout": {
+     "title": "Request Timeout",
+     "type": "number"
+    },
+    "seed": {
+     "title": "Seed",
+     "type": "integer"
+    },
+    "service_tier": {
+     "enum": [
+      "auto",
+      "default",
+      "flex",
+      "priority"
+     ],
+     "title": "Service Tier",
+     "type": "string"
+    },
+    "stop_sequences": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Stop Sequences",
+     "type": "array"
+    },
+    "temperature": {
+     "title": "Temperature",
+     "type": "number"
+    },
+    "thinking": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "enum": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ],
+       "type": "string"
+      }
+     ],
+     "title": "Thinking"
+    },
+    "timeout": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "title": "Timeout"
+    },
+    "tool_choice": {
+     "anyOf": [
+      {
+       "enum": [
+        "none",
+        "required",
+        "auto"
+       ],
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "$ref": "#/$defs/ToolOrOutput"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tool Choice"
+    },
+    "top_k": {
+     "title": "Top K",
+     "type": "integer"
+    },
+    "top_p": {
+     "title": "Top P",
+     "type": "number"
+    }
+   },
+   "title": "ModelSettings",
+   "type": "object"
+  },
+  "OpenAIImageGenerationToolSettings": {
+   "additionalProperties": true,
+   "description": "OpenAI-specific settings for [`ImageGenerationTool`][pydantic_ai.native_tools.ImageGenerationTool].",
+   "properties": {
+    "action": {
+     "enum": [
+      "generate",
+      "edit",
+      "auto"
+     ],
+     "title": "Action",
+     "type": "string"
+    },
+    "background": {
+     "enum": [
+      "transparent",
+      "opaque",
+      "auto"
+     ],
+     "title": "Background",
+     "type": "string"
+    },
+    "input_fidelity": {
+     "enum": [
+      "high",
+      "low"
+     ],
+     "title": "Input Fidelity",
+     "type": "string"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "enum": [
+        "gpt-image-2.6-flare",
+        "gpt-image-2.6-sunburst",
+        "gpt-image-2",
+        "gpt-image-1.5",
+        "gpt-image-1-mini"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Model"
+    },
+    "moderation": {
+     "enum": [
+      "auto",
+      "low"
+     ],
+     "title": "Moderation",
+     "type": "string"
+    },
+    "partial_images": {
+     "title": "Partial Images",
+     "type": "integer"
+    },
+    "quality": {
+     "enum": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "auto"
+     ],
+     "title": "Quality",
+     "type": "string"
+    }
+   },
+   "title": "OpenAIImageGenerationToolSettings",
+   "type": "object"
+  },
+  "OpenRouterAdvisorToolSettings": {
+   "additionalProperties": true,
+   "description": "OpenRouter-specific settings for [`AdvisorTool`][pydantic_ai.native_tools.AdvisorTool].",
+   "properties": {
+    "forward_transcript": {
+     "title": "Forward Transcript",
+     "type": "boolean"
+    }
+   },
+   "title": "OpenRouterAdvisorToolSettings",
+   "type": "object"
+  },
+  "OpenRouterWebSearchToolSettings": {
+   "additionalProperties": true,
+   "description": "OpenRouter-specific settings for [`WebSearchTool`][pydantic_ai.native_tools.WebSearchTool].",
+   "properties": {
+    "engine": {
+     "anyOf": [
+      {
+       "enum": [
+        "auto",
+        "native",
+        "exa",
+        "firecrawl",
+        "parallel",
+        "perplexity"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Engine"
+    },
+    "max_characters": {
+     "title": "Max Characters",
+     "type": "integer"
+    },
+    "max_results": {
+     "title": "Max Results",
+     "type": "integer"
+    },
+    "max_total_results": {
+     "title": "Max Total Results",
+     "type": "integer"
+    },
+    "mode": {
+     "anyOf": [
+      {
+       "enum": [
+        "instant",
+        "fast",
+        "auto",
+        "deep-lite",
+        "deep",
+        "deep-reasoning",
+        "turbo",
+        "basic",
+        "advanced"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Mode"
+    }
+   },
+   "title": "OpenRouterWebSearchToolSettings",
+   "type": "object"
+  },
+  "PaperPathMeta": {
+   "additionalProperties": false,
+   "properties": {
+    "conversation": {
+     "anyOf": [
+      {
+       "enum": [
+        "thread",
+        "socratic"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Conversation"
+    },
+    "deps": {
+     "description": "Deps model name registered in the TypeRegistry.",
+     "title": "Deps",
+     "type": "string"
+    },
+    "fragments": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "title": "Fragments",
+     "type": "array"
+    },
+    "is_probe": {
+     "default": false,
+     "description": "Spike/probe agent: excluded from production routing.",
+     "title": "Is Probe",
+     "type": "boolean"
+    },
+    "limits": {
+     "$ref": "#/$defs/Limits",
+     "default": {
+      "max_questions": null,
+      "max_tool_calls": null,
+      "request_limit": null,
+      "word_budget": null
+     }
+    },
+    "output": {
+     "default": "text",
+     "description": "\"text\" or an output model name.",
+     "title": "Output",
+     "type": "string"
+    },
+    "role": {
+     "description": "Routing role \u2192 provider (Preferences \u2192 Agent roles).",
+     "title": "Role",
+     "type": "string"
+    },
+    "stream": {
+     "default": false,
+     "title": "Stream",
+     "type": "boolean"
+    },
+    "user_template": {
+     "default": "",
+     "title": "User Template",
+     "type": "string"
+    },
+    "version": {
+     "description": "Bump on ANY prompt change; recorded in agent_runs.",
+     "minimum": 1,
+     "title": "Version",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "version",
+    "role",
+    "deps"
+   ],
+   "title": "PaperPathMeta",
+   "type": "object"
+  },
+  "ToolOrOutput": {
+   "additionalProperties": false,
+   "description": "Restricts function tools while keeping output tools and direct text/image output available.\n\nUse this when you want to control which function tools the model can use\nin an agent run while still allowing all output tools and direct text/image output.\nA plain list instead forces a call to one of the named function and/or output tools.\n\nSee the [Tool Choice guide](../tools-advanced.md#tool-choice) for examples.",
+   "properties": {
+    "function_tools": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Function Tools",
+     "type": "array"
+    }
+   },
+   "required": [
+    "function_tools"
+   ],
+   "title": "ToolOrOutput",
+   "type": "object"
+  },
+  "ToolSearchTool": {
+   "additionalProperties": false,
+   "description": "Framework-internal: users access tool search via the [`ToolSearch`][pydantic_ai.capabilities.ToolSearch] capability \u2014 do not construct directly.\n\nA native tool that enables provider-side tool search.\n\nTools marked as part of the search corpus (via `with_native='tool_search'`\non their [`ToolDefinition`][pydantic_ai.tools.ToolDefinition]) are sent to supporting\nproviders with `defer_loading` on the wire; the provider manages their visibility\nand only exposes them once they've been discovered.\n\nThe mode of discovery depends on `strategy`:\n\n* A named native strategy (or `None` for the provider default): the provider runs\n  the search server-side using its own indexing (Anthropic `bm25`/`regex`, OpenAI\n  server-executed `tool_search`).\n* `'custom'`: the provider invokes our local search function to answer each search\n  request. On Anthropic this goes via a regular function tool whose return value the\n  adapter re-formats as `tool_reference` blocks; on OpenAI it goes via\n  `ToolSearchToolParam(execution='client')` with our callable's parameter schema.\n\nWhen the model doesn't support native tool search at all, the\n[`ToolSearch`][pydantic_ai.capabilities.ToolSearch] capability's local\nimplementation handles discovery via its own `search_tools` function tool.\n\nSupported by:\n\n* Anthropic (bm25, regex, custom callable) \u2014 Sonnet 4.5+, Opus 4.5+, Haiku 4.5+\n* OpenAI Responses (server default, custom callable via `execution='client'`) \u2014 GPT-5.4+ except GPT-5.4 nano\n  (named strategies `'bm25'`/`'regex'` are not supported).",
+   "properties": {
+    "kind": {
+     "default": "tool_search",
+     "title": "Kind",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "strategy": {
+     "anyOf": [
+      {
+       "enum": [
+        "bm25",
+        "regex",
+        "custom"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Strategy"
+    }
+   },
+   "title": "ToolSearchTool",
+   "type": "object"
+  },
+  "UploadedFile": {
+   "description": "A reference to a file uploaded to a provider's file storage by ID.\n\nThis allows referencing files that have been uploaded via provider-specific file APIs\nrather than providing the file content directly.\n\nSupported by:\n\n- [`AnthropicModel`][pydantic_ai.models.anthropic.AnthropicModel]\n- [`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel]\n- [`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]\n- [`BedrockConverseModel`][pydantic_ai.models.bedrock.BedrockConverseModel]\n- [`GoogleModel`][pydantic_ai.models.google.GoogleModel] (Gemini API: [Files API](https://ai.google.dev/gemini-api/docs/files) URIs, Google Cloud: GCS `gs://` URIs)\n- [`XaiModel`][pydantic_ai.models.xai.XaiModel]",
+   "properties": {
+    "file_id": {
+     "title": "File Id",
+     "type": "string"
+    },
+    "identifier": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Identifier"
+    },
+    "kind": {
+     "const": "uploaded-file",
+     "default": "uploaded-file",
+     "title": "Kind",
+     "type": "string"
+    },
+    "media_type": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Media Type"
+    },
+    "provider_name": {
+     "enum": [
+      "anthropic",
+      "openai",
+      "google",
+      "google-cloud",
+      "google-gla",
+      "google-vertex",
+      "bedrock",
+      "xai"
+     ],
+     "title": "Provider Name",
+     "type": "string"
+    },
+    "vendor_metadata": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Vendor Metadata"
+    }
+   },
+   "required": [
+    "file_id",
+    "provider_name"
+   ],
+   "title": "UploadedFile",
+   "type": "object"
+  },
+  "WebFetchProviderSettings": {
+   "additionalProperties": true,
+   "description": "Provider-specific web fetch settings, keyed by the model class that reads them.",
+   "properties": {
+    "anthropic": {
+     "$ref": "#/$defs/AnthropicWebFetchToolSettings"
+    }
+   },
+   "title": "WebFetchProviderSettings",
+   "type": "object"
+  },
+  "WebFetchTool": {
+   "additionalProperties": false,
+   "description": "Allows your agent to access contents from URLs.\n\nThe parameters that PydanticAI passes depend on the model, as some parameters may not be supported by certain models.\nThe restricting settings `allowed_domains`, `blocked_domains`, and `max_uses` are the exception: on a model that\ncan't apply one that is set, the tool is treated as unsupported, so the local fallback runs if one is provided,\nthe tool is left out if it is `optional`, and [`UserError`][pydantic_ai.exceptions.UserError] is raised\notherwise.\n\nSupported by:\n\n* Anthropic\n* Google",
+   "properties": {
+    "allowed_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Domains"
+    },
+    "blocked_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Blocked Domains"
+    },
+    "enable_citations": {
+     "default": false,
+     "deprecated": true,
+     "title": "Enable Citations",
+     "type": "boolean"
+    },
+    "kind": {
+     "default": "web_fetch",
+     "title": "Kind",
+     "type": "string"
+    },
+    "max_content_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "deprecated": true,
+     "title": "Max Content Tokens"
+    },
+    "max_uses": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Uses"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "provider_settings": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebFetchProviderSettings"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "title": "WebFetchTool",
+   "type": "object"
+  },
+  "WebSearchProviderSettings": {
+   "additionalProperties": true,
+   "description": "Provider-specific web search settings, keyed by the model class that reads them.",
+   "properties": {
+    "anthropic": {
+     "$ref": "#/$defs/AnthropicWebSearchToolSettings"
+    },
+    "openrouter": {
+     "$ref": "#/$defs/OpenRouterWebSearchToolSettings"
+    }
+   },
+   "title": "WebSearchProviderSettings",
+   "type": "object"
+  },
+  "WebSearchTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to search the web for information.\n\nThe parameters that PydanticAI passes depend on the model, as some parameters may not be supported by certain models.\nThe restricting settings `allowed_domains`, `blocked_domains`, `max_uses`, and `external_web_access=False` are\nthe exception: on a model that can't apply one that is set, the tool is treated as unsupported, so the local\nfallback runs if one is provided, the tool is left out if it is `optional`, and\n[`UserError`][pydantic_ai.exceptions.UserError] is raised otherwise.\nOpenRouter uses its Beta web-search server tool, which lets the model decide whether to search and how often.\nIt accepts the portable settings below, though their effect depends on OpenRouter's selected\nsearch engine and downstream provider.\n\nSupported by:\n\n* Anthropic\n* OpenAI Responses\n* Groq\n* Google\n* xAI\n* OpenRouter",
+   "properties": {
+    "allowed_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Domains"
+    },
+    "blocked_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Blocked Domains"
+    },
+    "external_web_access": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "External Web Access"
+    },
+    "kind": {
+     "default": "web_search",
+     "title": "Kind",
+     "type": "string"
+    },
+    "max_uses": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Uses"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "provider_settings": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebSearchProviderSettings"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "search_context_size": {
+     "default": "medium",
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "title": "Search Context Size",
+     "type": "string"
+    },
+    "user_location": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebSearchUserLocation"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "title": "WebSearchTool",
+   "type": "object"
+  },
+  "WebSearchUserLocation": {
+   "additionalProperties": false,
+   "description": "Allows you to localize search results based on a user's location.\n\nSupported by:\n\n* Anthropic\n* OpenAI Responses\n* xAI\n* OpenRouter",
+   "properties": {
+    "city": {
+     "title": "City",
+     "type": "string"
+    },
+    "country": {
+     "title": "Country",
+     "type": "string"
+    },
+    "region": {
+     "title": "Region",
+     "type": "string"
+    },
+    "timezone": {
+     "title": "Timezone",
+     "type": "string"
+    }
+   },
+   "title": "WebSearchUserLocation",
+   "type": "object"
+  },
+  "XSearchTool": {
+   "additionalProperties": false,
+   "description": "A native tool that allows your agent to search X/Twitter for posts and content.\n\nSee <https://docs.x.ai/developers/tools/x-search> for more details.\n\nWhen used via the [`XSearch`][pydantic_ai.capabilities.XSearch] capability with a\n`fallback_subagent_model` set, this tool also works with non-xAI models by delegating to a\nsubagent running the specified xAI model.\n\nSupported by:\n\n* xAI",
+   "properties": {
+    "allowed_x_handles": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed X Handles"
+    },
+    "enable_image_understanding": {
+     "default": false,
+     "title": "Enable Image Understanding",
+     "type": "boolean"
+    },
+    "enable_video_understanding": {
+     "default": false,
+     "title": "Enable Video Understanding",
+     "type": "boolean"
+    },
+    "excluded_x_handles": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Excluded X Handles"
+    },
+    "from_date": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "From Date"
+    },
+    "include_output": {
+     "default": false,
+     "title": "Include Output",
+     "type": "boolean"
+    },
+    "kind": {
+     "default": "x_search",
+     "title": "Kind",
+     "type": "string"
+    },
+    "optional": {
+     "default": false,
+     "title": "Optional",
+     "type": "boolean"
+    },
+    "to_date": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "To Date"
+    }
+   },
+   "title": "XSearchTool",
+   "type": "object"
+  },
+  "XaiFileSearchToolSettings": {
+   "additionalProperties": true,
+   "description": "xAI-specific settings for [`FileSearchTool`][pydantic_ai.native_tools.FileSearchTool].",
+   "properties": {
+    "instructions": {
+     "title": "Instructions",
+     "type": "string"
+    },
+    "retrieval_mode": {
+     "enum": [
+      "hybrid",
+      "semantic",
+      "keyword"
+     ],
+     "title": "Retrieval Mode",
+     "type": "string"
+    }
+   },
+   "title": "XaiFileSearchToolSettings",
+   "type": "object"
+  },
+  "short_spec_FileUnderstanding": {
+   "additionalProperties": false,
+   "properties": {
+    "FileUnderstanding": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Fileunderstanding"
+    }
+   },
+   "required": [
+    "FileUnderstanding"
+   ],
+   "title": "short_spec_FileUnderstanding",
+   "type": "object"
+  },
+  "short_spec_LocalWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "LocalWorkspace": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "format": "path",
+       "type": "string"
+      }
+     ],
+     "title": "Localworkspace"
+    }
+   },
+   "required": [
+    "LocalWorkspace"
+   ],
+   "title": "short_spec_LocalWorkspace",
+   "type": "object"
+  },
+  "short_spec_MCP": {
+   "additionalProperties": false,
+   "properties": {
+    "MCP": {
+     "title": "Mcp",
+     "type": "string"
+    }
+   },
+   "required": [
+    "MCP"
+   ],
+   "title": "short_spec_MCP",
+   "type": "object"
+  },
+  "short_spec_ModelFallback": {
+   "additionalProperties": false,
+   "properties": {
+    "ModelFallback": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/KnownModelName"
+         },
+         {
+          "type": "string"
+         }
+        ]
+       },
+       "type": "array"
+      }
+     ],
+     "title": "Modelfallback"
+    }
+   },
+   "required": [
+    "ModelFallback"
+   ],
+   "title": "short_spec_ModelFallback",
+   "type": "object"
+  },
+  "short_spec_NativeTool": {
+   "additionalProperties": false,
+   "properties": {
+    "NativeTool": {
+     "anyOf": [
+      {
+       "oneOf": [
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/WebSearchTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "web_search"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/XSearchTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "x_search"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/CodeExecutionTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "code_execution"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/WebFetchTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "web_fetch"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/ImageGenerationTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "image_generation"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/MemoryTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "memory"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/MCPServerTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "mcp_server"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/FileSearchTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "file_search"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/AdvisorTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "advisor"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        },
+        {
+         "allOf": [
+          {
+           "$ref": "#/$defs/ToolSearchTool"
+          },
+          {
+           "properties": {
+            "kind": {
+             "const": "tool_search"
+            }
+           },
+           "required": [
+            "kind"
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Nativetool"
+    }
+   },
+   "required": [
+    "NativeTool"
+   ],
+   "title": "short_spec_NativeTool",
+   "type": "object"
+  },
+  "short_spec_SetToolMetadata": {
+   "additionalProperties": false,
+   "properties": {
+    "SetToolMetadata": {
+     "anyOf": [
+      {
+       "const": "all",
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     ],
+     "title": "Settoolmetadata"
+    }
+   },
+   "required": [
+    "SetToolMetadata"
+   ],
+   "title": "short_spec_SetToolMetadata",
+   "type": "object"
+  },
+  "short_spec_WindowsWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "WindowsWorkspace": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "format": "path",
+       "type": "string"
+      }
+     ],
+     "title": "Windowsworkspace"
+    }
+   },
+   "required": [
+    "WindowsWorkspace"
+   ],
+   "title": "short_spec_WindowsWorkspace",
+   "type": "object"
+  },
+  "spec_BatchModelRequests": {
+   "additionalProperties": false,
+   "properties": {
+    "BatchModelRequests": {
+     "$ref": "#/$defs/spec_params_BatchModelRequests"
+    }
+   },
+   "required": [
+    "BatchModelRequests"
+   ],
+   "title": "spec_BatchModelRequests",
+   "type": "object"
+  },
+  "spec_Caching": {
+   "additionalProperties": false,
+   "properties": {
+    "Caching": {
+     "$ref": "#/$defs/spec_params_Caching"
+    }
+   },
+   "required": [
+    "Caching"
+   ],
+   "title": "spec_Caching",
+   "type": "object"
+  },
+  "spec_Citations": {
+   "additionalProperties": false,
+   "properties": {
+    "Citations": {
+     "$ref": "#/$defs/spec_params_Citations"
+    }
+   },
+   "required": [
+    "Citations"
+   ],
+   "title": "spec_Citations",
+   "type": "object"
+  },
+  "spec_FileUnderstanding": {
+   "additionalProperties": false,
+   "properties": {
+    "FileUnderstanding": {
+     "$ref": "#/$defs/spec_params_FileUnderstanding"
+    }
+   },
+   "required": [
+    "FileUnderstanding"
+   ],
+   "title": "spec_FileUnderstanding",
+   "type": "object"
+  },
+  "spec_ImageGeneration": {
+   "additionalProperties": false,
+   "properties": {
+    "ImageGeneration": {
+     "$ref": "#/$defs/spec_params_ImageGeneration"
+    }
+   },
+   "required": [
+    "ImageGeneration"
+   ],
+   "title": "spec_ImageGeneration",
+   "type": "object"
+  },
+  "spec_IncludeToolReturnSchemas": {
+   "additionalProperties": false,
+   "properties": {
+    "IncludeToolReturnSchemas": {
+     "$ref": "#/$defs/spec_params_IncludeToolReturnSchemas"
+    }
+   },
+   "required": [
+    "IncludeToolReturnSchemas"
+   ],
+   "title": "spec_IncludeToolReturnSchemas",
+   "type": "object"
+  },
+  "spec_Instrumentation": {
+   "additionalProperties": false,
+   "properties": {
+    "Instrumentation": {
+     "$ref": "#/$defs/spec_params_Instrumentation"
+    }
+   },
+   "required": [
+    "Instrumentation"
+   ],
+   "title": "spec_Instrumentation",
+   "type": "object"
+  },
+  "spec_LocalWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "LocalWorkspace": {
+     "$ref": "#/$defs/spec_params_LocalWorkspace"
+    }
+   },
+   "required": [
+    "LocalWorkspace"
+   ],
+   "title": "spec_LocalWorkspace",
+   "type": "object"
+  },
+  "spec_MCP": {
+   "additionalProperties": false,
+   "properties": {
+    "MCP": {
+     "$ref": "#/$defs/spec_params_MCP"
+    }
+   },
+   "required": [
+    "MCP"
+   ],
+   "title": "spec_MCP",
+   "type": "object"
+  },
+  "spec_ModelFallback": {
+   "additionalProperties": false,
+   "properties": {
+    "ModelFallback": {
+     "$ref": "#/$defs/spec_params_ModelFallback"
+    }
+   },
+   "required": [
+    "ModelFallback"
+   ],
+   "title": "spec_ModelFallback",
+   "type": "object"
+  },
+  "spec_PrefixTools": {
+   "additionalProperties": false,
+   "properties": {
+    "PrefixTools": {
+     "$ref": "#/$defs/spec_params_PrefixTools"
+    }
+   },
+   "required": [
+    "PrefixTools"
+   ],
+   "title": "spec_PrefixTools",
+   "type": "object"
+  },
+  "spec_ProbeTools": {
+   "additionalProperties": false,
+   "properties": {
+    "ProbeTools": {
+     "$ref": "#/$defs/spec_params_ProbeTools"
+    }
+   },
+   "required": [
+    "ProbeTools"
+   ],
+   "title": "spec_ProbeTools",
+   "type": "object"
+  },
+  "spec_RaiseContentFilterError": {
+   "additionalProperties": false,
+   "properties": {
+    "RaiseContentFilterError": {
+     "$ref": "#/$defs/spec_params_RaiseContentFilterError"
+    }
+   },
+   "required": [
+    "RaiseContentFilterError"
+   ],
+   "title": "spec_RaiseContentFilterError",
+   "type": "object"
+  },
+  "spec_ReinjectSystemPrompt": {
+   "additionalProperties": false,
+   "properties": {
+    "ReinjectSystemPrompt": {
+     "$ref": "#/$defs/spec_params_ReinjectSystemPrompt"
+    }
+   },
+   "required": [
+    "ReinjectSystemPrompt"
+   ],
+   "title": "spec_ReinjectSystemPrompt",
+   "type": "object"
+  },
+  "spec_RetryOnModelErrors": {
+   "additionalProperties": false,
+   "properties": {
+    "RetryOnModelErrors": {
+     "$ref": "#/$defs/spec_params_RetryOnModelErrors"
+    }
+   },
+   "required": [
+    "RetryOnModelErrors"
+   ],
+   "title": "spec_RetryOnModelErrors",
+   "type": "object"
+  },
+  "spec_Thinking": {
+   "additionalProperties": false,
+   "properties": {
+    "Thinking": {
+     "$ref": "#/$defs/spec_params_Thinking"
+    }
+   },
+   "required": [
+    "Thinking"
+   ],
+   "title": "spec_Thinking",
+   "type": "object"
+  },
+  "spec_ToolCallBudget": {
+   "additionalProperties": false,
+   "properties": {
+    "ToolCallBudget": {
+     "$ref": "#/$defs/spec_params_ToolCallBudget"
+    }
+   },
+   "required": [
+    "ToolCallBudget"
+   ],
+   "title": "spec_ToolCallBudget",
+   "type": "object"
+  },
+  "spec_ToolSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "ToolSearch": {
+     "$ref": "#/$defs/spec_params_ToolSearch"
+    }
+   },
+   "required": [
+    "ToolSearch"
+   ],
+   "title": "spec_ToolSearch",
+   "type": "object"
+  },
+  "spec_UntrustedContent": {
+   "additionalProperties": false,
+   "properties": {
+    "UntrustedContent": {
+     "$ref": "#/$defs/spec_params_UntrustedContent"
+    }
+   },
+   "required": [
+    "UntrustedContent"
+   ],
+   "title": "spec_UntrustedContent",
+   "type": "object"
+  },
+  "spec_WebFetch": {
+   "additionalProperties": false,
+   "properties": {
+    "WebFetch": {
+     "$ref": "#/$defs/spec_params_WebFetch"
+    }
+   },
+   "required": [
+    "WebFetch"
+   ],
+   "title": "spec_WebFetch",
+   "type": "object"
+  },
+  "spec_WebSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "WebSearch": {
+     "$ref": "#/$defs/spec_params_WebSearch"
+    }
+   },
+   "required": [
+    "WebSearch"
+   ],
+   "title": "spec_WebSearch",
+   "type": "object"
+  },
+  "spec_WindowsWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "WindowsWorkspace": {
+     "$ref": "#/$defs/spec_params_WindowsWorkspace"
+    }
+   },
+   "required": [
+    "WindowsWorkspace"
+   ],
+   "title": "spec_WindowsWorkspace",
+   "type": "object"
+  },
+  "spec_XSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "XSearch": {
+     "$ref": "#/$defs/spec_params_XSearch"
+    }
+   },
+   "required": [
+    "XSearch"
+   ],
+   "title": "spec_XSearch",
+   "type": "object"
+  },
+  "spec_params_BatchModelRequests": {
+   "additionalProperties": false,
+   "properties": {
+    "max_poll_interval": {
+     "anyOf": [
+      {
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "title": "Max Poll Interval"
+    },
+    "max_requests": {
+     "title": "Max Requests",
+     "type": "integer"
+    },
+    "max_resubmissions": {
+     "title": "Max Resubmissions",
+     "type": "integer"
+    },
+    "max_wait": {
+     "anyOf": [
+      {
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Max Wait"
+    },
+    "poll_interval": {
+     "anyOf": [
+      {
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "title": "Poll Interval"
+    }
+   },
+   "title": "spec_params_BatchModelRequests",
+   "type": "object"
+  },
+  "spec_params_Caching": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "messages": {
+     "title": "Messages",
+     "type": "boolean"
+    },
+    "retention": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "enum": [
+        "5m",
+        "30m",
+        "1h",
+        "12h"
+       ],
+       "type": "string"
+      }
+     ],
+     "title": "Retention"
+    }
+   },
+   "title": "spec_params_Caching",
+   "type": "object"
+  },
+  "spec_params_Citations": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    }
+   },
+   "title": "spec_params_Citations",
+   "type": "object"
+  },
+  "spec_params_FileUnderstanding": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "fallback_subagent_model": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      }
+     ],
+     "title": "Fallback Subagent Model"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "instructions": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Instructions"
+    }
+   },
+   "required": [
+    "fallback_subagent_model"
+   ],
+   "title": "spec_params_FileUnderstanding",
+   "type": "object"
+  },
+  "spec_params_ImageGeneration": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "anyOf": [
+      {
+       "enum": [
+        "generate",
+        "edit",
+        "auto"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Action"
+    },
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "enum": [
+        "1:1",
+        "1:2",
+        "1:4",
+        "1:8",
+        "2:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:1",
+        "4:3",
+        "4:5",
+        "5:4",
+        "8:1",
+        "9:16",
+        "9:19.5",
+        "9:20",
+        "16:9",
+        "19.5:9",
+        "20:9",
+        "21:9"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Aspect Ratio"
+    },
+    "background": {
+     "anyOf": [
+      {
+       "enum": [
+        "transparent",
+        "opaque",
+        "auto"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Background"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "dimensions": {
+     "anyOf": [
+      {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Dimensions"
+    },
+    "fallback_image_model": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Fallback Image Model"
+    },
+    "fallback_model": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Fallback Model"
+    },
+    "fallback_subagent_model": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Fallback Subagent Model"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "image_model": {
+     "anyOf": [
+      {
+       "enum": [
+        "gpt-image-2.6-flare",
+        "gpt-image-2.6-sunburst",
+        "gpt-image-2",
+        "gpt-image-1.5",
+        "gpt-image-1-mini"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Image Model"
+    },
+    "input_fidelity": {
+     "anyOf": [
+      {
+       "enum": [
+        "high",
+        "low"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Input Fidelity"
+    },
+    "local": {
+     "anyOf": [
+      {
+       "const": false,
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Local"
+    },
+    "moderation": {
+     "anyOf": [
+      {
+       "enum": [
+        "auto",
+        "low"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Moderation"
+    },
+    "native": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ImageGenerationTool"
+      },
+      {
+       "type": "boolean"
+      }
+     ],
+     "title": "Native"
+    },
+    "output_compression": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Output Compression"
+    },
+    "output_format": {
+     "anyOf": [
+      {
+       "enum": [
+        "png",
+        "webp",
+        "jpeg"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Output Format"
+    },
+    "quality": {
+     "anyOf": [
+      {
+       "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "auto"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Quality"
+    },
+    "size": {
+     "anyOf": [
+      {
+       "enum": [
+        "auto",
+        "1024x1024",
+        "1024x1536",
+        "1536x1024",
+        "512",
+        "1K",
+        "2K",
+        "4K"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Size"
+    }
+   },
+   "title": "spec_params_ImageGeneration",
+   "type": "object"
+  },
+  "spec_params_IncludeToolReturnSchemas": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "tools": {
+     "anyOf": [
+      {
+       "const": "all",
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     ],
+     "title": "Tools"
+    }
+   },
+   "title": "spec_params_IncludeToolReturnSchemas",
+   "type": "object"
+  },
+  "spec_params_Instrumentation": {
+   "additionalProperties": false,
+   "properties": {
+    "include_binary_content": {
+     "title": "Include Binary Content",
+     "type": "boolean"
+    },
+    "include_content": {
+     "title": "Include Content",
+     "type": "boolean"
+    },
+    "include_model_request_parameters": {
+     "title": "Include Model Request Parameters",
+     "type": "boolean"
+    },
+    "use_aggregated_usage_attribute_names": {
+     "title": "Use Aggregated Usage Attribute Names",
+     "type": "boolean"
+    },
+    "version": {
+     "enum": [
+      2,
+      3,
+      4,
+      5,
+      6
+     ],
+     "title": "Version",
+     "type": "integer"
+    }
+   },
+   "title": "spec_params_Instrumentation",
+   "type": "object"
+  },
+  "spec_params_LocalWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "authority": {
+     "enum": [
+      "operator",
+      "user",
+      "none"
+     ],
+     "title": "Authority",
+     "type": "string"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "env": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Env"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "path_authority": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "enum": [
+         "operator",
+         "user",
+         "none"
+        ],
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Path Authority"
+    },
+    "read_only": {
+     "title": "Read Only",
+     "type": "boolean"
+    },
+    "working_dir": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "format": "path",
+       "type": "string"
+      }
+     ],
+     "title": "Working Dir"
+    }
+   },
+   "required": [
+    "working_dir"
+   ],
+   "title": "spec_params_LocalWorkspace",
+   "type": "object"
+  },
+  "spec_params_MCP": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed_tools": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Allowed Tools"
+    },
+    "authorization_token": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Authorization Token"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "headers": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Headers"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "include_instructions": {
+     "title": "Include Instructions",
+     "type": "boolean"
+    },
+    "local": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Local"
+    },
+    "native": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/MCPServerTool"
+      },
+      {
+       "type": "boolean"
+      }
+     ],
+     "title": "Native"
+    },
+    "tool_prefix": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tool Prefix"
+    },
+    "url": {
+     "title": "Url",
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "title": "spec_params_MCP",
+   "type": "object"
+  },
+  "spec_params_ModelFallback": {
+   "additionalProperties": false,
+   "properties": {
+    "fallback_on": {
+     "anyOf": [
+      {
+       "enum": [
+        "ModelAPIError",
+        "ModelHTTPError",
+        "ModelRateLimitError",
+        "ModelQuotaExceededError",
+        "ModelUnavailableError",
+        "ModelOverloadedError",
+        "ModelServerError",
+        "ModelConnectionError",
+        "ModelTimeoutError",
+        "ModelRequestRejectedError",
+        "ModelContextWindowExceededError",
+        "ModelAuthenticationError",
+        "ModelNotFoundError",
+        "ModelRequestTimeout",
+        "ContentFilterError",
+        "OutputTokenLimitExceeded"
+       ],
+       "type": "string"
+      },
+      {
+       "items": {
+        "enum": [
+         "ModelAPIError",
+         "ModelHTTPError",
+         "ModelRateLimitError",
+         "ModelQuotaExceededError",
+         "ModelUnavailableError",
+         "ModelOverloadedError",
+         "ModelServerError",
+         "ModelConnectionError",
+         "ModelTimeoutError",
+         "ModelRequestRejectedError",
+         "ModelContextWindowExceededError",
+         "ModelAuthenticationError",
+         "ModelNotFoundError",
+         "ModelRequestTimeout",
+         "ContentFilterError",
+         "OutputTokenLimitExceeded"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ],
+     "title": "Fallback On"
+    },
+    "models": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/KnownModelName"
+         },
+         {
+          "type": "string"
+         }
+        ]
+       },
+       "type": "array"
+      }
+     ],
+     "title": "Models"
+    },
+    "sticky": {
+     "title": "Sticky",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "models"
+   ],
+   "title": "spec_params_ModelFallback",
+   "type": "object"
+  },
+  "spec_params_PrefixTools": {
+   "additionalProperties": false,
+   "properties": {
+    "capability": {
+     "anyOf": [
+      {
+       "const": "ToolCallBudget",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_ToolCallBudget"
+      },
+      {
+       "const": "UntrustedContent",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_UntrustedContent"
+      },
+      {
+       "const": "ProbeTools",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_ProbeTools"
+      },
+      {
+       "const": "NativeTool",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/short_spec_NativeTool"
+      },
+      {
+       "const": "BatchModelRequests",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_BatchModelRequests"
+      },
+      {
+       "const": "Caching",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_Caching"
+      },
+      {
+       "const": "Citations",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_Citations"
+      },
+      {
+       "const": "RaiseContentFilterError",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_RaiseContentFilterError"
+      },
+      {
+       "$ref": "#/$defs/short_spec_FileUnderstanding"
+      },
+      {
+       "$ref": "#/$defs/spec_FileUnderstanding"
+      },
+      {
+       "const": "ImageGeneration",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_ImageGeneration"
+      },
+      {
+       "const": "IncludeToolReturnSchemas",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_IncludeToolReturnSchemas"
+      },
+      {
+       "const": "Instrumentation",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_Instrumentation"
+      },
+      {
+       "$ref": "#/$defs/short_spec_LocalWorkspace"
+      },
+      {
+       "$ref": "#/$defs/spec_LocalWorkspace"
+      },
+      {
+       "$ref": "#/$defs/short_spec_MCP"
+      },
+      {
+       "$ref": "#/$defs/spec_MCP"
+      },
+      {
+       "$ref": "#/$defs/short_spec_ModelFallback"
+      },
+      {
+       "$ref": "#/$defs/spec_ModelFallback"
+      },
+      {
+       "$ref": "#/$defs/spec_PrefixTools"
+      },
+      {
+       "const": "ReinjectSystemPrompt",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_ReinjectSystemPrompt"
+      },
+      {
+       "const": "RetryOnModelErrors",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_RetryOnModelErrors"
+      },
+      {
+       "const": "SetToolMetadata",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/short_spec_SetToolMetadata"
+      },
+      {
+       "const": "Thinking",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_Thinking"
+      },
+      {
+       "const": "ToolSearch",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_ToolSearch"
+      },
+      {
+       "const": "WebFetch",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_WebFetch"
+      },
+      {
+       "const": "WebSearch",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_WebSearch"
+      },
+      {
+       "$ref": "#/$defs/short_spec_WindowsWorkspace"
+      },
+      {
+       "$ref": "#/$defs/spec_WindowsWorkspace"
+      },
+      {
+       "const": "XSearch",
+       "type": "string"
+      },
+      {
+       "$ref": "#/$defs/spec_XSearch"
+      }
+     ]
+    },
+    "prefix": {
+     "title": "Prefix",
+     "type": "string"
+    }
+   },
+   "required": [
+    "prefix",
+    "capability"
+   ],
+   "title": "spec_params_PrefixTools",
+   "type": "object"
+  },
+  "spec_params_ProbeTools": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    }
+   },
+   "title": "spec_params_ProbeTools",
+   "type": "object"
+  },
+  "spec_params_RaiseContentFilterError": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    }
+   },
+   "title": "spec_params_RaiseContentFilterError",
+   "type": "object"
+  },
+  "spec_params_ReinjectSystemPrompt": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "replace_existing": {
+     "title": "Replace Existing",
+     "type": "boolean"
+    }
+   },
+   "title": "spec_params_ReinjectSystemPrompt",
+   "type": "object"
+  },
+  "spec_params_RetryOnModelErrors": {
+   "additionalProperties": false,
+   "properties": {
+    "initial_delay": {
+     "title": "Initial Delay",
+     "type": "number"
+    },
+    "max_attempts": {
+     "title": "Max Attempts",
+     "type": "integer"
+    },
+    "max_delay": {
+     "title": "Max Delay",
+     "type": "number"
+    },
+    "retry_on": {
+     "anyOf": [
+      {
+       "enum": [
+        "ModelAPIError",
+        "ModelHTTPError",
+        "ModelRateLimitError",
+        "ModelQuotaExceededError",
+        "ModelUnavailableError",
+        "ModelOverloadedError",
+        "ModelServerError",
+        "ModelConnectionError",
+        "ModelTimeoutError",
+        "ModelRequestRejectedError",
+        "ModelContextWindowExceededError",
+        "ModelAuthenticationError",
+        "ModelNotFoundError",
+        "ModelRequestTimeout",
+        "ContentFilterError",
+        "OutputTokenLimitExceeded"
+       ],
+       "type": "string"
+      },
+      {
+       "items": {
+        "enum": [
+         "ModelAPIError",
+         "ModelHTTPError",
+         "ModelRateLimitError",
+         "ModelQuotaExceededError",
+         "ModelUnavailableError",
+         "ModelOverloadedError",
+         "ModelServerError",
+         "ModelConnectionError",
+         "ModelTimeoutError",
+         "ModelRequestRejectedError",
+         "ModelContextWindowExceededError",
+         "ModelAuthenticationError",
+         "ModelNotFoundError",
+         "ModelRequestTimeout",
+         "ContentFilterError",
+         "OutputTokenLimitExceeded"
+        ],
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ],
+     "title": "Retry On"
+    }
+   },
+   "title": "spec_params_RetryOnModelErrors",
+   "type": "object"
+  },
+  "spec_params_Thinking": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "effort": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "enum": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+       ],
+       "type": "string"
+      }
+     ],
+     "title": "Effort"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    }
+   },
+   "title": "spec_params_Thinking",
+   "type": "object"
+  },
+  "spec_params_ToolCallBudget": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "max_calls": {
+     "title": "Max Calls",
+     "type": "integer"
+    }
+   },
+   "title": "spec_params_ToolCallBudget",
+   "type": "object"
+  },
+  "spec_params_ToolSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "max_results": {
+     "title": "Max Results",
+     "type": "integer"
+    },
+    "parameter_description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Parameter Description"
+    },
+    "strategy": {
+     "anyOf": [
+      {
+       "const": "keywords",
+       "type": "string"
+      },
+      {
+       "enum": [
+        "bm25",
+        "regex"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Strategy"
+    },
+    "tool_description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tool Description"
+    },
+    "tools": {
+     "anyOf": [
+      {
+       "const": "all",
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tools"
+    }
+   },
+   "title": "spec_params_ToolSearch",
+   "type": "object"
+  },
+  "spec_params_UntrustedContent": {
+   "additionalProperties": false,
+   "properties": {
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    }
+   },
+   "title": "spec_params_UntrustedContent",
+   "type": "object"
+  },
+  "spec_params_WebFetch": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Allowed Domains"
+    },
+    "blocked_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Blocked Domains"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "enable_citations": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Enable Citations"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "local": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Local"
+    },
+    "max_content_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Max Content Tokens"
+    },
+    "max_uses": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Max Uses"
+    },
+    "native": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebFetchTool"
+      },
+      {
+       "type": "boolean"
+      }
+     ],
+     "title": "Native"
+    }
+   },
+   "title": "spec_params_WebFetch",
+   "type": "object"
+  },
+  "spec_params_WebSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Allowed Domains"
+    },
+    "blocked_domains": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Blocked Domains"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "external_web_access": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "External Web Access"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "local": {
+     "anyOf": [
+      {
+       "const": "duckduckgo",
+       "type": "string"
+      },
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Local"
+    },
+    "max_uses": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Max Uses"
+    },
+    "native": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebSearchTool"
+      },
+      {
+       "type": "boolean"
+      }
+     ],
+     "title": "Native"
+    },
+    "search_context_size": {
+     "anyOf": [
+      {
+       "enum": [
+        "low",
+        "medium",
+        "high"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Search Context Size"
+    },
+    "user_location": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WebSearchUserLocation"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "title": "spec_params_WebSearch",
+   "type": "object"
+  },
+  "spec_params_WindowsWorkspace": {
+   "additionalProperties": false,
+   "properties": {
+    "authority": {
+     "enum": [
+      "operator",
+      "user",
+      "none"
+     ],
+     "title": "Authority",
+     "type": "string"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "env": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Env"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "path_authority": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "enum": [
+         "operator",
+         "user",
+         "none"
+        ],
+        "type": "string"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Path Authority"
+    },
+    "read_only": {
+     "title": "Read Only",
+     "type": "boolean"
+    },
+    "working_dir": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "format": "path",
+       "type": "string"
+      }
+     ],
+     "title": "Working Dir"
+    }
+   },
+   "required": [
+    "working_dir"
+   ],
+   "title": "spec_params_WindowsWorkspace",
+   "type": "object"
+  },
+  "spec_params_XSearch": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed_x_handles": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Allowed X Handles"
+    },
+    "defer_loading": {
+     "title": "Defer Loading",
+     "type": "boolean"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "enable_image_understanding": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Enable Image Understanding"
+    },
+    "enable_video_understanding": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Enable Video Understanding"
+    },
+    "excluded_x_handles": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Excluded X Handles"
+    },
+    "fallback_model": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Fallback Model"
+    },
+    "fallback_subagent_model": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/KnownModelName"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Fallback Subagent Model"
+    },
+    "from_date": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "From Date"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Id"
+    },
+    "include_output": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Include Output"
+    },
+    "local": {
+     "anyOf": [
+      {
+       "const": false,
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Local"
+    },
+    "native": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/XSearchTool"
+      },
+      {
+       "type": "boolean"
+      }
+     ],
+     "title": "Native"
+    },
+    "to_date": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "To Date"
+    }
+   },
+   "title": "spec_params_XSearch",
+   "type": "object"
+  }
+ },
+ "additionalProperties": false,
+ "properties": {
+  "$schema": {
+   "type": "string"
+  },
+  "capabilities": {
+   "default": [],
+   "items": {
+    "anyOf": [
+     {
+      "const": "ToolCallBudget",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_ToolCallBudget"
+     },
+     {
+      "const": "UntrustedContent",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_UntrustedContent"
+     },
+     {
+      "const": "ProbeTools",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_ProbeTools"
+     },
+     {
+      "const": "NativeTool",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/short_spec_NativeTool"
+     },
+     {
+      "const": "BatchModelRequests",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_BatchModelRequests"
+     },
+     {
+      "const": "Caching",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_Caching"
+     },
+     {
+      "const": "Citations",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_Citations"
+     },
+     {
+      "const": "RaiseContentFilterError",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_RaiseContentFilterError"
+     },
+     {
+      "$ref": "#/$defs/short_spec_FileUnderstanding"
+     },
+     {
+      "$ref": "#/$defs/spec_FileUnderstanding"
+     },
+     {
+      "const": "ImageGeneration",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_ImageGeneration"
+     },
+     {
+      "const": "IncludeToolReturnSchemas",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_IncludeToolReturnSchemas"
+     },
+     {
+      "const": "Instrumentation",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_Instrumentation"
+     },
+     {
+      "$ref": "#/$defs/short_spec_LocalWorkspace"
+     },
+     {
+      "$ref": "#/$defs/spec_LocalWorkspace"
+     },
+     {
+      "$ref": "#/$defs/short_spec_MCP"
+     },
+     {
+      "$ref": "#/$defs/spec_MCP"
+     },
+     {
+      "$ref": "#/$defs/short_spec_ModelFallback"
+     },
+     {
+      "$ref": "#/$defs/spec_ModelFallback"
+     },
+     {
+      "$ref": "#/$defs/spec_PrefixTools"
+     },
+     {
+      "const": "ReinjectSystemPrompt",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_ReinjectSystemPrompt"
+     },
+     {
+      "const": "RetryOnModelErrors",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_RetryOnModelErrors"
+     },
+     {
+      "const": "SetToolMetadata",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/short_spec_SetToolMetadata"
+     },
+     {
+      "const": "Thinking",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_Thinking"
+     },
+     {
+      "const": "ToolSearch",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_ToolSearch"
+     },
+     {
+      "const": "WebFetch",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_WebFetch"
+     },
+     {
+      "const": "WebSearch",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_WebSearch"
+     },
+     {
+      "$ref": "#/$defs/short_spec_WindowsWorkspace"
+     },
+     {
+      "$ref": "#/$defs/spec_WindowsWorkspace"
+     },
+     {
+      "const": "XSearch",
+      "type": "string"
+     },
+     {
+      "$ref": "#/$defs/spec_XSearch"
+     }
+    ]
+   },
+   "title": "Capabilities",
+   "type": "array"
+  },
+  "deps_schema": {
+   "anyOf": [
+    {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Deps Schema"
+  },
+  "description": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Description"
+  },
+  "end_strategy": {
+   "default": "graceful",
+   "enum": [
+    "early",
+    "graceful",
+    "exhaustive"
+   ],
+   "title": "End Strategy",
+   "type": "string"
+  },
+  "instructions": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Instructions"
+  },
+  "metadata": {
+   "properties": {
+    "paperpath": {
+     "$ref": "#/$defs/PaperPathMeta"
+    }
+   },
+   "required": [
+    "paperpath"
+   ],
+   "type": "object"
+  },
+  "model": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Model"
+  },
+  "model_settings": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/ModelSettings"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "name": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Name"
+  },
+  "output_schema": {
+   "anyOf": [
+    {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Output Schema"
+  },
+  "retries": {
+   "anyOf": [
+    {
+     "type": "integer"
+    },
+    {
+     "$ref": "#/$defs/AgentRetries"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Retries"
+  },
+  "tool_timeout": {
+   "anyOf": [
+    {
+     "type": "number"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Tool Timeout"
+  }
+ },
+ "title": "PaperPath agent definition",
+ "type": "object"
+}

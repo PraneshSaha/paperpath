@@ -1,0 +1,86 @@
+import { createRootRoute, createRoute, createRouter, Link, redirect } from "@tanstack/react-router";
+import { Shell } from "./app/Shell";
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { NewPath, Paths, Review, Today } from "./routes/placeholders";
+import { Library } from "./routes/library/Library";
+import { LibraryPrefs } from "./routes/prefs/LibraryPrefs";
+import { ReaderPrefs } from "./routes/prefs/ReaderPrefs";
+import { Agents } from "./routes/prefs/Agents";
+import { DataSources } from "./routes/prefs/DataSources";
+import { Preferences, PrefsSoon } from "./routes/prefs/Preferences";
+import { Providers } from "./routes/prefs/Providers";
+import { Roles } from "./routes/prefs/Roles";
+import { SpikeB } from "./routes/SpikeB";
+
+// Routes are spelled out (not built by a helper) so TanStack Router keeps literal paths and <Link to> is type-checked.
+function NotFound() {
+  return (
+    <div className="wrap">
+      <h1>Page not found</h1>
+      <div className="card flex flex-col items-start gap-2">
+        <p className="text-muted">There's nothing at this address. It may belong to a feature that hasn't landed yet.</p>
+        <Link to="/" className="text-accent underline">
+          Go to Today
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+const root = createRootRoute({ component: Shell, notFoundComponent: NotFound });
+const today = createRoute({ getParentRoute: () => root, path: "/", component: Today });
+const paths = createRoute({ getParentRoute: () => root, path: "/paths", component: Paths });
+const newPath = createRoute({ getParentRoute: () => root, path: "/paths/new", component: NewPath });
+const spike = createRoute({ getParentRoute: () => root, path: "/paths/spike", component: SpikeB });
+const library = createRoute({ getParentRoute: () => root, path: "/library", component: Library });
+// The reader (pdf.js) is its own chunk: the shell stays small.
+const read = createRoute({
+  getParentRoute: () => root,
+  path: "/read/$paperId",
+  component: lazyRouteComponent(() => import("./routes/reader/Reader"), "Reader"),
+});
+const review = createRoute({ getParentRoute: () => root, path: "/review", component: Review });
+
+const prefs = createRoute({ getParentRoute: () => root, path: "/preferences", component: Preferences });
+const prefsIndex = createRoute({
+  getParentRoute: () => prefs,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/preferences/providers" });
+  },
+});
+const providers = createRoute({ getParentRoute: () => prefs, path: "/providers", component: Providers });
+const roles = createRoute({ getParentRoute: () => prefs, path: "/roles", component: Roles });
+const dataSources = createRoute({ getParentRoute: () => prefs, path: "/data-sources", component: DataSources });
+const agents = createRoute({ getParentRoute: () => prefs, path: "/agents", component: Agents });
+const libraryPrefs = createRoute({ getParentRoute: () => prefs, path: "/library", component: LibraryPrefs });
+const readerPrefs = createRoute({ getParentRoute: () => prefs, path: "/reader", component: ReaderPrefs });
+const compute = createRoute({
+  getParentRoute: () => prefs,
+  path: "/compute",
+  component: () => <PrefsSoon what="The local runner for implementation exercises lands in M5; SSH and RunPod runners follow in M6." milestone="M5" />,
+});
+const habit = createRoute({
+  getParentRoute: () => prefs,
+  path: "/habit",
+  component: () => <PrefsSoon what="Daily goal floor and ceiling, day rollover, freezes and reminders." milestone="M4" />,
+});
+
+export const routeTree = root.addChildren([
+  today,
+  paths,
+  newPath,
+  spike,
+  library,
+  read,
+  review,
+  prefs.addChildren([prefsIndex, providers, roles, dataSources, agents, libraryPrefs, readerPrefs, compute, habit]),
+]);
+
+export const router = createRouter({ routeTree, defaultPreload: "intent" });
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}

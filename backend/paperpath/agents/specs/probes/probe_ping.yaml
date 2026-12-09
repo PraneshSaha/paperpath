@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../agent_definition.schema.json
+name: probe_ping
+description: Minimal plain-text call used by Preferences → Providers → Test (is the provider reachable and answering?).
+instructions:
+  - |
+    <task>
+    The user's message is one word between <question> and </question>.
+    Repeat that word back in lowercase. Output only the word.
+    </task>
+model_settings: {temperature: 0, max_tokens: 1024}   # headroom for models that think before answering
+retries: 1
+metadata:
+  paperpath:
+    version: 4
+    role: default
+    deps: ProbeDeps
+    output: text
+    is_probe: true
+    user_template: |
+      <question>{{input.question}}</question>
+    limits: {request_limit: 2}

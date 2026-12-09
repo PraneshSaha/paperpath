@@ -1,0 +1,290 @@
+"""AgentFactory: the only way PaperPath builds and runs agents (PLAN §3.5).
+
+    result = await factory.run("quiz_gen", deps)
+
+Feature code never constructs `Agent(...)` itself.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+import zlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic_ai import Agent
+from pydantic_ai.agent import AgentRunResult
+from pydantic_ai.conversation import Conversation
+from pydantic_ai.conversation_store import ConversationStore
+from pydantic_ai.messages import ModelMessagesTypeAdapter
+from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage, UsageLimits
+
+from paperpath.agents.deps import BaseDeps
+from paperpath.agents.factory.definition import AgentDefinition
+from paperpath.agents.factory.loader import SPECS_DIR, load_all
+from paperpath.agents.factory.registry import TypeRegistry
+from paperpath.agents.factory.render import compile_typed, render
+
+log = logging.getLogger(__name__)
+
+
+class ModelRouter(Protocol):
+    """Resolves a routing role to (provider_id, model). Implemented by llm/registry.py."""
+
+    def for_role(self, role: str) -> tuple[str, Model]: ...
+
+
+@dataclass
+class StaticRouter:
+    """One model for every role (tests, CLI previews)."""
+
+    model: Model
+    provider_id: str = "static"
+
+    def for_role(self, role: str) -> tuple[str, Model]:
+        return self.provider_id, self.model
+
+
+class AgentRunRecorder(Protocol):
+    async def record(self, row: dict[str, Any], trace: bytes | None) -> None: ...
+
+
+class DbRunRecorder:
+    """Writes agent_runs + a zlib-compressed trace into agent_run_traces (DB rule 4)."""
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+
+    async def record(self, row: dict[str, Any], trace: bytes | None) -> None:
+        comp = zlib.compress(trace, 6) if trace else None
+        async with self.db.write() as c:
+            keys = list(row)
+            c.execute(
+                f"INSERT INTO agent_runs ({','.join(keys)}) VALUES ({','.join('?' * len(keys))})",
+                [row[k] for k in keys],
+            )
+            if comp is not None and trace is not None:
+                c.execute(
+                    "INSERT INTO agent_run_traces(run_id, trace_zlib, raw_bytes, created_at) VALUES (?,?,?,?)",
+                    (row["id"], comp, len(trace), row["created_at"]),
+                )
+
+
+class NullRecorder:
+    async def record(self, row: dict[str, Any], trace: bytes | None) -> None:
+        return None
+
+
+@dataclass(frozen=True)
+class RenderedPrompt:
+    agent_id: str
+    version: int
+    instructions: str
+    user_message: str
+
+
+@dataclass
+class FactoryRun:
+    """What `run()` returns: the pydantic-ai result plus our bookkeeping."""
+
+    result: AgentRunResult[Any]
+    run_id: str
+    provider_id: str
+    duration_ms: int
+
+    @property
+    def output(self) -> Any:
+        return self.result.output
+
+
+class AgentFactory:
+    def __init__(
+        self,
+        router: ModelRouter,
+        *,
+        specs_dir: Path = SPECS_DIR,
+        types: TypeRegistry | None = None,
+        conversations: ConversationStore | None = None,
+        recorder: AgentRunRecorder | None = None,
+    ) -> None:
+        self.router = router
+        self.specs_dir = specs_dir
+        self.types = types or TypeRegistry()
+        self.conversations = conversations
+        self.recorder = recorder or NullRecorder()
+        self.definitions: dict[str, AgentDefinition] = {}
+        self._agents: dict[str, Agent[Any, Any]] = {}
+        self._user_templates: dict[str, Any] = {}
+
+    # -- loading -------------------------------------------------------------------------------
+    def load_all(self) -> list[AgentDefinition]:
+        """Parse + validate every spec. Raises AgentDefinitionError listing every problem."""
+        self.definitions = load_all(self.specs_dir, self.types)
+        self._agents.clear()
+        self._user_templates.clear()
+        return list(self.definitions.values())
+
+    def definition(self, agent_id: str) -> AgentDefinition:
+        try:
+            return self.definitions[agent_id]
+        except KeyError:
+            raise KeyError(f"unknown agent {agent_id!r}; known: {sorted(self.definitions)}") from None
+
+    def get(self, agent_id: str) -> Agent[Any, Any]:
+        """Build (once) via Agent.from_spec. Templates are compiled against the deps type here."""
+        if agent_id in self._agents:
+            return self._agents[agent_id]
+        d = self.definition(agent_id)
+        agent: Agent[Any, Any] = Agent.from_spec(
+            d.spec_for_build(),
+            deps_type=self.types.deps_type(d.meta.deps),
+            output_type=self.types.output_type(d.meta.output),
+            custom_capability_types=self.types.capabilities,
+            defer_model_check=True,
+        )
+        self._agents[agent_id] = agent
+        return agent
+
+    def _user_message(self, d: AgentDefinition, deps: BaseDeps) -> str:
+        if not d.meta.user_template:
+            return ""
+        if d.id not in self._user_templates:
+            self._user_templates[d.id] = compile_typed(
+                d.meta.user_template, self.types.deps_type(d.meta.deps), f"{d.id} user_template"
+            )
+        return render(self._user_templates[d.id], deps).strip()
+
+    def _prepare(self, agent_id: str, deps: BaseDeps) -> tuple[AgentDefinition, Agent[Any, Any], str]:
+        d = self.definition(agent_id)
+        expected = self.types.deps_type(d.meta.deps)
+        if not isinstance(deps, expected):
+            raise TypeError(f"{agent_id} expects deps {expected.__name__}, got {type(deps).__name__}")
+        deps.limits = d.meta.limits
+        return d, self.get(agent_id), self._user_message(d, deps)
+
+    def _limits(self, d: AgentDefinition) -> UsageLimits:
+        return UsageLimits(request_limit=d.meta.limits.request_limit or 20)
+
+    # -- running -------------------------------------------------------------------------------
+    async def run(
+        self,
+        agent_id: str,
+        deps: BaseDeps,
+        *,
+        conversation_id: str | None = None,
+        model: Model | None = None,
+        provider_id: str | None = None,
+    ) -> FactoryRun:
+        d, agent, user_msg = self._prepare(agent_id, deps)
+        if model is None:
+            provider_id, model = self.router.for_role(d.meta.role)
+        conversation = await self._load_conversation(d, conversation_id)
+        run_id = str(uuid.uuid4())
+        t0 = time.perf_counter()
+        status, error, result = "ok", None, None
+        try:
+            kwargs: dict[str, Any] = {"deps": deps, "model": model, "usage_limits": self._limits(d)}
+            if conversation is not None:
+                kwargs["conversation"] = conversation
+            result = await agent.run(user_msg or None, **kwargs)
+            if conversation is not None and self.conversations is not None:
+                await self.conversations.save(result, scope=d.meta.conversation)
+            return FactoryRun(result, run_id, provider_id or "?", int((time.perf_counter() - t0) * 1000))
+        except BaseException as e:
+            status, error = "error", f"{type(e).__name__}: {e}"[:2000]
+            raise
+        finally:
+            await self._record(d, run_id, provider_id, model, result, status, error, t0)
+
+    @asynccontextmanager
+    async def run_stream(
+        self, agent_id: str, deps: BaseDeps, *, model: Model | None = None, provider_id: str | None = None
+    ) -> AsyncIterator[Any]:
+        d, agent, user_msg = self._prepare(agent_id, deps)
+        if model is None:
+            provider_id, model = self.router.for_role(d.meta.role)
+        run_id = str(uuid.uuid4())
+        t0 = time.perf_counter()
+        status, error, result = "ok", None, None
+        try:
+            async with agent.run_stream(
+                user_msg or None, deps=deps, model=model, usage_limits=self._limits(d)
+            ) as stream:
+                yield stream
+                result = stream
+        except BaseException as e:
+            status, error = "error", f"{type(e).__name__}: {e}"[:2000]
+            raise
+        finally:
+            await self._record(d, run_id, provider_id, model, result, status, error, t0)
+
+    async def _load_conversation(
+        self, d: AgentDefinition, conversation_id: str | None
+    ) -> Conversation | None:
+        if d.meta.conversation is None:
+            if conversation_id is not None:
+                raise ValueError(f"{d.id} is not a conversational agent")
+            return None
+        if conversation_id is None:
+            raise ValueError(f"{d.id} needs a conversation_id")
+        if self.conversations is None:
+            raise RuntimeError("no ConversationStore configured")
+        loaded = await self.conversations.load(conversation_id, scope=d.meta.conversation)
+        return loaded or Conversation(conversation_id=conversation_id)
+
+    async def _record(
+        self,
+        d: AgentDefinition,
+        run_id: str,
+        provider_id: str | None,
+        model: Any,
+        result: Any,
+        status: str,
+        error: str | None,
+        t0: float,
+    ) -> None:
+        usage = getattr(result, "usage", None) if result is not None else None
+        if usage is not None and not isinstance(usage, RunUsage) and callable(usage):
+            usage = usage()  # older/streamed result types expose usage() as a method
+        trace = None
+        if result is not None and hasattr(result, "all_messages"):
+            try:
+                trace = ModelMessagesTypeAdapter.dump_json(result.all_messages())
+            except Exception:  # never let tracing break a run
+                trace = json.dumps({"error": "trace serialisation failed"}).encode()
+        row = {
+            "id": run_id,
+            "agent": d.id,
+            "agent_version": d.meta.version,
+            "role": d.meta.role,
+            "provider_id": provider_id,
+            "model": getattr(model, "model_name", str(model)),
+            "status": status,
+            "input_tokens": getattr(usage, "input_tokens", None),
+            "output_tokens": getattr(usage, "output_tokens", None),
+            "cost_usd": None,
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "error": error,
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        try:
+            await self.recorder.record(row, trace)
+        except Exception:
+            log.exception("failed to record agent run %s", run_id)
+
+    # -- review tooling ------------------------------------------------------------------------
+    def render_preview(self, agent_id: str, deps: BaseDeps) -> RenderedPrompt:
+        d, _agent, user_msg = self._prepare(agent_id, deps)
+        dt = self.types.deps_type(d.meta.deps)
+        parts = [
+            render(compile_typed(t, dt, f"{agent_id} instructions"), deps).strip() for t in d.instructions
+        ]
+        return RenderedPrompt(agent_id, d.meta.version, "\n\n".join(parts), user_msg)

@@ -1,0 +1,163 @@
+/** Typed fetch wrapper. Every /api call carries the per-launch token the backend injects into index.html. */
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly body?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export function readToken(doc: Document = document): string {
+  return doc.querySelector<HTMLMetaElement>('meta[name="paperpath-token"]')?.content ?? "";
+}
+
+let tokenCache: string | null = null;
+export function token(): string {
+  tokenCache ??= readToken();
+  return tokenCache;
+}
+/** Tests only. */
+export function _setToken(t: string | null): void {
+  tokenCache = t;
+}
+
+/**
+ * The token is per server launch. After a restart, an open tab still holds the old one, so re-read it
+ * from the page the server now serves (same origin; `/` needs no token) and keep the tab working.
+ * Concurrent callers share one in-flight refresh.
+ */
+let refreshing: Promise<boolean> | null = null;
+export function refreshToken(fetcher: typeof fetch = fetch): Promise<boolean> {
+  refreshing ??= (async () => {
+    try {
+      const html = await (await fetcher("/", { cache: "no-store" })).text();
+      const fresh = readToken(new DOMParser().parseFromString(html, "text/html"));
+      const changed = Boolean(fresh) && fresh !== tokenCache;
+      if (fresh) tokenCache = fresh;
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+function messageFrom(status: number, body: unknown): string {
+  if (body && typeof body === "object") {
+    const b = body as Record<string, unknown>;
+    if (typeof b.detail === "string") return b.detail;
+    if (Array.isArray(b.detail)) {
+      return b.detail
+        .map((d) => (d && typeof d === "object" && "msg" in d ? String((d as { msg: unknown }).msg) : String(d)))
+        .join("; ");
+    }
+    if (b.error === "bad_token") return "This tab's session token is stale. Reload the page.";
+    if (typeof b.error === "string") return b.error;
+  }
+  return `HTTP ${status}`;
+}
+
+export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const { json, headers, ...rest } = init;
+  const send = () => {
+    const h = new Headers(headers);
+    h.set("x-paperpath-token", token());
+    if (json !== undefined) h.set("content-type", "application/json");
+    return fetch(`/api${path}`, { ...rest, headers: h, body: json !== undefined ? JSON.stringify(json) : rest.body });
+  };
+  let res = await send();
+  // a 403 right after a server restart = stale token: refresh once, retry once
+  if (res.status === 403 && (await refreshToken())) res = await send();
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  let body: unknown = undefined;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    body = text;
+  }
+  if (!res.ok) throw new ApiError(res.status, messageFrom(res.status, body), body);
+  return body as T;
+}
+
+export const get = <T>(p: string) => api<T>(p);
+export const post = <T>(p: string, json?: unknown) => api<T>(p, { method: "POST", json: json ?? {} });
+export const put = <T>(p: string, json: unknown) => api<T>(p, { method: "PUT", json });
+export const patch = <T>(p: string, json: unknown) => api<T>(p, { method: "PATCH", json });
+export const del = (p: string) => api<void>(p, { method: "DELETE" });
+
+// ---- response types (mirrors backend/paperpath/api/*.py) -----------------------------------------
+export type ProviderKind = "claude_code" | "codex" | "api" | "ollama";
+export interface Provider {
+  id: string;
+  kind: ProviderKind;
+  provider: string | null;
+  name: string;
+  model: string | null;
+  base_url: string | null;
+  is_default: boolean;
+  has_key: boolean;
+  capabilities?: { last_test?: TestResult & { at: string } };
+}
+export interface Catalogue {
+  api: { id: string; installed: boolean; install_hint: string | null }[];
+  codex: { logged_in: boolean; mode: string | null; usable: boolean; hint: string | null; default_model: string | null; cli: boolean };
+  claude_code: { cli: boolean };
+  terms?: { warning: Partial<Record<ProviderKind, string>>; url: string; subscription_kinds: ProviderKind[] };
+  ollama: { reachable: boolean; error?: string; models: { name: string; size_gb: number; family: string | null }[] };
+  roles: string[];
+}
+export interface TestCheck {
+  name: string;
+  ok: boolean;
+  ms?: number;
+  error?: string;
+}
+export interface TestResult {
+  ok: boolean;
+  full_capability?: boolean;
+  stage?: string;
+  error?: string;
+  checks?: TestCheck[];
+}
+export interface Routing {
+  roles: string[];
+  routing: Record<string, string>;
+}
+export interface DataSources {
+  s2_key_masked: string | null;
+  openalex_email: string | null;
+}
+export interface AgentInfo {
+  id: string;
+  version: number;
+  role: string;
+  deps: string;
+  output: string;
+  description: string;
+  is_probe: boolean;
+  capabilities: string[];
+  fixtures: string[];
+}
+export interface AgentPreview {
+  id: string;
+  version: number;
+  instructions: string;
+  user_message: string;
+}
+export interface Job {
+  id: string;
+  kind: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  progress: number | null;
+  stage: string | null;
+  error: string | null;
+  result?: Record<string, unknown>;
+  events?: { id: string; ts: string; level: string; message: string }[];
+}

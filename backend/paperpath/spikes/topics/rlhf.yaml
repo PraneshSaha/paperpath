@@ -1,0 +1,15 @@
+slug: rlhf
+title: Reinforcement learning from human feedback
+core_query: reinforcement learning from human feedback language models
+aliases: [RLHF, preference optimization]
+subtopics: [reward modelling from preferences, PPO fine-tuning, instruction following, direct preference optimization, AI feedback]
+landmarks:
+  - "Deep reinforcement learning from human preferences"
+  - "Learning to summarize from human feedback"
+  - "Training language models to follow instructions with human feedback"
+  - "Direct Preference Optimization: Your Language Model is Secretly a Reward Model"
+must_include:
+  - "Deep reinforcement learning from human preferences"
+  - "Training language models to follow instructions with human feedback"
+  - "Direct Preference Optimization"
+depth: standard
