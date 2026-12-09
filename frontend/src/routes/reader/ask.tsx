@@ -1,0 +1,356 @@
+import { useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, MessagesSquare, Pencil, Square, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Composer } from "../../components/ai/composer";
+import { Markdown, preloadMarkdown, StreamingText } from "../../components/ai/markdown";
+import { RefChip } from "../../components/ai/refchip";
+import { useToast } from "../../components/toast";
+import { Button } from "../../components/ui/button";
+import { Callout } from "../../components/ui/callout";
+import { ErrorText } from "../../components/ui/field";
+import { Popover, type Anchor } from "../../components/ui/popover";
+import { Toolbar } from "../../components/ui/toolbar";
+import { lib } from "../../lib/library";
+import { qa, useRun, watchRuns, type Availability, type AskBody, type Ref, type Thread, type Turn } from "../../lib/qa";
+import { SetupAI } from "./cards";
+import { useReader } from "./store";
+
+/** Can Explain/Ask run, with which model, and can it read images? */
+export function useAvailability() {
+  const q = useQuery({ queryKey: ["qa-availability"], queryFn: qa.availability, staleTime: 30_000 });
+  useEffect(() => {
+    if (q.data?.ok) preloadMarkdown(); // idle-load the answer renderer once asking is possible
+  }, [q.data?.ok]);
+  return q;
+}
+
+/** Why Explain/Ask are disabled right now (undefined = they're available). */
+export function blockReason(av: Availability | undefined): string | undefined {
+  if (!av) return "Checking the AI provider…";
+  return av.ok ? undefined : "Set up an AI provider in Preferences → AI providers to ask questions";
+}
+
+/** Start a run, making sure its events are captured from the first one. */
+export async function startAsk(body: AskBody) {
+  watchRuns();
+  return qa.ask(body);
+}
+
+function ModelLine({ model, provider }: { model?: string | null; provider?: string | null }) {
+  if (!model) return null;
+  return <span className="text-[11.5px] text-muted">Answered by {provider && provider !== model ? `${provider} · ${model}` : model}</span>;
+}
+
+/** The quick answer for a selection: streams in a popover; Continue in thread keeps it. */
+export function ExplainPopover({ anchor, runId, onClose, onJumpPage }: { anchor: Anchor; runId: string; onClose: () => void; onJumpPage: (page0: number) => void }) {
+  const run = useRun(runId);
+  const qc = useQueryClient();
+  const openThread = useReader((s) => s.openThread);
+  const streaming = run?.status === "streaming";
+  const toThread = useMutation({
+    mutationFn: () => qa.toThread(runId),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["threads"] });
+      void qc.invalidateQueries({ queryKey: ["annotations"] });
+      openThread(r.thread_id);
+      onClose();
+    },
+  });
+  const close = () => {
+    if (streaming) void qa.cancel(runId).catch(() => undefined); // don't keep a model busy for a closed popover
+    onClose();
+  };
+  return (
+    <Popover anchor={anchor} onClose={close} label="Explanation" width={400} autoFocus={false} className="gap-2 p-3">
+      <div className="max-h-[50vh] overflow-y-auto pr-1" data-testid="explain-answer">
+        <StreamingText text={run?.text ?? ""} streaming={streaming} />
+      </div>
+      {run?.refs && run.refs.length > 0 && <Refs refs={run.refs} onJumpPage={onJumpPage} />}
+      {run?.status === "error" && <ErrorText error={new Error(run.error)} />}
+      {run?.status === "cancelled" && <span className="text-xs text-muted">Stopped.</span>}
+      <Toolbar>
+        {streaming ? (
+          <Button size="sm" onClick={() => void qa.cancel(runId)}>
+            <Square size={12} strokeWidth={2.4} /> Stop
+          </Button>
+        ) : (
+          run?.status === "done" && (
+            <Button size="sm" variant="primary" onClick={() => toThread.mutate()} disabled={toThread.isPending}>
+              <MessagesSquare size={14} strokeWidth={1.7} /> Continue in thread
+            </Button>
+          )
+        )}
+        <span className="flex-1" />
+        <ModelLine model={run?.model} />
+      </Toolbar>
+      <ErrorText error={toThread.error} />
+    </Popover>
+  );
+}
+
+/** "Read this" chips: sections scroll the reader, papers open or get added, concepts wait for M3. */
+export function Refs({ refs, onJumpPage }: { refs: Ref[]; onJumpPage: (page0: number) => void }) {
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const qc = useQueryClient();
+  const add = useMutation({
+    mutationFn: (r: Ref) => lib.fetch(r.arxiv_id ? { arxiv_id: r.arxiv_id } : { paper_id: r.paper_id }),
+    onSuccess: (res) => {
+      toast(res.already ? "Already in your library" : "Added: downloading the PDF");
+      void qc.invalidateQueries({ queryKey: ["library"] });
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Couldn't add that paper"),
+  });
+  return (
+    <div className="flex flex-wrap gap-1.5" aria-label="Suggested reading">
+      {refs.map((r, i) => {
+        if (r.kind === "section")
+          return (
+            <RefChip key={i} kind="section" sub={r.page != null ? `p. ${r.page + 1}` : undefined} title={r.reason || "Go to this section"} onClick={() => r.page != null && onJumpPage(r.page)}>
+              §&nbsp;{r.label}
+            </RefChip>
+          );
+        if (r.kind === "paper") {
+          const sub = r.year ? String(r.year) : undefined;
+          if (r.in_library && r.paper_id)
+            return (
+              <RefChip key={i} kind="paper" sub={sub} title={r.reason || "Open this paper"} onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(r.paper_id) } })}>
+                {r.label}
+              </RefChip>
+            );
+          if (r.arxiv_id || r.paper_id)
+            return (
+              <RefChip key={i} kind="paper" sub={add.isPending ? "adding…" : "Add"} title={`${r.reason ? r.reason + " · " : ""}Add it to your library`} onClick={() => !add.isPending && add.mutate(r)}>
+                {r.label}
+              </RefChip>
+            );
+          return (
+            <RefChip key={i} kind="paper" sub={sub} title={r.reason || "Not found online yet"}>
+              {r.label}
+            </RefChip>
+          );
+        }
+        return (
+          <RefChip key={i} kind="concept" title="Concept cards are coming in M3">
+            {r.label}
+          </RefChip>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---- Threads tab ---------------------------------------------------------------------------------
+export function ThreadsTab({ paperId, onJumpPage }: { paperId: number; onJumpPage: (page0: number) => void }) {
+  const thread = useReader((s) => s.thread);
+  const openThread = useReader((s) => s.openThread);
+  if (thread) return <ThreadView key={thread} id={thread} paperId={paperId} onBack={() => openThread(null)} onJumpPage={onJumpPage} />;
+  return <ThreadList paperId={paperId} />;
+}
+
+function ThreadList({ paperId }: { paperId: number }) {
+  const threads = useQuery({ queryKey: ["threads", paperId], queryFn: () => qa.threads(paperId) });
+  const av = useAvailability();
+  const reason = blockReason(av.data);
+  const openThread = useReader((s) => s.openThread);
+  const qc = useQueryClient();
+  const start = useMutation({
+    mutationFn: (question: string) => startAsk({ paper_id: paperId, mode: "thread", question }),
+    onSuccess: (r, question) => {
+      if (r.thread_id) openThread(r.thread_id, { runId: r.run_id, question });
+      void qc.invalidateQueries({ queryKey: ["threads", paperId] });
+    },
+  });
+  const list = threads.data ?? [];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {list.length === 0 ? (
+        <Callout>
+          Select a passage and choose <b>Ask in thread</b>, or ask about the whole paper below. Threads are saved with the paper.
+        </Callout>
+      ) : (
+        <ul className="flex flex-col gap-1.5" aria-label="Threads">
+          {list.map((t) => (
+            <li key={t.id}>
+              <button type="button" onClick={() => openThread(t.id)} className="flex w-full flex-col gap-0.5 rounded-md border border-line p-2 text-left hover:bg-surface-2">
+                <span className="line-clamp-2 text-[13px]">{t.title}</span>
+                <span className="flex gap-2 text-[11.5px] text-muted">
+                  {t.page != null && <span>p. {t.page + 1}</span>}
+                  <span>
+                    {t.answers} answer{t.answers === 1 ? "" : "s"}
+                  </span>
+                  <span className="ml-auto">{new Date(t.updated_at).toLocaleDateString()}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-auto flex flex-col gap-1">
+        {av.data && !av.data.ok && <SetupAI />}
+        <Composer placeholder="Ask about this paper…" onSend={(q) => start.mutate(q)} running={start.isPending} disabled={Boolean(reason)} disabledReason={reason} />
+        <ErrorText error={start.error} />
+      </div>
+    </div>
+  );
+}
+
+function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; paperId: number; onBack: () => void; onJumpPage: (page0: number) => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["thread", id], queryFn: () => qa.thread(id) });
+  const active = useReader((s) => s.threadRuns[id]);
+  const openThread = useReader((s) => s.openThread);
+  const endRun = useReader((s) => s.endRun);
+  const runId = active?.runId ?? q.data?.running ?? null;
+  const run = useRun(runId);
+  const av = useAvailability();
+  const reason = blockReason(av.data);
+  const streaming = run?.status === "streaming";
+  const end = useRef<HTMLDivElement>(null);
+
+  // when the answer finishes, reload the saved thread (it now holds the question and the answer)
+  useEffect(() => {
+    if (runId && run?.status === "done") {
+      void qc.invalidateQueries({ queryKey: ["thread", id] }).then(() => endRun(id));
+      void qc.invalidateQueries({ queryKey: ["threads", paperId] });
+    }
+    // a stopped or failed answer isn't saved: keep it (and its notice) on screen until the next question
+  }, [run?.status, runId, id, paperId, qc, endRun, run]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" }); // block body: Chrome's scrollIntoView now returns a Promise
+  }, [run?.text, q.data?.turns.length]);
+
+  const send = useMutation({
+    mutationFn: (question: string) => startAsk({ paper_id: paperId, mode: "thread", thread_id: id, question }),
+    onSuccess: (r, question) => openThread(id, { runId: r.run_id, question }),
+  });
+  const t = q.data;
+  const showPending = Boolean(active && run && (run.status === "streaming" || !t?.turns.some((x) => x.role === "assistant" && x.text === run.text)));
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <ThreadHeader thread={t} id={id} paperId={paperId} onBack={onBack} onJumpPage={onJumpPage} />
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto" aria-label="Conversation">
+        {q.isPending && <span className="text-xs text-muted">Loading…</span>}
+        <ErrorText error={q.error} />
+        {t?.turns.map((turn, i) => <TurnView key={i} turn={turn} onJumpPage={onJumpPage} />)}
+        {showPending && active && (
+          <>
+            {(active.question || active.quote) && <TurnView turn={{ role: "user", text: active.question ?? "", quote: active.quote ?? null, image: false }} onJumpPage={onJumpPage} />}
+            <div className="flex flex-col gap-1.5" data-testid="thread-streaming">
+              <StreamingText text={run?.text ?? ""} streaming={streaming} />
+              {run && run.refs.length > 0 && <Refs refs={run.refs} onJumpPage={onJumpPage} />}
+              {run?.status === "error" && <ErrorText error={new Error(run.error)} />}
+              {run?.status === "cancelled" && <span className="text-xs text-muted">Stopped. This answer wasn't saved.</span>}
+            </div>
+          </>
+        )}
+        <div ref={end} />
+      </div>
+      <Composer onSend={(text) => send.mutate(text)} onStop={() => runId && void qa.cancel(runId)} running={streaming || send.isPending} disabled={Boolean(reason)} disabledReason={reason} autoFocus />
+      <ErrorText error={send.error} />
+    </div>
+  );
+}
+
+function ThreadHeader({ thread, id, paperId, onBack, onJumpPage }: { thread?: Thread; id: string; paperId: number; onBack: () => void; onJumpPage: (p: number) => void }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const rename = useMutation({
+    mutationFn: (v: string) => qa.rename(id, v),
+    onSuccess: () => {
+      setEditing(false);
+      void qc.invalidateQueries({ queryKey: ["thread", id] });
+      void qc.invalidateQueries({ queryKey: ["threads", paperId] });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () => qa.remove(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["threads", paperId] });
+      void qc.invalidateQueries({ queryKey: ["annotations", paperId] });
+      onBack();
+    },
+  });
+  return (
+    <div className="flex flex-col gap-1.5 border-b border-line pb-2">
+      <div className="flex items-center gap-1">
+        <Button size="sm" variant="ghost" aria-label="All threads" onClick={onBack}>
+          <ArrowLeft size={15} strokeWidth={1.6} />
+        </Button>
+        {editing ? (
+          <form
+            className="flex min-w-0 flex-1 gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (title.trim()) rename.mutate(title.trim());
+            }}
+          >
+            <input aria-label="Thread title" value={title} autoFocus onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEditing(false)} className="!h-[var(--h-control-sm)] min-w-0 flex-1 text-[13px]" />
+            <Button size="sm" type="submit" disabled={rename.isPending}>
+              Save
+            </Button>
+          </form>
+        ) : (
+          <>
+            <h2 className="min-w-0 flex-1 truncate text-[13.5px] font-semibold" title={thread?.title}>
+              {thread?.title ?? "…"}
+            </h2>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="Rename thread"
+              onClick={() => {
+                setTitle(thread?.title ?? "");
+                setEditing(true);
+              }}
+            >
+              <Pencil size={13} strokeWidth={1.7} />
+            </Button>
+            {confirm ? (
+              <>
+                <Button size="sm" variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
+                  Delete
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
+                  Keep
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="ghost" aria-label="Delete thread" onClick={() => setConfirm(true)}>
+                <Trash2 size={13} strokeWidth={1.7} />
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+      {confirm && <span className="text-xs text-muted">Deletes this conversation and its pin on the page.</span>}
+      {thread?.page != null && (
+        <button type="button" className="self-start text-xs text-accent hover:underline" onClick={() => onJumpPage(thread.page!)}>
+          Go to the passage (p. {thread.page + 1})
+        </button>
+      )}
+      <ErrorText error={rename.error || remove.error} />
+    </div>
+  );
+}
+
+function TurnView({ turn, onJumpPage }: { turn: Turn; onJumpPage: (p: number) => void }) {
+  if (turn.role === "user")
+    return (
+      <div className="flex flex-col gap-1 self-end rounded-lg bg-accent-weak px-2.5 py-1.5 text-[13px]" style={{ maxWidth: "92%" }} data-role="user">
+        {turn.quote && <span className="line-clamp-3 border-l-2 border-accent pl-1.5 font-paper text-[12.5px] text-muted">{turn.quote}</span>}
+        {turn.image && <span className="text-[11.5px] text-muted">[the selected area]</span>}
+        {turn.text && <span className="whitespace-pre-wrap">{turn.text}</span>}
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-1.5" data-role="assistant">
+      <Markdown>{turn.text}</Markdown>
+      {turn.refs.length > 0 && <Refs refs={turn.refs} onJumpPage={onJumpPage} />}
+      <ModelLine model={turn.model} provider={turn.provider} />
+    </div>
+  );
+}

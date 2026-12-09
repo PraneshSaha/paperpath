@@ -37,10 +37,12 @@ class PaperCtx(BaseModel):
 
 
 class Anchor(BaseModel):
-    page: int | None = None
+    page: int | None = None  # 1-based, for display
     quote: str = ""  # UNTRUSTED (paper text)
     context: str = ""  # UNTRUSTED (paper text)
+    section: str = ""  # UNTRUSTED (paper text): the section the anchor sits in
     is_popover: bool = False
+    has_image: bool = False  # an area crop is attached to the user message
 
 
 class TopicCtx(BaseModel):
@@ -81,7 +83,7 @@ class BaseDeps(BaseModel):
 
 
 # Fields holding untrusted text: the linter rejects them inside `instructions` (rule 7).
-UNTRUSTED_PATHS = ("anchor.quote", "anchor.context", "input.")
+UNTRUSTED_PATHS = ("anchor.quote", "anchor.context", "anchor.section", "input.")
 
 
 # ---- probe deps (M0 spikes) -----------------------------------------------------------------
@@ -102,3 +104,25 @@ class FixturePaper(BaseModel):
 
 class ProbeDeps(BaseDeps):
     fixture: FixturePaper | None = Field(default=None, exclude=True)
+
+
+# ---- reader Q&A (M2) ------------------------------------------------------------------------------
+class QARunState:
+    """Mutable per-run state the reader tools write to (not a template namespace).
+
+    `emit_ref` pushes a chip to the UI as soon as `cite_reading` attaches it.
+    """
+
+    def __init__(self, emit_ref: Any = None) -> None:
+        self.refs: list[dict[str, Any]] = []
+        self.ref_keys: set[tuple[Any, ...]] = set()
+        self.known_papers: dict[int, str] = {}
+        self._emit = emit_ref
+
+    def emit_ref(self, ref: dict[str, Any]) -> None:
+        if self._emit is not None:
+            self._emit(ref)
+
+
+class ReaderQADeps(BaseDeps):
+    qa: Any = Field(default_factory=QARunState, exclude=True, json_schema_extra={"hidden": True})

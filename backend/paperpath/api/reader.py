@@ -11,7 +11,7 @@ import json
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -272,7 +272,7 @@ async def resolve_entry(file_id: int, entry_id: str, db: DB, rt: RT) -> dict[str
 
 # ---- annotations ------------------------------------------------------------------------------------------
 class AnnotationIn(BaseModel):
-    kind: str = "highlight"
+    kind: Literal["highlight", "note", "area"] = "highlight"  # thread pins come from /qa/ask
     page: int
     rects: list[list[float]] = Field(min_length=1, max_length=200)
     tag: str | None = None

@@ -112,7 +112,7 @@ export interface ReaderBoot {
 }
 
 export type Rect = [number, number, number, number];
-export type AnnotationKind = "highlight" | "note" | "area";
+export type AnnotationKind = "highlight" | "note" | "area" | "thread";
 export interface Annotation {
   id: string;
   paper_id: number;

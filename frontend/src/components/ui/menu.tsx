@@ -12,6 +12,7 @@ export function MenuItem({
   danger,
   disabled,
   hint,
+  title,
 }: {
   children: ReactNode;
   onSelect?: () => void;
@@ -20,6 +21,8 @@ export function MenuItem({
   danger?: boolean;
   disabled?: boolean;
   hint?: ReactNode;
+  /** Tooltip, e.g. why the item is disabled. */
+  title?: string;
 }) {
   const off = disabled || Boolean(soon);
   return (
@@ -27,7 +30,7 @@ export function MenuItem({
       type="button"
       role="menuitem"
       disabled={off}
-      title={soon ? `Coming in ${soon}` : undefined}
+      title={soon ? `Coming in ${soon}` : title}
       onClick={onSelect}
       className={cn(
         "flex h-[var(--h-control-sm)] w-full items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-surface-2 focus-visible:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:bg-transparent",

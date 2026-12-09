@@ -1,4 +1,4 @@
-import { MessageSquare } from "lucide-react";
+import { MessageSquare, MessagesSquare } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
 import type { Annotation, CitationHit, HighlightTag } from "../../lib/library";
 import { toCssBox, type Box } from "./geometry";
@@ -14,7 +14,9 @@ const px = (b: Box) => ({ left: b.left, top: b.top, width: b.right - b.left, hei
 export function BelowLayer({ info, anns, tags, flash }: { info: PageInfo; anns: Annotation[]; tags: HighlightTag[]; flash: string | null }) {
   return (
     <>
-      {anns.map((a) =>
+      {anns
+        .filter((a) => a.kind !== "thread") // a thread's pin is an icon in the margin, not a highlight
+        .map((a) =>
         a.rects.map((r, i) => {
           const b = toCssBox(info.vp, r);
           const c = tagColor(a, tags);
@@ -43,6 +45,7 @@ export function AboveLayer({
   onCiteLeave,
   onCiteClick,
   onNoteClick,
+  onThreadClick,
   onArea,
 }: {
   info: PageInfo;
@@ -54,6 +57,7 @@ export function AboveLayer({
   onCiteLeave: () => void;
   onCiteClick: (h: CitationHit) => void;
   onNoteClick: (a: Annotation, el: HTMLElement) => void;
+  onThreadClick: (a: Annotation) => void;
   onArea: (page: PageInfo, box: Box) => void;
 }) {
   const width = info.vp.width;
@@ -92,6 +96,24 @@ export function AboveLayer({
               onClick={(e) => onNoteClick(a, e.currentTarget)}
             >
               <MessageSquare size={14} strokeWidth={2} />
+            </button>
+          );
+        })}
+      {anns
+        .filter((a) => a.kind === "thread")
+        .map((a) => {
+          const b = toCssBox(info.vp, a.rects[0]);
+          return (
+            <button
+              key={a.id}
+              type="button"
+              className="pp-thread"
+              aria-label="Open thread"
+              title={a.quote ? `Thread: ${a.quote.slice(0, 80)}` : "Thread"}
+              style={{ top: b.top - 2, left: width - 46 }}
+              onClick={() => onThreadClick(a)}
+            >
+              <MessagesSquare size={14} strokeWidth={2} />
             </button>
           );
         })}

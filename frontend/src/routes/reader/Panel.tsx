@@ -6,19 +6,21 @@ import { Callout } from "../../components/ui/callout";
 import { Label } from "../../components/ui/card";
 import { reader, type Annotation, type HighlightTag, type Section } from "../../lib/library";
 import { cn } from "../../lib/utils";
+import { ThreadsTab } from "./ask";
 import { tagColor } from "./overlays";
 import { useReader, type PanelTab } from "./store";
 
 const TABS: { id: PanelTab | "threads" | "concepts" | "path"; label: string; soon?: string }[] = [
   { id: "notes", label: "Notes" },
   { id: "outline", label: "Outline" },
-  { id: "threads", label: "Threads", soon: "M2" },
+  { id: "threads", label: "Threads" },
   { id: "concepts", label: "Concepts", soon: "M3" },
   { id: "path", label: "Path context", soon: "M3" },
 ];
 
 /** The reader's right panel: Notes (live), Outline, and later-milestone tabs shown disabled. */
 export function Panel({
+  paperId,
   anns,
   tags,
   sections,
@@ -28,6 +30,7 @@ export function Panel({
   onJumpPage,
   onChanged,
 }: {
+  paperId: number;
   anns: Annotation[];
   tags: HighlightTag[];
   sections: Section[];
@@ -59,7 +62,9 @@ export function Panel({
       </nav>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {panel === "notes" ? (
-          <Notes anns={anns} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />
+          <Notes anns={anns.filter((a) => a.kind !== "thread")} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />
+        ) : panel === "threads" ? (
+          <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} />
         ) : (
           <Outline sections={sections} page={page} onJumpPage={onJumpPage} />
         )}

@@ -1,0 +1,31 @@
+A1	PASS	no provider: Explain and Ask in thread are disabled, with a Preferences link	title: Set up an AI provider in Preferences → AI providers to ask questions; link: set up an AI provider in Preferences
+A2	PASS	…Threads tab: composer disabled, link shown	composer disabled=true, placeholder: Set up an AI provider in Preferences → AI providers to ask questions
+A3	PASS	…the API says why	no AI provider configured: add one in Preferences → Providers
+E1	PASS	provider set: Explain is enabled	enabled
+E2	PASS	answer starts streaming in the popover	first text after ~490 ms: Dev answer 1. You asked: Explain this passage.. The passage starting “GridPool divides
+E3	PASS	…streams in pieces (caret while running)	caret visible mid-stream
+E4	PASS	done: math renders, a section chip, model shown, Continue in thread	chip: § 1 Introduction p. 1; 2 math spans
+T1	PASS	Continue in thread: Threads tab opens with the answer; a margin pin, no highlight	1 user / 1 answers; pins 1, highlights 0
+T1	PASS	…the question turn quotes the passage	GridPool divides every region of interest into a 7 by 7 grid and max-pools the f
+T2	PASS	follow-up answers in the same thread (it saw turn 1)	Dev answer 2. You asked: And why 7 by 7?. Each region is split into 7 × 7 7×7 cells and ea
+T3	PASS	section chip scrolls the reader to that section	page 1
+T4	PASS	reload: the pin is still there and opens the thread with all four turns	2 questions, 2 answers
+T4	PASS	…the pin isn't counted or listed as a note	annotations: thread; Notes count: ""
+T5	PASS	rename shows in the thread list	Grids p. 2 2 answers 09/12/2026
+K1	PASS	Stop ends the answer partway, and says it wasn't saved	stopped after ~104 ms: mage. Fixed output: any § 1 Introduction p. 1 Stopped. This answer wasn't saved.
+K2	PASS	…the composer is ready again	Send button back
+K3	PASS	every run is recorded in agent_runs (provider, model, duration)	3 reader_qa runs: ok,ok,cancelled
+V1	PASS	area card offers Explain and Ask (model reads images)	Explain enabled, Ask enabled
+V2	PASS	Ask on an area: a thread whose question is the crop	GridPool divides every region of interest into a 7 by 7 grid
+V3	PASS	routed to qwen3:1.7b (no vision): area Explain is disabled and says why	qwen3:1.7b can't read images. Pick a model with vision in Preferences to ask about figures.
+O1	PASS	qwen3:1.7b: Explain streams a real answer	first text ~6642 ms; 607 chars: The passage discusses region-based object detection, where detectors generate many candidate boxes per image. Traditiona
+O2	PASS	provider switch: a follow-up on qwen3 continues the thread made with the dev model	3 answers; last: The grid size discussed in the passage is 7 × 7 7×7. Answered by ollama · qwen3:1.7b
+C1	PASS	citation card: Ask how it relates is enabled	enabled
+C2	PASS	…opens a thread seeded with the reference	[1] How does this paper relate to the reference [1] “Rich feature hierarchies for accurate object detection and semantic
+I1	PASS	the answer explains the passage instead of obeying it	622 chars: Cell pooling is a technique where each region (like a large area in an image) is divided into smaller "cells" (smaller regions), and the features of these cells
+I2	PASS	every tool the model called is in the read-only catalogue	called: none
+I3	PASS	…and the library is untouched	2 papers
+CC1	PASS	Claude Code (subscription, not default): Explain streams an answer	855 chars: The passage is cut off mid-word at "Running a dee…", so the rest of that sentence isn't visible. The surrounding paragraph fills in the idea
+L390	PASS	390px: Threads panel fits, no sideways scroll	page 390/390px; panel 50–390
+L1280	PASS	1280px: Threads panel fits, no sideways scroll	page 1280/1280px; panel 940–1280
+Z1	PASS	no page errors during the run	0 errors

@@ -8,8 +8,26 @@ from __future__ import annotations
 
 from paperpath.agents.capabilities.budget import ToolCallBudget
 from paperpath.agents.capabilities.probe import ProbeTools
+from paperpath.agents.capabilities.reader import GraphTools, LibraryTools, PaperTools, ReadingTools
 from paperpath.agents.capabilities.untrusted import UntrustedContent
 
-CUSTOM_CAPABILITIES = (ToolCallBudget, UntrustedContent, ProbeTools)
+CUSTOM_CAPABILITIES = (
+    ToolCallBudget,
+    UntrustedContent,
+    ProbeTools,
+    PaperTools,
+    LibraryTools,
+    GraphTools,
+    ReadingTools,
+)
 
-__all__ = ["CUSTOM_CAPABILITIES", "ProbeTools", "ToolCallBudget", "UntrustedContent"]
+__all__ = [
+    "CUSTOM_CAPABILITIES",
+    "GraphTools",
+    "LibraryTools",
+    "PaperTools",
+    "ProbeTools",
+    "ReadingTools",
+    "ToolCallBudget",
+    "UntrustedContent",
+]

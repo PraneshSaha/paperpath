@@ -1,6 +1,6 @@
 import { Link, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
+import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, MessagesSquare, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useToast } from "../../components/toast";
@@ -10,8 +10,10 @@ import { Callout } from "../../components/ui/callout";
 import { ErrorText } from "../../components/ui/field";
 import { anchorOf, type Anchor } from "../../components/ui/popover";
 import { QueryState } from "../../components/ui/state";
-import { lib, reader, type Annotation, type CitationHit, type HighlightTag, type Rect, type ReaderBoot, type ReaderTheme } from "../../lib/library";
+import { lib, reader, type Annotation, type BibEntry, type CitationHit, type HighlightTag, type Rect, type ReaderBoot, type ReaderTheme } from "../../lib/library";
+import { blobToBase64, qa, type AskAnchor } from "../../lib/qa";
 import { useSSE } from "../../lib/sse";
+import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
 import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
 import { AboveLayer, BelowLayer } from "./overlays";
@@ -86,7 +88,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const container = useRef<HTMLDivElement>(null);
-  const { tool, tag, theme, setTool, setTag, setTheme, togglePanel } = useReader();
+  const { tool, tag, theme, setTool, setTag, setTheme, togglePanel, openThread } = useReader();
   const url = useMemo(() => reader.pdfUrl(fileId), [fileId]);
   const { pdf, error, pages, page, scale } = usePdfViewer(container, url, (boot.progress?.last_page ?? 0) + 1);
   const pageCount = pdf?.doc.numPages ?? boot.file?.page_count ?? 0;
@@ -119,6 +121,14 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const sections = useQuery({ queryKey: ["sections", paperId, boot.file?.parse_status], queryFn: () => reader.sections(paperId) });
   const cites = useQuery({ queryKey: ["citations", fileId, boot.file?.parse_status], queryFn: () => reader.citations(fileId), enabled: !parsing });
   const entryById = useMemo(() => new Map((cites.data?.entries ?? []).map((e) => [e.id, e])), [cites.data]);
+
+  // ---- Ask (M2) ----
+  const av = useAvailability();
+  const aiReason = blockReason(av.data);
+  const visionReason = aiReason ?? (av.data && !av.data.vision ? `${av.data.model ?? "This model"} can't read images. Pick a model with vision in Preferences to ask about figures.` : undefined);
+  const threadsQ = useQuery({ queryKey: ["threads", paperId], queryFn: () => qa.threads(paperId) });
+  const threadByAnn = useMemo(() => new Map((threadsQ.data ?? []).filter((t) => t.annotation_id).map((t) => [t.annotation_id!, t.id])), [threadsQ.data]);
+  const [explain, setExplain] = useState<{ runId: string; anchor: Anchor } | null>(null);
 
   const byPage = useMemo(() => {
     const m = new Map<number, Annotation[]>();
@@ -158,6 +168,49 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     );
   };
 
+  const ask = async (mode: "popover" | "thread", anchor: AskAnchor, at: Anchor, opts: { question?: string; quote?: string } = {}) => {
+    try {
+      const r = await startAsk({ paper_id: paperId, mode, anchor, question: opts.question });
+      if (mode === "popover") setExplain({ runId: r.run_id, anchor: at });
+      else if (r.thread_id) {
+        openThread(r.thread_id, { runId: r.run_id, question: opts.question, quote: opts.quote });
+        refreshAnns();
+        void qc.invalidateQueries({ queryKey: ["threads", paperId] });
+      }
+      return true;
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't ask that");
+      return false;
+    }
+  };
+  const askSelection = async (mode: "popover" | "thread") => {
+    if (!pending || aiReason) return;
+    const p = pending;
+    setPending(null);
+    window.getSelection()?.removeAllRanges();
+    await ask(mode, { page: p.page0, rects: p.rects }, p.anchor, { quote: p.text });
+  };
+  const askArea = async (a: Annotation, mode: "popover" | "thread", at: Anchor) => {
+    try {
+      const res = await fetch(reader.imageUrl(fileId, a.id, a.updated_at));
+      if (!res.ok) throw new Error("Couldn't load the area's image");
+      const b64 = await blobToBase64(await res.blob());
+      setOpenAnn(null);
+      await ask(mode, { page: a.page, rects: a.rects, image_png_b64: b64 }, at, { quote: "the selected area" });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't ask about that area");
+    }
+  };
+  const askRelates = (e: BibEntry) => {
+    if (!cite) return;
+    const h = cite.hit;
+    const page = Number(Object.entries(cites.data?.hits ?? {}).find(([, hs]) => hs.includes(h))?.[0] ?? e.page);
+    const ref = e.title_guess || e.raw.slice(0, 200);
+    const question = `How does this paper relate to the reference ${e.marker ? `[${e.marker}] ` : ""}“${ref}”?`;
+    setCite(null);
+    void ask("thread", { page, rects: [h.rect] }, cite.anchor, { question });
+  };
+
   // ---- selection → pending ----
   const readSelection = useCallback(() => {
     const sel = window.getSelection();
@@ -178,7 +231,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   }, [pages]);
 
   const onPointerUp = (e: React.PointerEvent) => {
-    if (tool !== "select" || (e.target as HTMLElement).closest(".pp-cite,.pp-margin,.annotationLayer a")) return;
+    if (tool !== "select" || (e.target as HTMLElement).closest(".pp-cite,.pp-margin,.pp-thread,.annotationLayer a")) return;
     const x = e.clientX;
     const y = e.clientY;
     setTimeout(() => {
@@ -198,7 +251,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
       const info = pages[Number(pageEl.dataset.pageNumber)];
       if (!info) return;
       const pr = pageEl.getBoundingClientRect();
-      const hit = (byPage.get(info.n - 1) ?? []).find((a) => a.rects.some((r) => contains(toCssBox(info.vp, r), x - pr.left, y - pr.top, 1)));
+      const hit = (byPage.get(info.n - 1) ?? []).find((a) => a.kind !== "thread" && a.rects.some((r) => contains(toCssBox(info.vp, r), x - pr.left, y - pr.top, 1)));
       if (hit) {
         const b = toCssBox(info.vp, hit.rects[0]);
         setOpenAnn({ id: hit.id, anchor: { left: pr.left + b.left, top: pr.top + b.top, right: pr.left + b.right, bottom: pr.top + b.bottom } });
@@ -290,6 +343,13 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           if (pending) highlight(tags.find((x) => x.id === tag) ?? tags[0], true);
           else togglePanel("notes");
           break;
+        case "e":
+          if (pending) void askSelection("popover");
+          break;
+        case "t":
+          if (pending) void askSelection("thread");
+          else togglePanel("threads");
+          break;
         case "/":
           e.preventDefault();
           findInput.current?.focus();
@@ -371,6 +431,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   });
 
   const openAnnotation = openAnn && anns.find((a) => a.id === openAnn.id);
+  const noteCount = anns.filter((a) => a.kind !== "thread").length;
   const citeEntries = cite ? cite.hit.entries.map((e) => entryById.get(e)).filter((x): x is NonNullable<typeof x> => Boolean(x)) : [];
 
   return (
@@ -398,8 +459,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         <Button size="sm" variant="ghost" aria-label="Outline" onClick={() => togglePanel("outline")}>
           <ListTree {...ICON} />
         </Button>
+        <Button size="sm" variant="ghost" aria-label="Threads" onClick={() => togglePanel("threads")}>
+          <MessagesSquare {...ICON} /> {(threadsQ.data?.length ?? 0) > 0 && <span className="text-xs">{threadsQ.data?.length}</span>}
+        </Button>
         <Button size="sm" variant="ghost" aria-label="Notes" onClick={() => togglePanel("notes")}>
-          <NotebookPen {...ICON} /> {anns.length > 0 && <span className="text-xs">{anns.length}</span>}
+          <NotebookPen {...ICON} /> {noteCount > 0 && <span className="text-xs">{noteCount}</span>}
         </Button>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -479,6 +543,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           </div>
         </div>
         <Panel
+          paperId={paperId}
           anns={anns}
           tags={tags}
           sections={sections.data ?? []}
@@ -502,6 +567,10 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           onCiteLeave={leaveCite}
           onCiteClick={(h) => h.entries[0] && goToEntry(h.entries[0])}
           onNoteClick={(a, el) => setOpenAnn({ id: a.id, anchor: anchorOf(el) })}
+          onThreadClick={(a) => {
+            const tid = threadByAnn.get(a.id);
+            if (tid) openThread(tid);
+          }}
           onArea={(i, b) => void onArea(i, b)}
         />
       ))}
@@ -515,6 +584,9 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           error={create.error}
           onHighlight={(t) => highlight(t)}
           onNote={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], true)}
+          onExplain={() => void askSelection("popover")}
+          onAsk={() => void askSelection("thread")}
+          aiReason={aiReason}
           onClose={() => setPending(null)}
         />
       )}
@@ -528,6 +600,8 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           startEditing={openAnn.edit}
           onClose={() => setOpenAnn(null)}
           onChanged={refreshAnns}
+          onAskArea={(mode) => void askArea(openAnnotation, mode, openAnn.anchor)}
+          areaAskReason={visionReason}
         />
       )}
       {cite && citeEntries.length > 0 && (
@@ -544,8 +618,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           }}
           onGoTo={(e) => goToEntry(e.id)}
           onResolved={() => void qc.invalidateQueries({ queryKey: ["citations", fileId] })}
+          onAskRelates={askRelates}
+          aiReason={aiReason}
         />
       )}
+      {explain && <ExplainPopover key={explain.runId} anchor={explain.anchor} runId={explain.runId} onClose={() => setExplain(null)} onJumpPage={(p) => pdf && scrollToPdf(pdf.viewer, p)} />}
       <span className="sr-only" aria-live="polite">
         Page {page} of {pageCount}
       </span>
@@ -600,6 +677,9 @@ function ShortcutHint() {
       </span>
       <span>
         <Kbd>n</Kbd> note
+      </span>
+      <span>
+        <Kbd>e</Kbd> explain
       </span>
       <span>
         <Kbd>/</Kbd> find

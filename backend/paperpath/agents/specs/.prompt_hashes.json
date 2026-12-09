@@ -14,5 +14,9 @@
   "probe_tools": {
     "version": 1,
     "hash": "4ccb79b96ded5c14"
+  },
+  "reader_qa": {
+    "version": 1,
+    "hash": "03022ba7c68a292f"
   }
 }

@@ -12,9 +12,9 @@ import logging
 import time
 import uuid
 import zlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -99,6 +99,8 @@ class FactoryRun:
     run_id: str
     provider_id: str
     duration_ms: int
+    saved_entries: list[Any] = field(default_factory=list)  # conversation entries this run added
+    model_name: str = ""
 
     @property
     def output(self) -> Any:
@@ -182,24 +184,47 @@ class AgentFactory:
         conversation_id: str | None = None,
         model: Model | None = None,
         provider_id: str | None = None,
+        run_id: str | None = None,
+        attachments: Sequence[Any] = (),
+        event_stream_handler: Any = None,
+        cancellation_token: Any = None,
     ) -> FactoryRun:
+        """Run an agent to completion.
+
+        `attachments` are extra user-content parts (e.g. a `BinaryContent` image) sent after the rendered
+        user message. `event_stream_handler` receives pydantic-ai's stream events (text deltas, tool calls)
+        while the full tool loop runs, which is how answers stream to the UI.
+        """
         d, agent, user_msg = self._prepare(agent_id, deps)
         if model is None:
             provider_id, model = self.router.for_role(d.meta.role)
         conversation = await self._load_conversation(d, conversation_id)
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
         t0 = time.perf_counter()
         status, error, result = "ok", None, None
         try:
             kwargs: dict[str, Any] = {"deps": deps, "model": model, "usage_limits": self._limits(d)}
             if conversation is not None:
                 kwargs["conversation"] = conversation
-            result = await agent.run(user_msg or None, **kwargs)
+            if event_stream_handler is not None:
+                kwargs["event_stream_handler"] = event_stream_handler
+            if cancellation_token is not None:
+                kwargs["cancellation_token"] = cancellation_token
+            prompt: Any = [user_msg, *attachments] if attachments else (user_msg or None)
+            result = await agent.run(prompt, **kwargs)
+            saved: list[Any] = []
             if conversation is not None and self.conversations is not None:
-                await self.conversations.save(result, scope=d.meta.conversation)
-            return FactoryRun(result, run_id, provider_id or "?", int((time.perf_counter() - t0) * 1000))
+                saved = await self.conversations.save(result, scope=d.meta.conversation)
+            return FactoryRun(
+                result,
+                run_id,
+                provider_id or "?",
+                int((time.perf_counter() - t0) * 1000),
+                saved_entries=list(saved),
+                model_name=str(getattr(model, "model_name", "") or ""),
+            )
         except BaseException as e:
-            status, error = "error", f"{type(e).__name__}: {e}"[:2000]
+            status, error = _failed(e)
             raise
         finally:
             await self._record(d, run_id, provider_id, model, result, status, error, t0)
@@ -221,7 +246,7 @@ class AgentFactory:
                 yield stream
                 result = stream
         except BaseException as e:
-            status, error = "error", f"{type(e).__name__}: {e}"[:2000]
+            status, error = _failed(e)
             raise
         finally:
             await self._record(d, run_id, provider_id, model, result, status, error, t0)
@@ -288,3 +313,14 @@ class AgentFactory:
             render(compile_typed(t, dt, f"{agent_id} instructions"), deps).strip() for t in d.instructions
         ]
         return RenderedPrompt(agent_id, d.meta.version, "\n\n".join(parts), user_msg)
+
+
+def _failed(e: BaseException) -> tuple[str, str | None]:
+    """agent_runs status for a run that raised: a user's Stop is `cancelled`, not an error."""
+    import asyncio
+
+    from pydantic_ai import RunCancelled
+
+    if isinstance(e, RunCancelled | asyncio.CancelledError):
+        return "cancelled", None
+    return "error", f"{type(e).__name__}: {e}"[:2000]

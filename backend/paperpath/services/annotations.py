@@ -25,7 +25,7 @@ from rapidfuzz import fuzz
 
 from paperpath.ingest.pdf_text import PAGES, Extracted, PageText, chars_in_rects, clean
 
-KINDS = ("highlight", "note", "area")
+KINDS = ("highlight", "note", "area", "thread")  # thread: the pin for an Ask thread (M2)
 CTX = 32
 FUZZY_MIN = 86
 
@@ -116,11 +116,12 @@ def create(
     if kind != "area":
         p = PAGES.get(Path(file["path"]), page)
         res = resolve_selection(p, rects)
-        if res is None:
+        if res is None and kind != "thread":  # a thread may be pinned to a figure (no text under it)
             raise AnnotationError("no text under that selection (use the area tool for figures)")
-        offs = json.loads(file["page_offsets_json"] or "[]")
-        offset = (offs[page] if page < len(offs) else 0) + res.start
-        quote, prefix, suffix, rects = res.quote, res.prefix, res.suffix, res.rects
+        if res is not None:
+            offs = json.loads(file["page_offsets_json"] or "[]")
+            offset = (offs[page] if page < len(offs) else 0) + res.start
+            quote, prefix, suffix, rects = res.quote, res.prefix, res.suffix, res.rects
     aid = f"an-{uuid.uuid4().hex[:12]}"
     c.execute(
         "INSERT INTO annotations(id, paper_id, anchor_sha, kind, color, tag, page, rects_json, quote_exact, "

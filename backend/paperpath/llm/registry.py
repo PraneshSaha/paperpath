@@ -199,9 +199,26 @@ def dev_mode() -> bool:
 
 def _dev_fake_model(name: str) -> Model:
     """Dev-only stand-in that answers the provider-test probes correctly, so the UI's full-capability
-    path can be exercised in e2e and scenario runs without a real key. Never available outside dev mode."""
-    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
-    from pydantic_ai.models.function import AgentInfo, FunctionModel
+    path can be exercised in e2e and scenario runs without a real key. Never available outside dev mode.
+
+    For the reader Q&A agent it behaves like a small tutor: it attaches one section chip through
+    `cite_reading`, then streams a Markdown answer (with math) word by word. A question containing
+    "slowly" streams at ~4 words/s so Stop can be tested.
+    """
+    import asyncio
+    import re
+
+    from pydantic_ai.messages import (
+        ModelMessage,
+        ModelRequest,
+        ModelResponse,
+        RetryPromptPart,
+        TextPart,
+        ToolCallPart,
+        ToolReturnPart,
+        UserPromptPart,
+    )
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
     facts = {
         "title": "GridPool: Shared-Feature Region Pooling for Fast Object Detection",
@@ -210,14 +227,83 @@ def _dev_fake_model(name: str) -> Model:
         "key_contributions": ["fixed-size pooling over regions", "features shared across proposals"],
     }
 
+    def last_user_text(messages: list[ModelMessage]) -> str:
+        for m in reversed(messages):
+            if isinstance(m, ModelRequest):
+                for part in m.parts:
+                    if isinstance(part, UserPromptPart):
+                        c = part.content
+                        return c if isinstance(c, str) else " ".join(x for x in c if isinstance(x, str))
+        return ""
+
+    def since_user(messages: list[ModelMessage]) -> list[Any]:
+        out: list[Any] = []
+        for m in reversed(messages):
+            if isinstance(m, ModelRequest) and any(isinstance(p, UserPromptPart) for p in m.parts):
+                break
+            out.extend(m.parts)
+        return out
+
+    def qa_plan(messages: list[ModelMessage], info: AgentInfo) -> tuple[str, Any]:
+        """('tool', args) to call cite_reading, or ('text', answer)."""
+        recent = since_user(messages)
+        cited = any(
+            isinstance(p, ToolReturnPart | RetryPromptPart) and getattr(p, "tool_name", "") == "cite_reading"
+            for p in recent
+        )
+        if not cited:
+            return "tool", {"kind": "section", "target": "1", "reason": "where the idea is introduced"}
+        user = last_user_text(messages)
+        q = re.findall(r"<question>(.*?)</question>", user, re.S)
+        passage = re.findall(r"<passage[^>]*>(.*?)</passage>", user, re.S)
+        question = (q[-1].strip() if q else "").replace("&#x27;", "'")
+        quote = " ".join(passage[-1].split()[:8]) if passage else ""
+        n_prev = sum(
+            isinstance(m, ModelResponse) and any(isinstance(p, TextPart) for p in m.parts) for m in messages
+        )
+        lines = [f"**Dev answer {n_prev + 1}.** You asked: _{question or 'explain this'}_."]
+        if quote:
+            lines.append(f"The passage starting “{quote}…” is about pooling each region into a fixed grid.")
+        lines.append(
+            "Each region is split into $7 \\times 7$ cells and each cell is max-pooled, so every region gives "
+            "the same output size:\n\n$$y_{ij} = \\max_{(u,v) \\in \\text{cell}_{ij}} x_{uv}$$"
+        )
+        lines.append(
+            "- Shared features: one backbone pass per image.\n- Fixed output: any region size works."
+        )
+        if "slowly" in question.lower():
+            lines.append(" ".join(["Still going."] * 20))
+        return "text", "\n\n".join(lines)
+
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if info.output_tools:
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, facts)])
         if info.model_request_parameters.output_object is not None:
             return ModelResponse(parts=[TextPart(json.dumps(facts))])
+        if any(t.name == "cite_reading" for t in info.function_tools):
+            kind, val = qa_plan(messages, info)
+            if kind == "tool":
+                return ModelResponse(parts=[ToolCallPart("cite_reading", val)])
+            return ModelResponse(parts=[TextPart(val)])
         return ModelResponse(parts=[TextPart("pineapple")])
 
-    return FunctionModel(respond, model_name=name)
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> Any:
+        if any(t.name == "cite_reading" for t in info.function_tools):
+            kind, val = qa_plan(messages, info)
+            if kind == "tool":
+                yield {0: DeltaToolCall(name="cite_reading", json_args=json.dumps(val))}
+                return
+            delay = 0.25 if "Still going." in val else 0.03
+            for word in re.split(r"(?<= )", val):
+                await asyncio.sleep(delay)
+                yield word
+            return
+        r = respond(messages, info)
+        for part in r.parts:
+            if isinstance(part, TextPart):
+                yield part.content
+
+    return FunctionModel(respond, stream_function=stream, model_name=name)
 
 
 def build_model(cfg: ProviderConfig) -> Model:

@@ -294,7 +294,7 @@ H)
     window.__sel = window.getSelection().toString();
     const m = await waitFor(()=>q("[role=dialog][aria-label=Selection]")); const items = qa("[role=dialog][aria-label=Selection] [role=menuitem]");
     const dis = items.filter(i=>i.disabled).map(i=>norm(i.innerText));
-    return [!!m && dis.length===3 && dis.some(d=>/Explain.*M2/.test(d)) && dis.some(d=>/Add to review.*M4/.test(d)), "selected "+JSON.stringify(window.__sel)+"; disabled: "+dis.join(" | ")];'
+    return [!!m && dis.length===3 && dis.some(d=>/Explain/.test(d)) && dis.some(d=>/Add to review.*M4/.test(d)), "selected "+JSON.stringify(window.__sel)+"; disabled: "+dis.join(" | ")];'
   shot H1-menu
   $AB press 3 >/dev/null; sleep 1.5
   check H1 "…key 3 → Method highlight with the exact quote" 'const a = (await api(`/papers/${location.pathname.split("/").pop()}/annotations`)).body; const h = a.find(x=>x.tag==="method"); return [!!h && h.quote===window.__sel.trim() && qa(".pp-hl").length>=1, h ? "quote "+JSON.stringify(h.quote) : "none"];'
@@ -352,7 +352,7 @@ C)
   openRead "^GridPool: Shared"
   pos=$(js 'const b = q(".pp-cite"); b.scrollIntoView({block:"center"}); await sleep(400); const r=b.getBoundingClientRect(); return [Math.round(r.left+r.width/2), Math.round(r.top+r.height/2)].join(" ");')
   $AB mouse move 300 300 >/dev/null; set -- ${=pos}; $AB mouse move $1 $2 >/dev/null; sleep 1
-  check C1 "hover [1] → reference card with milestone-disabled actions" 'const c = await waitFor(()=>q("[role=dialog][aria-label=Citation]")); const t = norm(c?.innerText); const dis = qa("[role=dialog][aria-label=Citation] button[disabled]").map(b=>norm(b.innerText)); return [t.length>30 && /Go to reference/.test(t) && dis.some(d=>/Add to path M3/.test(d)) && dis.some(d=>/Ask how it relates M2/.test(d)), t.slice(0,140)];'
+  check C1 "hover [1] → reference card with actions disabled until set up" 'const c = await waitFor(()=>q("[role=dialog][aria-label=Citation]")); const t = norm(c?.innerText); const dis = qa("[role=dialog][aria-label=Citation] button[disabled]").map(b=>norm(b.innerText)); return [t.length>30 && /Go to reference/.test(t) && dis.some(d=>/Add to path M3/.test(d)) && dis.some(d=>/Ask how it relates/.test(d)), t.slice(0,140)];'
   shot C1-card
   $AB find role button click --name "Look it up" >/dev/null 2>&1
   check C3 "Look it up → paper or No match (never an error)" 'const t = await waitFor(()=>{const x = norm(q("[role=dialog][aria-label=Citation]")?.innerText); return /citations|No match found|Get PDF|Open/.test(x) && !/Looking up/.test(x) && x;}, 20000); return [!!t && !q("[role=dialog] [role=alert]"), (t||"").slice(0,160)];'

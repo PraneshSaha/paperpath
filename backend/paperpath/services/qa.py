@@ -1,0 +1,647 @@
+"""Ask (PLAN §6.3): Explain popovers and Ask threads over the reader_qa agent.
+
+A run starts in the background and streams on the shared event bus, tagged with its run_id:
+  qa.delta {run_id, text}       text as it is written (batched ~every 50 ms)
+  qa.ref   {run_id, ref}        a "read this" chip, as soon as cite_reading attaches it
+  qa.done  {run_id, text, refs, thread_id, provider_id, model, usage, ms, cancelled}
+  qa.error {run_id, message}    a plain sentence; never an exception name
+
+Every run is a conversation in the ConversationStore (scope "thread"). A popover's conversation is
+`pop-<run_id>`; "Continue in thread" adopts it, so the thread starts with that exchange. Popovers that
+are never continued are swept after a day.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import html
+import json
+import logging
+import re
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from paperpath.agents.deps import Anchor, PaperCtx, QARunState, ReaderQADeps
+from paperpath.services import paper_text
+
+log = logging.getLogger(__name__)
+
+AGENT = "reader_qa"
+SCOPE = "thread"
+MAX_RUNS = 4
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+FLUSH_S = 0.05
+POPOVER_TTL = timedelta(days=1)
+
+
+class AskError(Exception):
+    """A request we refuse before starting (shown to the user as-is)."""
+
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class AnchorIn(BaseModel):
+    page: int = Field(ge=0)  # 0-based, as everywhere in the backend
+    rects: list[list[float]] = Field(default_factory=list, max_length=200)
+    image_png_b64: str | None = None  # an area crop
+    quote: str | None = Field(
+        default=None, max_length=4000
+    )  # only when there are no rects (e.g. a reference)
+
+
+class AskIn(BaseModel):
+    paper_id: int
+    mode: Literal["popover", "thread"]
+    question: str = Field(default="", max_length=4000)
+    thread_id: str | None = None
+    anchor: AnchorIn | None = None
+
+
+@dataclass
+class _Run:
+    run_id: str
+    paper_id: int
+    mode: str
+    conversation_id: str
+    thread_id: str | None
+    token: Any
+    task: asyncio.Task[Any] | None = None
+    text: str = ""
+    refs: list[dict[str, Any]] = field(default_factory=list)
+    anchor: AnchorIn | None = None
+    quote: str = ""
+    response_entry_id: str | None = None
+    agent_run_id: str | None = None
+
+
+# ---- errors ---------------------------------------------------------------------------------------
+def error_message(e: BaseException) -> str:
+    """Plain sentence for anything a run can fail with."""
+    from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior, UsageLimitExceeded
+
+    from paperpath.llm.registry import ProviderError
+
+    if isinstance(e, ProviderError):
+        return str(e)
+    if isinstance(e, UsageLimitExceeded):
+        return "This question needed more steps than allowed. Try a narrower question."
+    if isinstance(e, ModelHTTPError):
+        if e.status_code in (401, 403):
+            return "The AI provider refused the request. Check its API key in Preferences → AI providers."
+        if e.status_code == 429:
+            return "The AI provider is limiting requests right now. Try again in a minute."
+        if e.status_code >= 500:
+            return "The AI provider is having trouble right now. Try again shortly."
+        return (
+            "The AI provider couldn't handle this request. Try again, or pick another model in Preferences."
+        )
+    if isinstance(e, TimeoutError | asyncio.TimeoutError):
+        return "The AI provider took too long to answer. Try again."
+    if isinstance(e, ConnectionError | OSError) or type(e).__module__.startswith("httpx"):
+        return "Couldn't reach the AI provider. Is it running? (For Ollama, start it with `ollama serve`.)"
+    if isinstance(e, UnexpectedModelBehavior):
+        return "The model gave an answer PaperPath couldn't use. Try again, or pick another model in Preferences."
+    return "Something went wrong while answering. The details are in PaperPath's log."
+
+
+# ---- service --------------------------------------------------------------------------------------
+class QAService:
+    def __init__(self, rt: Any) -> None:
+        self.rt = rt
+        self.runs: dict[str, _Run] = {}
+        self.finished: OrderedDict[str, _Run] = OrderedDict()  # recent popovers, for Continue in thread
+        self.slots = asyncio.Semaphore(MAX_RUNS)
+
+    # -- availability ---------------------------------------------------------------------------
+    def availability(self) -> dict[str, Any]:
+        """Can we ask right now, and can we send images? Never raises."""
+        from paperpath.llm.registry import ProviderError
+
+        try:
+            cfg = self.rt.router.resolve("reader_qa")
+        except ProviderError as e:
+            return {"ok": False, "reason": str(e), "vision": False}
+        return {
+            "ok": True,
+            "provider_id": cfg.id,
+            "provider": cfg.name,
+            "model": cfg.model,
+            "vision": self._vision(cfg),
+        }
+
+    def _vision(self, cfg: Any) -> bool:
+        if cfg.kind in ("claude_code", "codex") or cfg.provider == "test":  # the dev fake accepts images
+            return True
+        if cfg.kind == "ollama":
+            return _ollama_vision(cfg)
+        try:
+            _pid, model = self.rt.router.for_role("reader_qa")
+            return bool(model.profile.supports_image_input)
+        except Exception:
+            return False
+
+    # -- start ----------------------------------------------------------------------------------
+    async def start(self, req: AskIn) -> dict[str, Any]:
+        from paperpath.services import library
+
+        av = self.availability()
+        if not av["ok"]:
+            raise AskError(av["reason"])
+        image: bytes | None = None
+        if req.anchor and req.anchor.image_png_b64:
+            try:
+                image = base64.b64decode(req.anchor.image_png_b64, validate=True)
+            except ValueError:
+                raise AskError("The image couldn't be read.", 422) from None
+            if len(image) > MAX_IMAGE_BYTES or not image.startswith(b"\x89PNG"):
+                raise AskError("The image must be a PNG under 4 MB.", 422)
+            if not av["vision"]:
+                raise AskError(
+                    f"{av['model']} can't read images. Pick a model with vision in Preferences to ask about figures."
+                )
+        if req.mode == "popover" and req.anchor is None:
+            raise AskError("Explain needs a selection.", 422)
+        if not req.question.strip() and req.anchor is None:
+            raise AskError("Type a question.", 422)
+
+        db = self.rt.db
+        with db.read() as c:
+            paper = c.execute("SELECT id, title, year FROM papers WHERE id = ?", (req.paper_id,)).fetchone()
+            f = library.current_file(c, req.paper_id)
+            thread = (
+                c.execute(
+                    "SELECT id, conversation_id, paper_id FROM threads WHERE id = ?", (req.thread_id,)
+                ).fetchone()
+                if req.thread_id
+                else None
+            )
+        if paper is None:
+            raise AskError("That paper isn't in the library.", 404)
+        if req.thread_id and (thread is None or thread[2] != req.paper_id):
+            raise AskError("That thread doesn't exist.", 404)
+
+        run_id = f"qa-{uuid.uuid4().hex[:16]}"
+        anchor, quote = self._anchor(
+            f, req.anchor, popover=req.mode == "popover", has_image=image is not None
+        )
+
+        thread_id = thread[0] if thread else None
+        conversation_id = thread[1] if thread else f"pop-{run_id}"
+        if req.mode == "thread" and thread is None:
+            thread_id, conversation_id = await self._new_thread(req, f, quote)
+
+        from pydantic_ai import CancellationToken
+
+        run = _Run(
+            run_id,
+            req.paper_id,
+            req.mode,
+            conversation_id,
+            thread_id,
+            CancellationToken(),
+            anchor=req.anchor,
+            quote=quote,
+        )
+        state = QARunState(emit_ref=lambda ref: self._ref(run, ref))
+        deps = ReaderQADeps(
+            paper=PaperCtx(paper_id=paper[0], title=paper[1], year=paper[2]),
+            anchor=anchor,
+            input={"question": req.question.strip()},  # type: ignore[arg-type]
+            services=self.rt,
+            qa=state,
+        )
+        attachments: list[Any] = []
+        if image is not None:
+            from pydantic_ai.messages import BinaryContent
+
+            attachments.append(BinaryContent(data=image, media_type="image/png"))
+        self.runs[run_id] = run
+        run.task = asyncio.create_task(self._run(run, deps, attachments), name=run_id)
+        return {
+            "run_id": run_id,
+            "thread_id": thread_id,
+            "provider": av.get("provider"),
+            "model": av.get("model"),
+        }
+
+    def _anchor(
+        self, f: dict[str, Any] | None, a: AnchorIn | None, *, popover: bool, has_image: bool
+    ) -> tuple[Anchor | None, str]:
+        """Quote, paragraph and section for an anchor (all paper text: UNTRUSTED)."""
+        if a is None:
+            return None, ""
+        quote, offset = (a.quote or "").strip(), None
+        if f is not None and a.rects and f.get("parse_status") in ("parsed", "partial", "parsing"):
+            from pathlib import Path
+
+            from paperpath.ingest.pdf_text import PAGES
+            from paperpath.services.annotations import resolve_selection
+
+            try:
+                res = resolve_selection(PAGES.get(Path(f["path"]), a.page), a.rects)
+            except Exception:
+                res = None
+            if res is not None:
+                offs = json.loads(f.get("page_offsets_json") or "[]")
+                quote, offset = res.quote, (offs[a.page] if a.page < len(offs) else 0) + res.start
+        context = section = ""
+        if f is not None:
+            try:
+                context = paper_text.anchor_context(f, offset, quote, a.page)
+                with self.rt.db.read() as c:
+                    secs = paper_text.sections(c, int(f["id"]))
+                s = paper_text.section_for_offset(secs, offset, a.page)
+                section = s["title"] if s else ""
+            except Exception:
+                log.debug("no context for anchor", exc_info=True)
+        return (
+            Anchor(
+                page=a.page + 1,
+                quote=quote[:2000],
+                context=context,
+                section=section,
+                is_popover=popover,
+                has_image=has_image,
+            ),
+            quote,
+        )
+
+    async def _new_thread(self, req: AskIn, f: dict[str, Any] | None, quote: str) -> tuple[str, str]:
+        from paperpath.services import library
+
+        thread_id = f"th-{uuid.uuid4().hex[:12]}"
+        conversation_id = f"conv-{thread_id}"
+        title = _title(req.question, quote)
+        now = library.now()
+        from pydantic_ai.conversation_store import ConversationRecord
+
+        # the thread row references its conversation, so the (empty) conversation comes first
+        await self.rt.conversations.write_record(
+            ConversationRecord(conversation_id=conversation_id, head_id=None, scope=SCOPE),
+            expected_revision=None,
+        )
+        async with self.rt.db.write() as c:
+            aid = self._pin(c, req.paper_id, f, req.anchor, now) if req.anchor else None
+            _insert_thread(c, thread_id, req.paper_id, aid, title, conversation_id, now)
+        return thread_id, conversation_id
+
+    def _pin(
+        self, c: Any, paper_id: int, f: dict[str, Any] | None, a: AnchorIn | None, now: str
+    ) -> str | None:
+        from paperpath.services import annotations as ann
+
+        if a is None or f is None or not a.rects:
+            return None
+        try:
+            row = ann.create(
+                c,
+                paper_id=paper_id,
+                file=f,
+                kind="thread",
+                page=a.page,
+                rects=a.rects,
+                tag=None,
+                color=None,
+                note_md=None,
+                now=now,
+            )
+        except ann.AnnotationError:
+            return None
+        return str(row["id"])
+
+    # -- the run --------------------------------------------------------------------------------
+    async def _run(self, run: _Run, deps: ReaderQADeps, attachments: list[Any]) -> None:
+        from pydantic_ai import RunCancelled
+        from pydantic_ai.messages import ModelResponse
+
+        bus = self.rt.bus
+        t0 = time.perf_counter()
+        pending: list[str] = []
+        last = [time.perf_counter()]
+
+        def flush() -> None:
+            if pending:
+                bus.publish("qa.delta", run_id=run.run_id, text="".join(pending))
+                pending.clear()
+            last[0] = time.perf_counter()
+
+        async def on_events(_ctx: Any, events: Any) -> None:
+            from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
+
+            async for ev in events:
+                piece = ""
+                if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                    piece = ev.part.content
+                elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
+                    piece = ev.delta.content_delta
+                if piece:
+                    run.text += piece
+                    pending.append(piece)
+                    if time.perf_counter() - last[0] >= FLUSH_S:
+                        flush()
+            flush()
+
+        try:
+            async with self.slots:
+                fr = await self.rt.factory.run(
+                    AGENT,
+                    deps,
+                    conversation_id=run.conversation_id,
+                    run_id=run.run_id,  # agent_runs.id = the id the UI and qa.* events use
+                    attachments=attachments,
+                    event_stream_handler=on_events,
+                    cancellation_token=run.token,
+                )
+            flush()
+            run.text = str(fr.output)
+            run.agent_run_id = fr.run_id
+            responses = [e for e in fr.saved_entries if isinstance(e.message, ModelResponse)]
+            run.response_entry_id = responses[-1].id if responses else None
+            if run.thread_id:
+                await self._save_turn(run)
+            usage = fr.result.usage
+            bus.publish(
+                "qa.done",
+                run_id=run.run_id,
+                text=run.text,
+                refs=run.refs,
+                thread_id=run.thread_id,
+                provider_id=fr.provider_id,
+                model=fr.model_name,
+                usage={"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens},
+                ms=int((time.perf_counter() - t0) * 1000),
+                cancelled=False,
+            )
+        except (RunCancelled, asyncio.CancelledError):
+            flush()
+            bus.publish(
+                "qa.done",
+                run_id=run.run_id,
+                text=run.text,
+                refs=run.refs,
+                thread_id=run.thread_id,
+                cancelled=True,
+                ms=int((time.perf_counter() - t0) * 1000),
+            )
+        except Exception as e:
+            log.warning("ask run %s failed", run.run_id, exc_info=True)
+            flush()
+            bus.publish("qa.error", run_id=run.run_id, message=error_message(e))
+        finally:
+            self.runs.pop(run.run_id, None)
+            if run.mode == "popover":
+                self.finished[run.run_id] = run
+                while len(self.finished) > 50:
+                    self.finished.popitem(last=False)
+
+    def _ref(self, run: _Run, ref: dict[str, Any]) -> None:
+        run.refs.append(ref)
+        self.rt.bus.publish("qa.ref", run_id=run.run_id, ref=ref)
+
+    async def _save_turn(self, run: _Run) -> None:
+        from paperpath.services import library
+
+        async with self.rt.db.write() as c:
+            if run.response_entry_id:
+                c.execute(
+                    "INSERT OR REPLACE INTO thread_turn_refs(entry_id, thread_id, refs_json, agent_run_id) VALUES (?,?,?,?)",
+                    (run.response_entry_id, run.thread_id, json.dumps(run.refs), run.agent_run_id),
+                )
+            c.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (library.now(), run.thread_id))
+
+    # -- cancel / continue ----------------------------------------------------------------------
+    async def cancel(self, run_id: str) -> bool:
+        run = self.runs.get(run_id)
+        if run is None:
+            return False
+        run.token.cancel()
+        task = run.task
+        if task is not None:
+            try:  # a subprocess provider may not see the token until its next event: cancel the task too
+                await asyncio.wait_for(asyncio.shield(task), timeout=2)
+            except TimeoutError:
+                task.cancel()
+            except BaseException:
+                pass
+        return True
+
+    async def to_thread(self, run_id: str) -> str:
+        from paperpath.services import library
+
+        run = self.finished.get(run_id)
+        if run is None:
+            raise AskError("That answer is no longer available to continue. Ask again in a thread.", 404)
+        if run.thread_id:
+            return run.thread_id
+        if not run.response_entry_id:
+            raise AskError("That answer didn't finish, so there's nothing to continue.")
+        with self.rt.db.read() as c:
+            f = library.current_file(c, run.paper_id)
+        thread_id = f"th-{uuid.uuid4().hex[:12]}"
+        now = library.now()
+        async with self.rt.db.write() as c:
+            aid = self._pin(c, run.paper_id, f, run.anchor, now)
+            _insert_thread(c, thread_id, run.paper_id, aid, _title("", run.quote), run.conversation_id, now)
+            c.execute(
+                "INSERT OR REPLACE INTO thread_turn_refs(entry_id, thread_id, refs_json, agent_run_id) VALUES (?,?,?,?)",
+                (run.response_entry_id, thread_id, json.dumps(run.refs), run.agent_run_id),
+            )
+        run.thread_id = thread_id
+        return thread_id
+
+    # -- threads --------------------------------------------------------------------------------
+    def list_threads(self, paper_id: int) -> list[dict[str, Any]]:
+        with self.rt.db.read() as c:
+            rows = c.execute(
+                "SELECT t.id, t.title, t.annotation_id, a.page, a.rects_json, t.created_at, t.updated_at, "
+                "(SELECT COUNT(*) FROM thread_turn_refs r WHERE r.thread_id = t.id) "
+                "FROM threads t LEFT JOIN annotations a ON a.id = t.annotation_id "
+                "WHERE t.paper_id = ? ORDER BY t.updated_at DESC",
+                (paper_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "annotation_id": r[2],
+                "page": r[3],
+                "rects": json.loads(r[4]) if r[4] else None,
+                "created_at": r[5],
+                "updated_at": r[6],
+                "answers": r[7],
+            }
+            for r in rows
+        ]
+
+    async def get_thread(self, thread_id: str) -> dict[str, Any]:
+        with self.rt.db.read() as c:
+            t = c.execute(
+                "SELECT t.id, t.paper_id, t.title, t.annotation_id, t.conversation_id, a.page, a.quote_exact "
+                "FROM threads t LEFT JOIN annotations a ON a.id = t.annotation_id WHERE t.id = ?",
+                (thread_id,),
+            ).fetchone()
+            if t is None:
+                raise AskError("That thread doesn't exist.", 404)
+            refs = {
+                r[0]: json.loads(r[1])
+                for r in c.execute(
+                    "SELECT entry_id, refs_json FROM thread_turn_refs WHERE thread_id = ?", (thread_id,)
+                )
+            }
+        entries = await self.rt.conversations.load_entries(t[4], scope=SCOPE) or []
+        return {
+            "id": t[0],
+            "paper_id": t[1],
+            "title": t[2],
+            "annotation_id": t[3],
+            "page": t[5],
+            "quote": t[6],
+            "turns": turns_from_entries(entries, refs),
+            "running": next((r.run_id for r in self.runs.values() if r.thread_id == thread_id), None),
+        }
+
+    async def rename(self, thread_id: str, title: str) -> None:
+        async with self.rt.db.write() as c:
+            n = c.execute(
+                "UPDATE threads SET title = ? WHERE id = ?", (title.strip()[:200], thread_id)
+            ).rowcount
+        if not n:
+            raise AskError("That thread doesn't exist.", 404)
+
+    async def delete_thread(self, thread_id: str) -> None:
+        with self.rt.db.read() as c:
+            t = c.execute(
+                "SELECT conversation_id, annotation_id FROM threads WHERE id = ?", (thread_id,)
+            ).fetchone()
+        if t is None:
+            raise AskError("That thread doesn't exist.", 404)
+        for r in list(self.runs.values()):
+            if r.thread_id == thread_id:
+                await self.cancel(r.run_id)
+        async with self.rt.db.write() as c:
+            c.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+            if t[1]:
+                c.execute("DELETE FROM annotations WHERE id = ? AND kind = 'thread'", (t[1],))
+        await self.rt.conversations.delete(t[0], scope=SCOPE)
+
+    async def sweep_popovers(self) -> int:
+        """Delete popover conversations nobody continued (older than a day)."""
+        cutoff = (datetime.now(UTC) - POPOVER_TTL).isoformat()
+        with self.rt.db.read() as c:
+            ids = [
+                r[0]
+                for r in c.execute(
+                    "SELECT conversation_id FROM conversations WHERE conversation_id LIKE 'pop-%' AND updated_at < ? "
+                    "AND conversation_id NOT IN (SELECT conversation_id FROM threads)",
+                    (cutoff,),
+                )
+            ]
+        for cid in ids:
+            try:
+                await self.rt.conversations.delete(cid, scope=SCOPE)
+            except Exception:
+                log.debug("sweep: couldn't delete %s", cid, exc_info=True)
+        return len(ids)
+
+
+# ---- helpers --------------------------------------------------------------------------------------
+_Q = re.compile(r"<question>(.*?)</question>", re.S)
+_P = re.compile(r"<passage[^>]*>(.*?)</passage>", re.S)
+
+
+def _title(question: str, quote: str) -> str:
+    t = (question or "").strip() or (f"“{quote.strip()}”" if quote.strip() else "Question")
+    t = re.sub(r"\s+", " ", t)
+    return t if len(t) <= 80 else t[:79].rstrip() + "…"
+
+
+def _insert_thread(
+    c: Any, thread_id: str, paper_id: int, aid: str | None, title: str, conversation_id: str, now: str
+) -> None:
+    c.execute(
+        "INSERT INTO threads(id, paper_id, annotation_id, path_id, title, conversation_id, created_at, updated_at) "
+        "VALUES (?,?,?,NULL,?,?,?,?)",
+        (thread_id, paper_id, aid, title, conversation_id, now, now),
+    )
+
+
+def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Conversation log → display turns: the learner's question (not the prompt template) and the final answer."""
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+
+    turns: list[dict[str, Any]] = []
+    for e in entries:
+        m = e.message
+        if isinstance(m, ModelRequest):
+            for part in m.parts:
+                if isinstance(part, UserPromptPart):
+                    raw = (
+                        part.content
+                        if isinstance(part.content, str)
+                        else next((x for x in part.content if isinstance(x, str)), "")
+                    )
+                    q = _Q.findall(raw)
+                    p = _P.findall(raw)
+                    has_image = not isinstance(part.content, str) and any(
+                        not isinstance(x, str) for x in part.content
+                    )
+                    turns.append(
+                        {
+                            "role": "user",
+                            "text": html.unescape(q[-1].strip()) if q else "",
+                            "quote": html.unescape(p[-1].strip()) if p else None,
+                            "image": has_image,
+                        }
+                    )
+        elif isinstance(m, ModelResponse):
+            if any(isinstance(p, ToolCallPart) for p in m.parts):
+                continue  # an intermediate step: the answer is the response without tool calls
+            text = "".join(p.content for p in m.parts if isinstance(p, TextPart)).strip()
+            if not text:
+                continue
+            turns.append(
+                {
+                    "role": "assistant",
+                    "entry_id": e.id,
+                    "text": text,
+                    "refs": refs.get(e.id, []),
+                    "model": m.model_name,
+                    "provider": m.provider_name,
+                    "at": m.timestamp.isoformat() if m.timestamp else None,
+                }
+            )
+    return turns
+
+
+_VISION: dict[str, bool] = {}
+
+
+def _ollama_vision(cfg: Any) -> bool:
+    """Ask Ollama whether the model has the `vision` capability (cached per model)."""
+    import httpx
+
+    key = f"{cfg.base_url}|{cfg.model}"
+    if key not in _VISION:
+        base = (cfg.base_url or "http://localhost:11434").rstrip("/").removesuffix("/v1")
+        try:
+            r = httpx.post(f"{base}/api/show", json={"model": cfg.model}, timeout=3)
+            _VISION[key] = "vision" in (r.json().get("capabilities") or [])
+        except Exception:
+            return False
+    return _VISION[key]
+
+
+def service(rt: Any) -> QAService:
+    svc = rt.parts.get("qa")
+    if svc is None:
+        svc = rt.parts["qa"] = QAService(rt)
+    return svc  # type: ignore[no-any-return]

@@ -57,9 +57,22 @@ class Runtime:
 
         rt.parts["watcher"] = Watcher(rt)
         await rt.parts["watcher"].start()
+
+        from paperpath.services import qa
+
+        try:
+            swept = await qa.service(rt).sweep_popovers()
+            if swept:
+                log.info("removed %d old Explain popover conversations", swept)
+        except Exception:
+            log.warning("couldn't sweep old popover conversations", exc_info=True)
         return rt
 
     async def stop(self) -> None:
+        qa_svc = self.parts.get("qa")
+        if qa_svc is not None:
+            for run_id in list(qa_svc.runs):
+                await qa_svc.cancel(run_id)
         if "watcher" in self.parts:
             await self.parts["watcher"].stop()
         if self.worker is not None:

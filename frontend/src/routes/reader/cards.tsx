@@ -46,6 +46,9 @@ export function SelectionMenu({
   error,
   onHighlight,
   onNote,
+  onExplain,
+  onAsk,
+  aiReason,
   onClose,
 }: {
   anchor: Anchor;
@@ -56,6 +59,9 @@ export function SelectionMenu({
   error: unknown;
   onHighlight: (t: HighlightTag) => void;
   onNote: () => void;
+  onExplain: () => void;
+  onAsk: () => void;
+  aiReason?: string;
   onClose: () => void;
 }) {
   return (
@@ -77,18 +83,32 @@ export function SelectionMenu({
         >
           Copy
         </MenuItem>
-        <MenuItem icon={<Sparkles {...ICON} />} soon="M2">
+        <MenuItem icon={<Sparkles {...ICON} />} onSelect={onExplain} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>e</Kbd>}>
           Explain
         </MenuItem>
-        <MenuItem icon={<MessagesSquare {...ICON} />} soon="M2">
+        <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={onAsk} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
           Ask in thread
         </MenuItem>
         <MenuItem icon={<Layers {...ICON} />} soon="M4">
           Add to review
         </MenuItem>
       </MenuList>
+      {aiReason && <SetupAI />}
       <ErrorText error={error} />
     </Popover>
+  );
+}
+
+/** Shown where Ask is disabled because no AI provider is set up. */
+export function SetupAI() {
+  return (
+    <p className="px-2 text-[12px] text-muted">
+      To explain or ask,{" "}
+      <Link to="/preferences/providers" className="text-accent hover:underline">
+        set up an AI provider in Preferences
+      </Link>
+      .
+    </p>
   );
 }
 
@@ -101,6 +121,8 @@ export function AnnotationCard({
   startEditing,
   onClose,
   onChanged,
+  onAskArea,
+  areaAskReason,
 }: {
   anchor: Anchor;
   ann: Annotation;
@@ -109,6 +131,9 @@ export function AnnotationCard({
   startEditing?: boolean;
   onClose: () => void;
   onChanged: () => void;
+  /** Explain / ask about an area crop (needs a model that can read images). */
+  onAskArea?: (mode: "popover" | "thread") => void;
+  areaAskReason?: string;
 }) {
   const [note, setNote] = useState(ann.note_md ?? "");
   const [editing, setEditing] = useState(Boolean(startEditing || ann.note_md));
@@ -154,6 +179,16 @@ export function AnnotationCard({
             <MessageSquarePlus {...ICON} /> Add note
           </Button>
         )}
+        {ann.kind === "area" && ann.has_image && onAskArea && (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => onAskArea("popover")} disabled={Boolean(areaAskReason)} title={areaAskReason}>
+              <Sparkles {...ICON} /> Explain
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => onAskArea("thread")} disabled={Boolean(areaAskReason)} title={areaAskReason}>
+              <MessagesSquare {...ICON} /> Ask
+            </Button>
+          </>
+        )}
         <span className="flex-1" />
         {confirm ? (
           <>
@@ -186,6 +221,8 @@ export function CitationCard({
   onHover,
   onGoTo,
   onResolved,
+  onAskRelates,
+  aiReason,
 }: {
   anchor: Anchor;
   entries: BibEntry[];
@@ -195,19 +232,37 @@ export function CitationCard({
   onHover: (inside: boolean) => void;
   onGoTo: (e: BibEntry) => void;
   onResolved: () => void;
+  onAskRelates: (e: BibEntry) => void;
+  aiReason?: string;
 }) {
   return (
     <Popover anchor={anchor} onClose={onClose} label="Citation" width={380} autoFocus={autoFocus} className="p-0">
       <div className="flex max-h-[60vh] flex-col overflow-y-auto" onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)}>
         {entries.map((e, i) => (
-          <Entry key={e.id} e={e} fileId={fileId} first={i === 0} onGoTo={onGoTo} onResolved={onResolved} />
+          <Entry key={e.id} e={e} fileId={fileId} first={i === 0} onGoTo={onGoTo} onResolved={onResolved} onAskRelates={onAskRelates} aiReason={aiReason} />
         ))}
       </div>
     </Popover>
   );
 }
 
-function Entry({ e, fileId, first, onGoTo, onResolved }: { e: BibEntry; fileId: number; first: boolean; onGoTo: (e: BibEntry) => void; onResolved: () => void }) {
+function Entry({
+  e,
+  fileId,
+  first,
+  onGoTo,
+  onResolved,
+  onAskRelates,
+  aiReason,
+}: {
+  e: BibEntry;
+  fileId: number;
+  first: boolean;
+  onGoTo: (e: BibEntry) => void;
+  onResolved: () => void;
+  onAskRelates: (e: BibEntry) => void;
+  aiReason?: string;
+}) {
   const qc = useQueryClient();
   const resolve = useMutation({ mutationFn: () => reader.resolve(fileId, e.id), onSuccess: onResolved });
   const fetchPdf = useMutation({
@@ -258,8 +313,8 @@ function Entry({ e, fileId, first, onGoTo, onResolved }: { e: BibEntry; fileId: 
         <Button size="sm" variant="ghost" disabled title="Coming in M3">
           Add to path <span className="text-[11px] text-muted">M3</span>
         </Button>
-        <Button size="sm" variant="ghost" disabled title="Coming in M2">
-          Ask how it relates <span className="text-[11px] text-muted">M2</span>
+        <Button size="sm" variant="ghost" onClick={() => onAskRelates(e)} disabled={Boolean(aiReason)} title={aiReason}>
+          <MessagesSquare {...ICON} /> Ask how it relates
         </Button>
       </Toolbar>
       <ErrorText error={resolve.error || fetchPdf.error} />

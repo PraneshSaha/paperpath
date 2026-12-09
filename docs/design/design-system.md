@@ -83,6 +83,10 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `ProgressPill` | `ui/bits.tsx` | a running job: stage · percent with a thin bar (parse, download) |
 | `EmptyState` | `ui/bits.tsx` | first-run state: what this is, plus the one or two ways to start |
 | `Segmented` | `ui/bits.tsx` | a one-of-N filter or setting (library status, reader theme); buttons with `aria-pressed` |
+| `Markdown` | `ai/markdown.tsx` | model-written text: GFM + KaTeX math (`.md` styles). Never renders raw HTML; links open in a new tab with `noopener`. The renderer is a lazy chunk (plain text shows for the moment it loads); `preloadMarkdown()` warms it once asking is possible |
+| `StreamingText` | `ai/markdown.tsx` | an answer while it arrives: Markdown so far + an accent caret, "Thinking…" before the first word; `aria-busy` while streaming, announced once complete |
+| `RefChip` | `ai/refchip.tsx` | a "read this" chip under an answer (`section` / `paper` / `concept`). A button when it does something; otherwise an inert chip whose tooltip says why (concepts: "Coming in M3") |
+| `Composer` | `ai/composer.tsx` | the message box for a conversation: Enter sends, Shift+Enter is a newline, grows to 160px; turns into Stop while an answer runs; disabled with the reason as placeholder |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -111,6 +115,15 @@ Rules:
   document actions on the right; then a wrapping row of tool groups (pages, zoom, find, tool, theme).
   The work area fills the rest, with a 340px right panel using `.tabs` (later-milestone tabs shown
   disabled with their milestone in the tooltip). Popovers for selection, annotation and citation.
+- **AI answer** (Explain popover, thread turns): `StreamingText` → `RefChip`s → a `Toolbar` with the
+  one next step (Stop while running, then **Continue in thread**) and a muted "Answered by provider ·
+  model" on the right. Failures are one `ErrorText` sentence; a stopped answer says "Stopped." (in a
+  thread: "This answer wasn't saved"). The question side of a thread is an accent-weak bubble on the
+  right, quoting the passage in the paper serif.
+- **Conversation panel** (Threads tab): list of threads (title, page, answer count, date) with a
+  `Composer` at the bottom for whole-paper questions; a thread view with a back button, title, ghost
+  rename and inline delete (Delete + Keep, one sentence on what goes), "Go to the passage", the turns,
+  and a `Composer`.
 
 ## 5. Product rules expressed in UI
 - **AI providers:**
@@ -128,13 +141,26 @@ Rules:
   - Sepia and dark themes filter only the page canvas, so highlight colours stay true.
   - Shortcuts: `j`/`k` page, `h` highlight, `n` note (or toggle Notes), `1`–`8` pick a tag while text is
     selected, `/` find, `a` area tool, `+`/`-` zoom, Esc closes. A hint strip shows the main ones.
-  - Actions that arrive later (Explain, Ask, Add to review, Add to path) are visible but disabled, and
-    labelled with their milestone.
+  - Actions that arrive later (Add to review, Add to path) are visible but disabled, and labelled with
+    their milestone.
+  - Explain (`e`) and Ask in thread (`t`) need an AI provider: without one they're disabled, their
+    tooltip says why, and the menu shows a "set up an AI provider in Preferences" link. An area ask needs
+    a model that reads images; otherwise its buttons are disabled with the model's name and the reason.
+  - A thread's pin is an accent icon in the margin (`.pp-thread`), never a highlight, and isn't counted
+    or listed in Notes.
 - **Library:** a paper that couldn't be identified is still readable: it stays in Unread/Reading with a
   quiet "Not identified" pill. "Needs attention" is only for failures, missing files and "Is this…?"
   questions.
 
 ## 6. Change log
+- **2026-12-09 (M2)**
+  - Added `Markdown`, `StreamingText`, `RefChip` and `Composer` (`components/ai/`), the AI answer and
+    Conversation panel patterns, the `.md` answer typography and the streaming caret.
+  - `MenuItem` takes a `title`, so a disabled item can say why.
+  - The Markdown/KaTeX renderer (~130 KB gzipped) is its own lazy chunk, so the Reader's own JS stays
+    ~17 KB gzipped (bundled in, it was ~150 KB).
+  - Effects use block bodies: Chrome's `scrollIntoView` now returns a Promise, and an expression-bodied
+    effect hands React that Promise as its cleanup (it crashed the Threads tab).
 - **2026-12-01 (M1)**
   - Added `Popover`, `Menu`/`MenuItem`, `Drawer`, `Dropzone`, `TagSwatch`, `Kbd`, `ProgressPill`,
     `EmptyState` and `Segmented`; reader colour tokens; the Collection, inline-remove and Full-screen
