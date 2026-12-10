@@ -38,7 +38,9 @@ KIND_LABEL = {
     "review": "Reviews",
     "note": "Notes",
     "path": "Paths",
+    "impl": "Implementation",
 }
+IMPL_POINTS = {1: 4.0, 2: 6.0, 3: 10.0}  # a level's tests all passing, once; half when assisted
 
 
 def local_now(now: datetime | None = None) -> datetime:
@@ -346,6 +348,13 @@ def summary(c: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
                 "kind": "note",
                 "label": "Notes written",
                 "points": round(by_kind.get("note", {}).get("points", 0), 1),
+            },
+            {
+                "kind": "impl",
+                "label": f"Implementation · {by_kind['impl']['count']} level{'s' if by_kind['impl']['count'] != 1 else ''}"
+                if "impl" in by_kind
+                else "Implementation",
+                "points": round(by_kind["impl"]["points"], 1) if "impl" in by_kind else None,
             },
             {
                 "kind": "path",

@@ -479,7 +479,7 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
         [
             dict(
                 id=ulid(i, "Q"),
-                path_node_id=nodes[i % len(nodes)]["id"],
+                path_node_id=nodes[i]["id"] if i < len(nodes) else None,  # one exercise per node
                 paper_id=nodes[i % len(nodes)]["paper_id"],
                 kind="paper",
                 status="graded",
@@ -581,11 +581,11 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
                 kind=kind,
                 name=kind,
                 config_json="{}",
-                is_default=int(k == 0),
+                is_default=0,
                 is_archived=0,
                 created_at=NOW,
             )
-            for k, kind in enumerate(["local", "ssh", "runpod"])
+            for k, kind in enumerate(["ssh", "runpod"], start=1)  # "local" comes from migration 0005
         ],
     )
     insd(
@@ -593,7 +593,7 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
         [
             dict(
                 id=ulid(i, "X"),
-                path_node_id=nodes[i % len(nodes)]["id"],
+                path_node_id=nodes[i]["id"] if i < len(nodes) else None,  # one exercise per node
                 paper_id=nodes[i % len(nodes)]["paper_id"],
                 spec_md=text(80),
                 levels_json="[]",
@@ -626,7 +626,7 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
             dict(
                 id=ulid(i, "IR"),
                 workspace_id=ulid(i // n["runs_per_workspace"], "W"),
-                runner_id=f"RN{i % 3}",
+                runner_id=f"RN{i % 3}" if i % 3 else "local",
                 level=1,
                 status="succeeded" if i % 97 else "running",
                 cmd_json="[]",

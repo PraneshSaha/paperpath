@@ -1,0 +1,60 @@
+S1	PASS	setup: active path, first paper has a parsed PDF and is tagged fully implementable	path path-3100e0b21962, parse parsed, impl full
+A1	PASS	Implement step: the stepper shows Read · Quiz · Implement, three level pills, and Level 1 offers to be written (4 points)	1 Read › 2 Quiz › 3 Implement · L1 Components, L2 Assemble(off), L3 Train on a subset(off)
+A2	PASS	the level is written by the model and validated once its environment exists: it asks for that environment first	status needs_env, attempts 1
+E1	PASS	env confirmation: pinned packages, all on the usual list, a size line, the not-a-sandbox sentence, and Install	numpy==2.5.5, pytest==9.2.0 · Download: size unknown (estimated from PyPI when online) · folder envs/5abb7b86…
+E2	PASS	Install streams uv output into a console while it runs	finished before the first screenshot
+E3	PASS	after install the level is validated (tests pass on the solution, fail on the skeleton) and opens: the env lives in envs/<hash>	status ready, env ready 28 MB
+E4	PASS	the env folder exists under the data folder with its own python	$HOMEDIR/envs/5abb7b8612faaca7
+W1	PASS	file tabs: ops.py and the read-only test file; the spec, checklist and the paper passage	ops.py · tests/test_ops.py
+W2	PASS	the tests tab shows the hidden tests and refuses edits	readOnly true, 37 lines
+W3	PASS	typing autosaves (800 ms debounce) to the workspace on disk	# my attempt · $HOMEDIR/workspaces/ws-6e38a4337f19/ops.py
+W4	PASS	a reload keeps the edit	# my attempt
+W5	PASS	Reset file brings the skeleton back (with a toast)	ops.py is back to the skeleton
+W6	PASS	paths outside the workspace, hidden files, other extensions and the tests are refused	../x.py→400 /etc/passwd→400 tests/test_ops.py→400 .env→400 run.sh→400 a/b/c/d.py→400
+T1	PASS	Run tests on the skeleton: six failing tests, each with its description and the assertion text	0 / 6 passing · 1.0 s
+T2	PASS	the console keeps the pytest output	) > raise NotImplementedError E NotImplementedError ops.py:14: NotImplementedError 6 failed in 0.22s
+T3	FAIL	Explain this failure: a conceptual explanation in the Hints tab, not the fix	WHY TEST_IOU_IDENTICAL_BOXES FAILS test_iou_identical_boxes compares your result with a value worked out by hand. Read its assertion message
+T4	FAIL	write the answer: 6 / 6 passing, the level shows passed · +4 and its pill turns green	0 / 6 passing · 1.0 s · awarded 0
+T5	FAIL	Today: the legend has Implementation · 1 level with 4 points	Implementation —
+T6	PASS	Stop ends a run that would sleep for a minute: the process group is killed, the result says Stopped	Stopped after 1 s
+T1	FAIL	Run tests on the skeleton: six failing tests, each with its description and the assertion text	Stopped at the time limit · 60.0 s
+T2	FAIL	the console keeps the pytest output	(no runs yet)
+T3	FAIL	Explain this failure: a conceptual explanation in the Hints tab, not the fix	
+T4	PASS	write the answer: 6 / 6 passing, the level shows passed · +4 and its pill turns green	6 / 6 passing · 1.0 s · awarded 4
+T5	PASS	Today: the legend has Implementation · 1 level with 4 points	Implementation · 1 level 4
+T6	PASS	Stop ends a run that would sleep for a minute: the process group is killed, the result says Stopped	Stopped after 0 s
+T1	PASS	Run tests on the skeleton: six failing tests, each with its description and the assertion text	0 / 6 passing · 1.0 s
+T2	PASS	the console keeps the pytest output	) > raise NotImplementedError E NotImplementedError ops.py:14: NotImplementedError 6 failed in 0.21s
+T3	PASS	Explain this failure: a conceptual explanation in the Hints tab, not the fix	WHY TEST_IOU_IDENTICAL_BOXES FAILS test_iou_identical_boxes compares your result with a value worked out by hand. Read its assertion message
+T4	PASS	write the answer: 6 / 6 passing, the level shows passed · +4 and its pill turns green	6 / 6 passing · 0.8 s · awarded 4
+T5	PASS	Today: the legend has Implementation · 1 level with 4 points	Implementation · 1 level 4
+T6	PASS	Stop ends a run that would sleep for a minute: the process group is killed, the result says Stopped	Stopped after 1 s
+H1	PASS	level 2 reuses the same env (no confirmation) and its first draft failed validation: the second one is used	attempts 2
+H2	FAIL	hints escalate: conceptual, then the line, then a partial snippet; then no more hints	HINT 1 OF 3 · CONCEPTUAL | HINT 2 OF 3 · POINTS AT THE LINE | HINT 3 OF 3 · PARTIAL SNIPPET
+H3	PASS	Show solution asks first and says the level then counts as assisted (half points)	 end = max(start + 1, end) The level then counts as assisted (half points). Show it Cancel
+H4	PASS	the solution opens read-only in its own tab and the level is marked assisted	assisted true
+H5	PASS	passing an assisted level earns half: +3 instead of 6	awarded 3
+D1	PASS	level 3 needs a different env (adds tensorboard), so it asks again	numpy==2.5.5, pytest==9.2.0, tensorboard==2.21.0
+D2	PASS	after install the synthetic set gets its default subset (400 samples), validation trains on it, the Dataset button shows it	Two blobs (synthetic) · 400 samples
+D3	PASS	picker on MNIST: 600 samples is 1% of train; a 12 MB one-off download; the subset is an index, not a copy	Download 12 MB Subset uses 120 KB (1.00%) Downloads the whole MNIST once; the subset is an index into it, not a copy.
+D4	PASS	ImageNet is gated: the terms, Attach folder instead of Download, disabled until a folder is given	Attach folder
+D5	PASS	choosing a subset (300 samples) indexes it and the drawer closes; the same choice again is the same index	subset sub-a1eefe66fee9 / sub-a1eefe66fee9
+D6	PASS	the subset is an index file under the data folder (300 indices), not a copy	$HOMEDIR/datasets/two-blobs-synthetic/1/subsets/8295419668e8.json
+B1	PASS	before any training the TensorBoard tab says there are no runs yet	No runs yet. Press Train: the run logs loss and accuracy here.
+B2	PASS	Train runs train.py and its console shows the final accuracy	final accuracy 0.99
+B3	PASS	TensorBoard starts on its own port and is embedded in a sandboxed iframe	http://127.0.0.1:54371/ sandbox=allow-scripts allow-same-origin
+B4	PASS	the board serves the run's scalars (loss/train, accuracy/train)	{"run-c924e20df5d3": {"loss/train": {"displayName": "loss/train", "description": ""}, "accuracy/train": {"displayName": "accuracy/train", "description": ""}}}
+B5	PASS	with no viewer heartbeat it is stopped after the idle time (20 s in this run, 10 min normally)	running=False after ~9 s
+B6	PASS	level 3 tests (the sanity threshold) pass: +10	2 / 2 passing · 1.1 s · +10
+H2	PASS	hints escalate: conceptual, then the line, then a partial snippet; then no more hints	HINT 1 OF 3 · CONCEPTUAL | HINT 2 OF 3 · POINTS AT THE LINE | HINT 3 OF 3 · PARTIAL SNIPPET
+C1	PASS	Compute: the local runner (default), two environments on disk with their size, the folder	2 on disk · 123 MB
+C2	PASS	Test: the local runner works and names the device torch would use (cpu here: no torch in these envs)	Local runner works. Device: cpu.
+C3	PASS	SSH and RunPod are shown as M6, and Clean is off while every env is in use	clean disabled: true
+C4	PASS	the path page: Implement is enabled for the implementable paper	enabled
+L390	PASS	Implement at 390px: no horizontal page overflow; spec, editor and results all reachable	overflow 0px
+L1280	PASS	Implement at 1280px: no horizontal page overflow; spec, editor and results all reachable	overflow 0px
+Z1	PASS	the editor and its worker load from the app itself (no CDN requests)	0 external: 
+Z2	PASS	no page errors during the run	0 errors
+O1	PASS	Claude Code writes level 1 from the paper: a spec, skeleton files and tests, with pinned requirements	needs_env · RoI max pooling onto a fixed 7x7 grid, with backward pass · numpy==2.2.6, pytest==9.2.0 · draft 1
+O2	PASS	validated before it is shown: the tests passed on its solution and failed on its skeleton	ready after 1 draft(s) · files roi_pool.py · 
+O3	PASS	Explain this failure on Claude Code: a conceptual explanation of a failing test	 · WHY TEST_BIN_EDGES_EVEN_SPLIT FAILS The failure is not a logic bug yet. The traceback stops on the raise NotImplementedError("TODO: bin_edges") line, so the body of bin_edges is still the placeholder.

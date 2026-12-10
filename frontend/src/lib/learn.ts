@@ -127,7 +127,7 @@ export function useReviewCount() {
 
 // ---- streak / Today -------------------------------------------------------------------------------
 export interface LegendItem {
-  kind: "read" | "review" | "quiz" | "note" | "path";
+  kind: "read" | "review" | "quiz" | "note" | "path" | "impl";
   label: string;
   points: number | null;
 }

@@ -311,7 +311,11 @@ def _dev_fake_model(name: str) -> Model:
         title = schema.get("title")
         if title == "PathPlan" and _flaky_once(messages):
             raise RuntimeError("the dev model dropped the connection (scripted: topic says 'flaky')")
-        return structured(title, last_user_text(messages)) or facts
+        text = last_user_text(messages)
+        if title and title.startswith("Impl"):  # the exercise level and hint number live in the instructions
+            reqs = [m for m in messages if isinstance(m, ModelRequest)]
+            text = " ".join(str(m.instructions or "") for m in reqs) + "\n" + text
+        return structured(title, text) or facts
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if info.output_tools:

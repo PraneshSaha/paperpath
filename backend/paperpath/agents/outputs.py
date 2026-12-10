@@ -167,3 +167,46 @@ class ReviewGrade(BaseModel):
 
     score: float = Field(ge=0, le=1)
     feedback: str = Field(description="One or two sentences: what the answer got and what it missed")
+
+
+# ---- implementation exercises (M5) ----------------------------------------------------------------
+class ImplFile(BaseModel):
+    path: str = Field(description="Relative path, e.g. 'roi.py' or 'tests/test_roi.py'")
+    content: str = Field(description="The whole file")
+
+
+class ImplDataset(BaseModel):
+    name: str = Field(description="The dataset the paper reports, e.g. 'VOC 2007', 'CIFAR-10', 'MNIST'")
+    adapter: Literal["torchvision", "hf_datasets", "url_archive", "user_folder", "synthetic"] = "torchvision"
+    reported_in: str = Field(default="", description="Where the paper reports it, e.g. '§4.1, Table 2'")
+    suggested_samples: int = Field(default=500, ge=10, le=100000)
+
+
+class ImplLevelOut(BaseModel):
+    """ImplAuthorAgent: one level of an implementation exercise, validated before it's shown."""
+
+    title: str = Field(description="Short: what this level builds, e.g. 'RoI max pooling + smooth L1'")
+    spec_md: str = Field(description="Markdown: what to implement and why, naming the paper's sections")
+    checklist: list[str] = Field(min_length=2, max_length=7, description="The steps a correct solution takes")
+    from_paper: str = Field(default="", description="One short passage from the paper this level implements")
+    from_page: int = Field(default=1, ge=1)
+    files: list[ImplFile] = Field(min_length=1, max_length=6, description="Skeleton files with TODOs")
+    tests: list[ImplFile] = Field(min_length=1, max_length=4, description="pytest files, all under tests/")
+    solution: list[ImplFile] = Field(
+        min_length=1, max_length=6, description="Complete versions of the skeleton files"
+    )
+    requirements: list[str] = Field(default_factory=list, description="Pinned packages, e.g. 'numpy==2.5.5'")
+    threshold: str = Field(
+        default="", description="Level 3: the sanity target, e.g. 'final train loss < 0.8'"
+    )
+    dataset: ImplDataset | None = None
+
+
+class ImplHintOut(BaseModel):
+    """ImplHintAgent: a hint or an explanation of a failing test. Never the fix itself (below level 3)."""
+
+    text: str = Field(description="Markdown, two to six sentences, addressed to the learner")
+    points_at: str = Field(default="", description="Level 2+: the function or 'file.py:line' to look at")
+    snippet: str = Field(
+        default="", description="Level 3 only: a partial snippet with the key line(s), not the whole solution"
+    )

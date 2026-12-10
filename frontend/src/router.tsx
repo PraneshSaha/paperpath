@@ -9,7 +9,7 @@ import { LibraryPrefs } from "./routes/prefs/LibraryPrefs";
 import { ReaderPrefs } from "./routes/prefs/ReaderPrefs";
 import { Agents } from "./routes/prefs/Agents";
 import { DataSources } from "./routes/prefs/DataSources";
-import { Preferences, PrefsSoon } from "./routes/prefs/Preferences";
+import { Preferences } from "./routes/prefs/Preferences";
 import { HabitPrefs } from "./routes/prefs/HabitPrefs";
 import { Providers } from "./routes/prefs/Providers";
 import { Roles } from "./routes/prefs/Roles";
@@ -64,6 +64,13 @@ const quizPage = createRoute({
   path: "/paths/$pathId/papers/$nodeId/quiz",
   component: lazyRouteComponent(() => import("./routes/quiz/Quiz"), "QuizPage"),
 });
+// Implement (Monaco) is its own chunk, and the editor inside it another.
+const implementPage = createRoute({
+  getParentRoute: () => root,
+  path: "/paths/$pathId/papers/$nodeId/implement",
+  component: lazyRouteComponent(() => import("./routes/impl/Implement"), "ImplementPage"),
+  validateSearch: (s: Record<string, unknown>): { level?: number } => ([1, 2, 3].includes(Number(s.level)) ? { level: Number(s.level) } : {}),
+});
 const review = createRoute({
   getParentRoute: () => root,
   path: "/review",
@@ -87,7 +94,7 @@ const readerPrefs = createRoute({ getParentRoute: () => prefs, path: "/reader", 
 const compute = createRoute({
   getParentRoute: () => prefs,
   path: "/compute",
-  component: () => <PrefsSoon what="The local runner for implementation exercises lands in M5; SSH and RunPod runners follow in M6." milestone="M5" />,
+  component: lazyRouteComponent(() => import("./routes/prefs/Compute"), "ComputePrefs"),
 });
 const habit = createRoute({
   getParentRoute: () => prefs,
@@ -104,6 +111,7 @@ export const routeTree = root.addChildren([
   library,
   read,
   quizPage,
+  implementPage,
   review,
   prefs.addChildren([prefsIndex, providers, roles, dataSources, agents, libraryPrefs, readerPrefs, compute, habit]),
 ]);

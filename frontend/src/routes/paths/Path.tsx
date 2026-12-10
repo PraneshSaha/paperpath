@@ -409,7 +409,13 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
         >
           {quizLabel}
         </Button>
-        <Button size="sm" disabled title="Implementation exercises arrive in M5">
+        <Button
+          size="sm"
+          disabled={draft || !n.impl || n.impl === "theory"}
+          title={draft ? "Exercises open once the path is finalised" : !n.impl || n.impl === "theory" ? "This paper has nothing to implement on its own" : undefined}
+          onClick={() => void navigate({ to: "/paths/$pathId/papers/$nodeId/implement", params: { pathId: p.id, nodeId: n.id }, search: {} })}
+          data-testid="node-implement"
+        >
           Implement
         </Button>
         {draft && (

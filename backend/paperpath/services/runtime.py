@@ -6,6 +6,7 @@ Workstreams plug in here as they land (W3 database, W4 agents, W8 jobs).
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,6 +54,16 @@ class Runtime:
         rt.worker = Worker(rt.db, rt.bus, runtime=rt)
         await rt.worker.start()
 
+        from paperpath.runners.tensorboard import TensorBoards
+        from paperpath.services import impl
+
+        async with rt.db.write() as c:
+            if impl.sweep_interrupted(c):
+                log.info("marked exercise runs interrupted by the last shutdown")
+        rt.parts["impl"] = impl.Manager(rt)
+        # PAPERPATH_TB_IDLE_S shortens the idle shutdown for scenario runs
+        rt.parts["tensorboard"] = TensorBoards(idle_s=float(os.environ.get("PAPERPATH_TB_IDLE_S", "600")))
+
         from paperpath.ingest.watcher import Watcher
 
         rt.parts["watcher"] = Watcher(rt)
@@ -73,6 +84,10 @@ class Runtime:
         if qa_svc is not None:
             for run_id in list(qa_svc.runs):
                 await qa_svc.cancel(run_id)
+        if "impl" in self.parts:
+            await self.parts["impl"].shutdown()
+        if "tensorboard" in self.parts:
+            await self.parts["tensorboard"].stop_all()
         if "watcher" in self.parts:
             await self.parts["watcher"].stop()
         if self.worker is not None:

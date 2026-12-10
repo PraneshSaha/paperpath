@@ -10,11 +10,41 @@ CREATE TABLE datasets (
   path TEXT, size_bytes INTEGER, license_note TEXT, created_at TEXT NOT NULL
 );
 
+CREATE TABLE impl_envs (
+  hash TEXT PRIMARY KEY, path TEXT NOT NULL, packages_json TEXT NOT NULL,
+  status TEXT NOT NULL,                    -- pending | installing | ready | failed
+  size_bytes INTEGER, error TEXT, job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL, used_at TEXT
+);
+
 CREATE TABLE impl_exercises (
   id TEXT PRIMARY KEY, path_node_id TEXT REFERENCES path_nodes(id) ON DELETE CASCADE,
   paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE RESTRICT,
   spec_md TEXT, levels_json TEXT, files_json TEXT, tests_json TEXT, solution_json TEXT, requirements_json TEXT,
   dataset_spec_json TEXT, is_validated INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+
+CREATE TABLE impl_hints (
+  id TEXT PRIMARY KEY, level_id TEXT NOT NULL REFERENCES impl_levels(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                      -- hint | explain
+  n INTEGER NOT NULL, test_name TEXT, text TEXT NOT NULL, created_at TEXT NOT NULL
+);
+
+CREATE TABLE impl_levels (
+  id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL REFERENCES impl_exercises(id) ON DELETE CASCADE,
+  level INTEGER NOT NULL,                  -- 1 components · 2 assemble · 3 train on a subset
+  status TEXT NOT NULL,                    -- authoring | ready | failed
+  title TEXT, spec_md TEXT, checklist_json TEXT, from_paper TEXT,
+  files_json TEXT,                         -- skeleton {path: text}
+  tests_json TEXT,                         -- hidden pytest files {path: text}; shown read-only, never editable
+  solution_json TEXT,                      -- hidden until "Show solution"
+  requirements_json TEXT, env_hash TEXT, threshold_json TEXT, dataset_json TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+  passed_at TEXT, assisted INTEGER NOT NULL DEFAULT 0, solution_seen INTEGER NOT NULL DEFAULT 0,
+  points_awarded REAL NOT NULL DEFAULT 0,
+  timeout_s INTEGER,                       -- L3: your choice (default 10 min, up to 2 h)
+  subset_id TEXT REFERENCES dataset_subsets(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE impl_runs (
@@ -25,7 +55,7 @@ CREATE TABLE impl_runs (
   cost_estimate REAL, cost_actual REAL, budget_cap REAL,
   remote_ref_json TEXT,                    -- pod id + name tag, written BEFORE provisioning (orphan sweep)
   deadman_deadline TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT
-);
+, level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE, kind TEXT);
 
 CREATE TABLE impl_workspaces (            -- user code lives ON DISK only (workspaces/<id>/)
   id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL REFERENCES impl_exercises(id) ON DELETE CASCADE,
@@ -41,9 +71,19 @@ CREATE TABLE spend_ledger (month TEXT PRIMARY KEY, runpod_usd REAL NOT NULL DEFA
 
 CREATE INDEX ix_dataset_subsets_dataset_id ON dataset_subsets(dataset_id);
 
+CREATE INDEX ix_impl_envs_job_id ON impl_envs(job_id);
+
 CREATE INDEX ix_impl_exercises_paper_id ON impl_exercises(paper_id);
 
 CREATE INDEX ix_impl_exercises_path_node_id ON impl_exercises(path_node_id);
+
+CREATE INDEX ix_impl_hints_level ON impl_hints(level_id, created_at);
+
+CREATE INDEX ix_impl_levels_job_id ON impl_levels(job_id);
+
+CREATE INDEX ix_impl_levels_subset_id ON impl_levels(subset_id);
+
+CREATE INDEX ix_impl_runs_level_id ON impl_runs(level_id, created_at);
 
 CREATE INDEX ix_impl_runs_live ON impl_runs(created_at) WHERE status IN ('queued','provisioning','running');
 
@@ -54,5 +94,11 @@ CREATE INDEX ix_impl_runs_workspace_id_created_at ON impl_runs(workspace_id, cre
 CREATE INDEX ix_impl_workspaces_exercise_id ON impl_workspaces(exercise_id);
 
 CREATE UNIQUE INDEX uq_datasets_name_version ON datasets(name, version);
+
+CREATE UNIQUE INDEX uq_impl_exercises_node ON impl_exercises(path_node_id);
+
+CREATE UNIQUE INDEX uq_impl_levels_exercise_level ON impl_levels(exercise_id, level);
+
+CREATE UNIQUE INDEX uq_impl_workspaces_exercise ON impl_workspaces(exercise_id);
 
 CREATE UNIQUE INDEX uq_runners_default ON runners(is_default) WHERE is_default = 1;

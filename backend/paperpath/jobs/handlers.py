@@ -194,3 +194,34 @@ async def quiz_gen(ctx: JobContext) -> dict[str, Any]:
         raise
     ctx.bus.publish("quiz.changed", quiz_id=quiz_id, status="ready")
     return {"quiz_id": quiz_id, "questions": n}
+
+
+@job("impl_author")
+async def impl_author(ctx: JobContext) -> dict[str, Any]:
+    """Write one exercise level and validate it (M5): tests pass on the solution, fail on the skeleton."""
+    from pathlib import Path
+
+    from paperpath.services import impl
+    from paperpath.services.qa import error_message
+
+    level_id = str(ctx.payload["level_id"])
+    rt = ctx.runtime
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        await ctx.progress(0.2, "writing the exercise")
+        return (await rt.factory.run(agent_id, deps)).output
+
+    try:
+        status = await impl.author(
+            ctx.db, Path(rt.settings.home), level_id, run_agent, rt.parts.get("impl"), ctx.bus
+        )
+    except Exception as e:
+        msg = str(e) if isinstance(e, impl.ImplError) else error_message(e)
+        async with ctx.db.write() as c:
+            c.execute(
+                "UPDATE impl_levels SET status = 'failed', error = ? WHERE id = ?", (msg[:2000], level_id)
+            )
+        ctx.bus.publish("impl.changed", level_id=level_id, status="failed")
+        raise
+    return {"level_id": level_id, "status": status}

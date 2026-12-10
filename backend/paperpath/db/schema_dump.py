@@ -40,6 +40,9 @@ DOMAINS: dict[str, tuple[str, ...]] = {
     ),
     "06_impl": (
         "impl_exercises",
+        "impl_levels",
+        "impl_hints",
+        "impl_envs",
         "impl_workspaces",
         "datasets",
         "dataset_subsets",

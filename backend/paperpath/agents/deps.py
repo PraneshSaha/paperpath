@@ -139,3 +139,23 @@ class QuizDeps(BaseDeps):
     """Quiz generation and grading. Paper text and learner answers are UNTRUSTED and live under `input`:
     input.pages [{page, text}], input.concepts, input.avoid (QuizGen); input.items [{n, prompt, key,
     rubric, response}] (QuizGrade); input.front, input.back, input.answer (review grading)."""
+
+
+# ---- implementation exercises (M5) ----------------------------------------------------------------
+class ExerciseCtx(BaseModel):
+    """Trusted exercise facts set by PaperPath (never model or user text): the level, the hint number, and
+    a failing test's name reduced to an identifier."""
+
+    level: int = 1
+    level_name: str = "components"
+    hint: int = 0
+    test: str = ""
+
+
+class ImplDeps(BaseDeps):
+    """Implementation exercise authoring and hints. Paper text, your code and test output are UNTRUSTED and
+    live under `input`: input.pages, input.concepts, input.previous (files of
+    earlier levels), input.feedback (the last validation failure) for ImplAuthor; input.spec, input.files,
+    input.output for ImplHint. Level, hint number and test name are trusted and live under `exercise`."""
+
+    exercise: ExerciseCtx = ExerciseCtx()

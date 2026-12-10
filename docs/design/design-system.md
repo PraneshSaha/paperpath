@@ -95,6 +95,9 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `Ring`, `Heatmap`, `Sparkline`, `FlameMark` | `routes/today/Today.tsx` | Today's focus-points ring (`ringDash`), 26-week heatmap (`heatColumns`; `data-l` 0–4, `f` = freeze day, outlined), the goal-trend line (`sparkPath`) and the streak flame (grey at 0). Pure helpers in `lib/learn.ts`, unit-tested |
 | `Flashcard` | `routes/review/Review.tsx` | one review card: source line with an "open p.N" link, serif front (`.flash`), answer box → Check → the back (`.fb`), the agent's grade and suggestion, four `.rate` buttons with their intervals; the suggestion is outlined (`.sugg`) |
 | `Composer` | `ai/composer.tsx` | the message box for a conversation: Enter sends, Shift+Enter is a newline, grows to 160px; turns into Stop while an answer runs; disabled with the reason as placeholder |
+| `CodeEditor` | `impl/CodeEditor.tsx` | Monaco, bundled locally (lazy chunk, no CDN): Python highlighting, one model per file path (undo survives tab switches), follows the app theme, `readOnly` with a message for locked files. Only the Implement page loads it |
+| `EnvConfirm` | `impl/EnvConfirm.tsx` | the one confirmation before code runs: pinned packages (off-list ones flagged), download estimate, the env folder, the "isn't a security sandbox" sentence, Install → live uv log → Stop |
+| `DatasetPicker` | `impl/DatasetPicker.tsx` | inline (a level waiting for data) or in a `Drawer`: dataset, split, samples, seed, classes; the estimate says download size, subset size and that a subset is an index, not a copy; gated sets show their terms and Attach folder |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -153,6 +156,17 @@ Rules:
   rename and inline delete (Delete + Keep, one sentence on what goes), "Go to the passage", the turns,
   and a `Composer`.
 
+- **Implement** (`routes/impl/Implement.tsx`): a full-width shell under the paper header. Top bar: back
+  link, title, `PaperSteps` at Implement, level pills (`.lvl`: done green, assisted labelled, locked off).
+  Below, a three-column grid (`.impl`, 300 / 1fr / 380): spec, checklist, the paper's passage and the
+  environment line on the left; file tabs (`.ftabs`; tests locked with a padlock, earlier levels' files
+  labelled) over `CodeEditor` with Autosave · Reset file in the middle; Tests / Console / TensorBoard /
+  Hints on the right. The run bar (Dataset, Runner, save state, Train, Run tests ↔ Stop) sits above. A
+  level that isn't ready shows one card in place of the grid (writing, confirm env, pick data, failed +
+  Retry). Under 1180px the right column moves below; under 760px it all stacks.
+- **Preferences → Compute**: the default runner as a card with its device, environments and disk use,
+  Test and Clean; later runners as dashed cards naming their milestone.
+
 ## 5. Product rules expressed in UI
 - **AI providers:**
   - **Recommended:** an API key, listed first and pre-selected.
@@ -205,7 +219,25 @@ Rules:
   quiet "Not identified" pill. "Needs attention" is only for failures, missing files and "Is this…?"
   questions.
 
+- **Implementation:**
+  - Nothing runs before an explicit Install confirmation that lists the packages and says the runner
+    isn't a security sandbox; the same sentence sits under every level's spec.
+  - A level is shown only after validation (its tests pass on the reference solution and fail on the
+    skeleton). The solution never reaches the page until Show solution is confirmed, which halves the
+    points; hints escalate conceptual → line → snippet, three at most.
+  - Tests are visible and read-only; failing tests show their docstring and assertion, with Explain.
+  - A paper tagged theory (or untagged) disables Implement with the reason, never a dead button.
+  - Local folders and ports are shown to the user but never in committed screenshots.
+
 ## 6. Change log
+- **2026-12-10 (M5)**
+  - Added `CodeEditor`, `EnvConfirm`, `DatasetPicker`; the Implement and Compute patterns; the
+    implementation rules.
+  - `PaperSteps` takes `at="impl"`, derives done steps from the node's status and links Implement
+    (disabled with a reason when there is nothing to implement); the path page's Implement button too.
+  - New `.impl-shell`/`.ibar`/`.lvl`/`.impl`/`.ftabs`/`.test`/`.diff`/`.console`/`.tb-frame`/`.pkgs`/
+    `.estimate` styles; responsive at 1180px and 760px.
+  - Today's legend has an Implementation row.
 - **2026-12-10 (M4)**
   - Added `PaperSteps`, the Today pieces (`Ring`, `Heatmap`, `Sparkline`, `FlameMark`) and `Flashcard`;
     the Quiz page, Review queue and Home dashboard patterns; the quiz/review/streak product rules.

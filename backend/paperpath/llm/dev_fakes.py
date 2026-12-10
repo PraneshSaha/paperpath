@@ -305,6 +305,336 @@ def review_grade(text: str) -> dict[str, Any]:
     }
 
 
+def structured(schema_title: str | None, user_text: str) -> dict[str, Any] | None:
+    fn = HANDLERS.get(schema_title or "")
+    return fn(user_text) if fn else None
+
+
+# ---- implementation exercises (M5) -----------------------------------------------------------------
+# A deterministic three-level exercise on numpy (no torch download in CI). Level 2's first draft has a
+# wrong expected value in one test, so validation fails once and the retry path runs every time.
+_L1_SKEL = '''"""Level 1: the two small pieces a region-based detector is built from."""
+import numpy as np
+
+
+def iou(a, b):
+    """Intersection over union of two boxes given as (x0, y0, x1, y1)."""
+    # TODO: the intersection's area divided by the union's area; 0.0 when they don't overlap
+    raise NotImplementedError
+
+
+def smooth_l1(x, beta=1.0):
+    """Elementwise smooth L1: 0.5 * x**2 / beta where |x| < beta, else |x| - 0.5 * beta."""
+    # TODO: quadratic near zero, linear far away (bounded gradients for outliers)
+    raise NotImplementedError
+'''
+_L1_SOL = '''"""Level 1: the two small pieces a region-based detector is built from."""
+import numpy as np
+
+
+def iou(a, b):
+    """Intersection over union of two boxes given as (x0, y0, x1, y1)."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / union) if union > 0 else 0.0
+
+
+def smooth_l1(x, beta=1.0):
+    """Elementwise smooth L1: 0.5 * x**2 / beta where |x| < beta, else |x| - 0.5 * beta."""
+    x = np.asarray(x, dtype=float)
+    ax = np.abs(x)
+    return np.where(ax < beta, 0.5 * x**2 / beta, ax - 0.5 * beta)
+'''
+_L1_TESTS = '''import numpy as np
+
+from ops import iou, smooth_l1
+
+
+def test_iou_identical_boxes():
+    """A box overlaps itself completely: IoU 1."""
+    assert iou((0, 0, 4, 4), (0, 0, 4, 4)) == 1.0, "identical boxes should give IoU 1"
+
+
+def test_iou_disjoint_boxes():
+    """Boxes that don't touch: IoU 0."""
+    assert iou((0, 0, 1, 1), (2, 2, 3, 3)) == 0.0, "disjoint boxes should give IoU 0"
+
+
+def test_iou_half_overlap():
+    """Two 2x2 boxes sharing a 1x2 strip: 2 / (4 + 4 - 2)."""
+    got = iou((0, 0, 2, 2), (1, 0, 3, 2))
+    assert abs(got - 1 / 3) < 1e-9, f"expected 1/3, got {got}"
+
+
+def test_smooth_l1_is_quadratic_near_zero():
+    """Inside |x| < beta the loss is 0.5 x^2 / beta."""
+    got = smooth_l1(np.array([0.5]), beta=1.0)
+    assert np.allclose(got, [0.125]), f"expected 0.125, got {got}"
+
+
+def test_smooth_l1_is_linear_far_away():
+    """Outside it grows like |x| - beta/2, so an outlier's gradient stays bounded."""
+    got = smooth_l1(np.array([-3.0, 3.0]), beta=1.0)
+    assert np.allclose(got, [2.5, 2.5]), f"expected [2.5, 2.5], got {got}"
+
+
+def test_smooth_l1_keeps_shape():
+    """Elementwise: the output has the input's shape."""
+    assert smooth_l1(np.zeros((2, 3))).shape == (2, 3), "output shape should match the input"
+'''
+_L2_SKEL = '''"""Level 2: RoI max pooling over a shared feature map."""
+import numpy as np
+
+
+def roi_pool(fmap, box, out=2, scale=1.0):
+    """Max-pool the region `box` (x0, y0, x1, y1, in image pixels) of `fmap` (C, H, W) into (C, out, out).
+
+    Project the box onto the map with `scale`, split it into an out x out grid, and take the max of
+    each cell. Every cell covers at least one feature-map cell, however small the box.
+    """
+    # TODO: project, split into cells (never empty), max-pool each cell
+    raise NotImplementedError
+'''
+_L2_SOL = '''"""Level 2: RoI max pooling over a shared feature map."""
+import math
+
+import numpy as np
+
+
+def roi_pool(fmap, box, out=2, scale=1.0):
+    """Max-pool the region `box` (x0, y0, x1, y1, in image pixels) of `fmap` (C, H, W) into (C, out, out).
+
+    Project the box onto the map with `scale`, split it into an out x out grid, and take the max of
+    each cell. Every cell covers at least one feature-map cell, however small the box.
+    """
+    c, h, w = fmap.shape
+    x0, y0 = int(math.floor(box[0] * scale)), int(math.floor(box[1] * scale))
+    x1, y1 = max(x0 + 1, int(math.ceil(box[2] * scale))), max(y0 + 1, int(math.ceil(box[3] * scale)))
+    res = np.empty((c, out, out), dtype=fmap.dtype)
+    for i in range(out):
+        ya = y0 + (y1 - y0) * i // out
+        yb = max(ya + 1, y0 + (y1 - y0) * (i + 1) // out)
+        for j in range(out):
+            xa = x0 + (x1 - x0) * j // out
+            xb = max(xa + 1, x0 + (x1 - x0) * (j + 1) // out)
+            res[:, i, j] = fmap[:, min(ya, h - 1):min(yb, h), min(xa, w - 1):min(xb, w)].max(axis=(1, 2))
+    return res
+'''
+_L2_TESTS = '''import numpy as np
+
+from roi import roi_pool
+
+
+def fmap():
+    return np.arange(2 * 4 * 4, dtype=float).reshape(2, 4, 4)
+
+
+def test_output_shape():
+    """Any box gives a fixed (C, out, out) feature."""
+    assert roi_pool(fmap(), (0, 0, 4, 4), out=2).shape == (2, 2, 2), "expected shape (2, 2, 2)"
+
+
+def test_whole_map_values():
+    """The whole 4x4 map in a 2x2 grid: the max of each 2x2 quadrant."""
+    got = roi_pool(fmap(), (0, 0, 4, 4), out=2)[0]
+    assert np.array_equal(got, [[5, 7], [13, 15]]), f"expected [[5, 7], [13, 15]], got {got.tolist()}"
+
+
+def test_tiny_box_has_no_empty_cells():
+    """A box smaller than the grid still fills every cell (no -inf, no crash)."""
+    got = roi_pool(fmap(), (1, 1, 2, 2), out=2)
+    assert np.isfinite(got).all() and got[0].max() == 5, f"got {got[0].tolist()}"
+
+
+def test_scale_projects_the_box():
+    """With scale 0.5, an 8x8 image box covers the whole 4x4 map."""
+    got = roi_pool(fmap(), (0, 0, 8, 8), out=2, scale=0.5)
+    assert np.array_equal(got[1], [[21, 23], [29, 31]]), f"got {got[1].tolist()}"
+'''
+_L3_SKEL = '''"""Level 3: train a small classifier on the dataset subset you picked, logging to TensorBoard."""
+import os
+import time
+
+import numpy as np
+
+import paperpath_data
+
+
+def log_scalar(writer, tag, value, step):
+    from tensorboard.compat.proto.event_pb2 import Event
+    from tensorboard.compat.proto.summary_pb2 import Summary
+
+    writer.add_event(Event(wall_time=time.time(), step=step, summary=Summary(value=[Summary.Value(tag=tag, simple_value=float(value))])))
+
+
+def main(steps=300, lr=0.5):
+    """Logistic regression with gradient descent. Returns the final training accuracy."""
+    from tensorboard.summary.writer.event_file_writer import EventFileWriter
+
+    x, y = paperpath_data.load("train")
+    writer = EventFileWriter(os.environ.get("TB_LOGDIR", "tb"))
+    w, b = np.zeros(x.shape[1]), 0.0
+    acc = 0.0
+    for step in range(steps):
+        # TODO: forward pass (sigmoid of x @ w + b), the cross-entropy gradient, the update;
+        # log "loss/train" and "accuracy/train" every 10 steps
+        raise NotImplementedError
+    writer.flush()
+    writer.close()
+    return acc
+
+
+if __name__ == "__main__":
+    print("final accuracy", main())
+'''
+_L3_SOL = _L3_SKEL.replace(
+    """        # TODO: forward pass (sigmoid of x @ w + b), the cross-entropy gradient, the update;
+        # log "loss/train" and "accuracy/train" every 10 steps
+        raise NotImplementedError""",
+    """        p = 1 / (1 + np.exp(-(x @ w + b)))
+        loss = -np.mean(y * np.log(p + 1e-9) + (1 - y) * np.log(1 - p + 1e-9))
+        w -= lr * x.T @ (p - y) / len(y)
+        b -= lr * float(np.mean(p - y))
+        acc = float(np.mean((p > 0.5) == y))
+        if step % 10 == 0:
+            log_scalar(writer, "loss/train", loss, step)
+            log_scalar(writer, "accuracy/train", acc, step)""",
+)
+_L3_TESTS = '''import glob
+import os
+
+import train
+
+
+def test_reaches_the_sanity_threshold(tmp_path, monkeypatch):
+    """A correct training loop separates the two classes: accuracy above 0.85 after 300 steps."""
+    monkeypatch.setenv("TB_LOGDIR", str(tmp_path))
+    acc = train.main(steps=300)
+    assert acc > 0.85, f"expected accuracy > 0.85 on the subset, got {acc:.3f}"
+
+
+def test_logs_to_tensorboard(tmp_path, monkeypatch):
+    """The run writes TensorBoard event files."""
+    monkeypatch.setenv("TB_LOGDIR", str(tmp_path))
+    train.main(steps=20)
+    assert glob.glob(os.path.join(str(tmp_path), "events.out.tfevents.*")), "no TensorBoard event file was written"
+'''
+
+_IMPL_LEVEL = re.compile(r"Write level (\d)")
+
+
+def impl_level(text: str) -> dict[str, Any]:
+    m = _IMPL_LEVEL.search(text)
+    level = int(m.group(1)) if m else 1
+    retry = "why your previous attempt failed validation" in text
+    if level == 1:
+        return {
+            "title": "IoU and smooth L1",
+            "spec_md": "Implement `iou` and `smooth_l1` in `ops.py`, the two measures every region-based "
+            "detector trains with: overlap decides which proposals are positives, and smooth L1 regresses "
+            "the box offsets (§3). Don't use a library IoU.",
+            "checklist": [
+                "intersection width and height, clipped at 0",
+                "union = both areas minus the intersection",
+                "smooth L1: quadratic below beta",
+                "smooth L1: linear above beta, elementwise",
+            ],
+            "from_paper": "Boxes are regressed with a smooth L1 loss, which is linear for large errors and quadratic near zero.",
+            "from_page": 3,
+            "files": [{"path": "ops.py", "content": _L1_SKEL}],
+            "tests": [{"path": "tests/test_ops.py", "content": _L1_TESTS}],
+            "solution": [{"path": "ops.py", "content": _L1_SOL}],
+            "requirements": ["numpy==2.5.5"],
+            "threshold": "",
+            "dataset": None,
+        }
+    if level == 2:
+        tests = (
+            _L2_TESTS
+            if retry
+            else _L2_TESTS.replace('[[5, 7], [13, 15]]), f"expected', '[[5, 7], [13, 14]]), f"expected')
+        )
+        return {
+            "title": "RoI max pooling",
+            "spec_md": "Implement `roi_pool` in `roi.py`: project a box onto the shared feature map, split it "
+            "into an out x out grid and max-pool each cell, so every region gives a fixed-size feature (§2). "
+            "Small boxes must not produce empty cells.",
+            "checklist": [
+                "project the box with `scale` (floor the start, ceil the end)",
+                "split rows and columns into `out` cells",
+                "make every cell at least one feature-map cell",
+                "max over each cell, per channel",
+            ],
+            "from_paper": "GridPool divides every region of interest into a 7 by 7 grid and max-pools the shared feature map inside each cell.",
+            "from_page": 2,
+            "files": [{"path": "roi.py", "content": _L2_SKEL}],
+            "tests": [{"path": "tests/test_roi.py", "content": tests}],
+            "solution": [{"path": "roi.py", "content": _L2_SOL}],
+            "requirements": ["numpy==2.5.5"],
+            "threshold": "",
+            "dataset": None,
+        }
+    return {
+        "title": "Train on a subset",
+        "spec_md": "Finish the training loop in `train.py` and train on the subset you picked. It logs loss and "
+        "accuracy to TensorBoard; the test trains for 300 steps and checks the sanity threshold.",
+        "checklist": [
+            "sigmoid of x @ w + b",
+            "cross-entropy loss",
+            "gradient step for w and b",
+            "log every 10 steps",
+        ],
+        "from_paper": "The detector is trained end to end with a multi-task loss.",
+        "from_page": 3,
+        "files": [{"path": "train.py", "content": _L3_SKEL}],
+        "tests": [{"path": "tests/test_train.py", "content": _L3_TESTS}],
+        "solution": [{"path": "train.py", "content": _L3_SOL}],
+        "requirements": ["numpy==2.5.5", "tensorboard==2.21.0"],
+        "threshold": "training accuracy above 0.85 after 300 steps",
+        "dataset": {
+            "name": "Two blobs (synthetic)",
+            "adapter": "synthetic",
+            "reported_in": "dev fixture",
+            "suggested_samples": 400,
+        },
+    }
+
+
+def impl_hint(text: str) -> dict[str, Any]:
+    m = re.search(r"Explain why the test `([A-Za-z0-9_]+)` fails", text)
+    if m:
+        return {
+            "text": f"`{m.group(1)}` compares your result with a value worked out by hand. Read its assertion "
+            "message: it says what it expected and what your code returned. Re-read the spec's step "
+            "that this test is about, and check the edge it names.",
+            "points_at": "",
+            "snippet": "",
+        }
+    hm = re.search(r"Give hint (\d) of 3", text)
+    n = int(hm.group(1)) if hm else 1
+    if n == 1:
+        return {
+            "text": "Think about what the paper's operation guarantees: a fixed-size output whatever the input "
+            "size. Every step in the checklist serves that.",
+            "points_at": "",
+            "snippet": "",
+        }
+    if n == 2:
+        return {
+            "text": "Look at where you compute the cell boundaries: a cell can end up empty when the region is "
+            "small, and the max of an empty slice fails.",
+            "points_at": "the first TODO",
+            "snippet": "",
+        }
+    return {
+        "text": "Make each cell at least one element wide:",
+        "points_at": "the first TODO",
+        "snippet": "end = max(start + 1, end)",
+    }
+
+
 HANDLERS = {
     "TopicSpecOut": topic,
     "ConceptBatch": concepts,
@@ -313,9 +643,6 @@ HANDLERS = {
     "QuizDraft": quiz_draft,
     "QuizGrades": quiz_grades,
     "ReviewGrade": review_grade,
+    "ImplLevelOut": impl_level,
+    "ImplHintOut": impl_hint,
 }
-
-
-def structured(schema_title: str | None, user_text: str) -> dict[str, Any] | None:
-    fn = HANDLERS.get(schema_title or "")
-    return fn(user_text) if fn else None

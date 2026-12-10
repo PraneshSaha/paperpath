@@ -440,6 +440,59 @@ class ImplExercises(SQLModel, table=True):
     created_at: str
 
 
+class ImplLevels(SQLModel, table=True):
+    __tablename__ = "impl_levels"
+    id: str = Field(primary_key=True)
+    exercise_id: str
+    level: int
+    status: str
+    title: str | None = Field(default=None)
+    spec_md: str | None = Field(default=None)
+    checklist_json: str | None = Field(default=None)
+    from_paper: str | None = Field(default=None)
+    files_json: str | None = Field(default=None)
+    tests_json: str | None = Field(default=None)
+    solution_json: str | None = Field(default=None)
+    requirements_json: str | None = Field(default=None)
+    env_hash: str | None = Field(default=None)
+    threshold_json: str | None = Field(default=None)
+    dataset_json: str | None = Field(default=None)
+    attempts: int
+    error: str | None = Field(default=None)
+    job_id: str | None = Field(default=None)
+    passed_at: str | None = Field(default=None)
+    assisted: int
+    solution_seen: int
+    points_awarded: float
+    timeout_s: int | None = Field(default=None)
+    subset_id: str | None = Field(default=None)
+    created_at: str
+
+
+class ImplHints(SQLModel, table=True):
+    __tablename__ = "impl_hints"
+    id: str = Field(primary_key=True)
+    level_id: str
+    kind: str
+    n: int
+    test_name: str | None = Field(default=None)
+    text: str
+    created_at: str
+
+
+class ImplEnvs(SQLModel, table=True):
+    __tablename__ = "impl_envs"
+    hash: str = Field(primary_key=True)
+    path: str
+    packages_json: str
+    status: str
+    size_bytes: int | None = Field(default=None)
+    error: str | None = Field(default=None)
+    job_id: str | None = Field(default=None)
+    created_at: str
+    used_at: str | None = Field(default=None)
+
+
 class ImplWorkspaces(SQLModel, table=True):
     __tablename__ = "impl_workspaces"
     id: str = Field(primary_key=True)
@@ -503,6 +556,8 @@ class ImplRuns(SQLModel, table=True):
     created_at: str
     started_at: str | None = Field(default=None)
     ended_at: str | None = Field(default=None)
+    level_id: str | None = Field(default=None)
+    kind: str | None = Field(default=None)
 
 
 class SpendLedger(SQLModel, table=True):

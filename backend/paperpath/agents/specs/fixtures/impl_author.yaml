@@ -1,0 +1,20 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  exercise: {level: 1, level_name: components}
+  input:
+    pages:
+      - {page: 2, text: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the shared feature map inside each cell, so every region yields a fixed-size feature regardless of its size."}
+      - {page: 3, text: "Boxes are regressed with a smooth L1 loss, which is linear for large errors and quadratic near zero."}
+    concepts: [RoI pooling, Smooth L1 loss, Shared conv features]
+retry:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  exercise: {level: 2, level_name: assemble}
+  input:
+    pages:
+      - {page: 2, text: "A detection head takes the pooled 7x7 features, flattens them, and predicts class scores and box offsets."}
+    concepts: [RoI pooling]
+    previous:
+      - {path: roi.py, content: "def roi_pool(fmap, boxes, out=7, scale=1/16):\n    ...\n"}
+    feedback: "tests/test_head.py::test_param_count FAILED: expected 1234 parameters, got 1250 (the solution's head has a bias the test didn't count)"

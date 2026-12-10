@@ -1,0 +1,17 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  exercise: {hint: 1}
+  input:
+    spec: "Implement roi_pool(fmap, boxes, out, scale): project each box onto the feature map and max-pool an out x out grid."
+    files:
+      - {path: roi.py, content: "def roi_pool(fmap, boxes, out=7, scale=1/16):\n    x0, y0, x1, y1 = boxes[0]\n    return fmap[:, y0:y1, x0:x1].max()\n"}
+explain:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  exercise: {test: test_output_shape}
+  input:
+    spec: "Implement roi_pool(fmap, boxes, out, scale)."
+    files:
+      - {path: roi.py, content: "def roi_pool(fmap, boxes, out=7, scale=1/16):\n    return fmap.max()\n"}
+    output: "AssertionError: expected shape (2, 3, 7, 7), got ()"

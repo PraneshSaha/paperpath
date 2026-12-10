@@ -1,4 +1,12 @@
 {
+  "impl_author": {
+    "version": 1,
+    "hash": "8732f5312f96f659"
+  },
+  "impl_hint": {
+    "version": 1,
+    "hash": "51e51f30d5c43bab"
+  },
   "path_concept_merge": {
     "version": 1,
     "hash": "67e0f472f141aa51"
