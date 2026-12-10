@@ -4,11 +4,11 @@ CREATE TABLE quiz_attempts (id TEXT PRIMARY KEY, session_id TEXT REFERENCES quiz
 
 CREATE TABLE quiz_questions (id TEXT PRIMARY KEY, quiz_id TEXT REFERENCES quizzes(id) ON DELETE CASCADE, idx INTEGER, qtype TEXT, prompt TEXT, options_json TEXT, answer_key_json TEXT, rubric TEXT, concept_id INTEGER REFERENCES concepts(id) ON DELETE SET NULL, source_page INTEGER);
 
-CREATE TABLE quiz_sessions (id TEXT PRIMARY KEY, quiz_id TEXT REFERENCES quizzes(id) ON DELETE CASCADE, attempt_no INTEGER, score REAL, started_at TEXT, submitted_at TEXT);
+CREATE TABLE quiz_sessions (id TEXT PRIMARY KEY, quiz_id TEXT REFERENCES quizzes(id) ON DELETE CASCADE, attempt_no INTEGER, score REAL, started_at TEXT, submitted_at TEXT, draft_json TEXT);
 
-CREATE TABLE quizzes (id TEXT PRIMARY KEY, path_node_id TEXT REFERENCES path_nodes(id) ON DELETE CASCADE, paper_id INTEGER REFERENCES papers(id) ON DELETE RESTRICT, kind TEXT, status TEXT, score REAL, created_at TEXT, completed_at TEXT);
+CREATE TABLE quizzes (id TEXT PRIMARY KEY, path_node_id TEXT REFERENCES path_nodes(id) ON DELETE CASCADE, paper_id INTEGER REFERENCES papers(id) ON DELETE RESTRICT, kind TEXT, status TEXT, score REAL, created_at TEXT, completed_at TEXT, job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, error TEXT);
 
-CREATE TABLE review_cards (id TEXT PRIMARY KEY, source_kind TEXT, source_id TEXT, concept_id INTEGER REFERENCES concepts(id) ON DELETE SET NULL, front TEXT, back TEXT, fsrs_json TEXT, due_at TEXT, is_suspended INTEGER, created_at TEXT);
+CREATE TABLE review_cards (id TEXT PRIMARY KEY, source_kind TEXT, source_id TEXT, concept_id INTEGER REFERENCES concepts(id) ON DELETE SET NULL, front TEXT, back TEXT, fsrs_json TEXT, due_at TEXT, is_suspended INTEGER, created_at TEXT, paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL, page INTEGER, annotation_id TEXT REFERENCES annotations(id) ON DELETE SET NULL);
 
 CREATE TABLE review_logs (id TEXT PRIMARY KEY, card_id TEXT REFERENCES review_cards(id) ON DELETE CASCADE, rating TEXT, response TEXT, grade REAL, reviewed_at TEXT);
 
@@ -24,18 +24,30 @@ CREATE INDEX ix_quiz_questions_quiz_id_idx ON quiz_questions(quiz_id, idx);
 
 CREATE INDEX ix_quiz_sessions_quiz_id_attempt_no ON quiz_sessions(quiz_id, attempt_no);
 
+CREATE INDEX ix_quizzes_job_id ON quizzes(job_id);
+
 CREATE INDEX ix_quizzes_paper_id ON quizzes(paper_id);
 
 CREATE INDEX ix_quizzes_path_node_id ON quizzes(path_node_id);
 
+CREATE INDEX ix_review_cards_annotation_id ON review_cards(annotation_id);
+
 CREATE INDEX ix_review_cards_concept_id ON review_cards(concept_id);
+
+CREATE INDEX ix_review_cards_due ON review_cards(is_suspended, due_at);
 
 CREATE INDEX ix_review_cards_due_at ON review_cards(due_at) WHERE is_suspended = 0;
 
+CREATE INDEX ix_review_cards_paper_id ON review_cards(paper_id);
+
 CREATE INDEX ix_review_cards_source ON review_cards(source_kind, source_id);
+
+CREATE INDEX ix_review_logs_card ON review_logs(card_id, reviewed_at);
 
 CREATE INDEX ix_review_logs_card_id_reviewed_at ON review_logs(card_id, reviewed_at);
 
 CREATE INDEX ix_socratic_sessions_conversation_id ON socratic_sessions(conversation_id);
 
 CREATE INDEX ix_socratic_sessions_path_id ON socratic_sessions(path_id);
+
+CREATE UNIQUE INDEX uq_review_cards_source ON review_cards(source_kind, source_id);

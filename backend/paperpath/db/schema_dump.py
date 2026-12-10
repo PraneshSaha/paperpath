@@ -19,7 +19,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "bib_entries",
         "embed_models",
     ),
-    "02_concepts": ("concepts", "paper_concepts", "concept_edges", "concept_mastery"),
+    "02_concepts": ("concepts", "paper_concepts", "concept_edges", "concept_mastery", "mastery_events"),
     "03_paths": ("paths", "path_build_steps", "path_nodes", "path_edges", "open_problems", "candidate_pool"),
     "04_reading": (
         "annotations",

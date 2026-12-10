@@ -132,3 +132,10 @@ class ReaderQADeps(BaseDeps):
 class PathBuildDeps(BaseDeps):
     """Path-builder agents. Paper titles and abstracts come from outside services, so they're UNTRUSTED
     and live under `input` (only in user_template data tags): input.papers, input.candidates, input.groups."""
+
+
+# ---- quizzes and review (M4) ----------------------------------------------------------------------
+class QuizDeps(BaseDeps):
+    """Quiz generation and grading. Paper text and learner answers are UNTRUSTED and live under `input`:
+    input.pages [{page, text}], input.concepts, input.avoid (QuizGen); input.items [{n, prompt, key,
+    rubric, response}] (QuizGrade); input.front, input.back, input.answer (review grading)."""

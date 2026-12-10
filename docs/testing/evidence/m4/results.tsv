@@ -1,0 +1,44 @@
+S1	PASS	setup: active path, first paper has a parsed PDF, the rest locked	path path-a6c835fef204, parse parsed, available,locked,locked,locked,locked,locked
+Q1	PASS	reader of a path paper: stepper Read → Quiz → Implement, back link to the path, Quiz button	1 Read › 2 Quiz › 3 Implement · M5 · button: Quiz
+Q2	PASS	after reading 70% of the pages the quiz is written in the background; the reader button says so	Take the quiz
+Q3	PASS	quiz page: 3 multiple-choice + 3 short answers with concept and page; the key is not sent before submit	6 questions, key sent: false
+Q4	PASS	answers are saved as you go: a reload keeps them	3 options picked, 3 short answers kept
+Q5	PASS	submit: a score, feedback on every question, model answers, page links	Completed, below the pass mark: this paper is marked “needs review”. Fast R-CNN is unlocked. +8.9 focus points. 4 missed questions are now r
+Q6	PASS	the next spine paper unlocks (no pass required by default) and the result says so	paper 1 needs_review, next available
+Q7	PASS	every missed question (under 60%) became a review card, and the nav badge counts them	4 misses, 4 cards, 4 due
+Q8	PASS	a page link in the feedback opens the reader at that page	/read/1?node=pn-4355b1c79789&page=1 · page box 1
+Q9	PASS	path setting: require a pass to unlock (saved on the path)	require_pass true
+Q10	PASS	retake writes a fresh set of questions and the page says a pass is now required	0 of 6 prompts repeated
+Q11	PASS	an empty retake scores 0, but a later fail never undoes a completed paper (still needs review, attempt 2)	score 0, status needs_review, attempt 2
+Q12	PASS	require a pass, first attempt below 70%: marked retake, the next paper stays locked, the result says why	status retake, next locked · Below the pass mark, and this path requires a pass. Faster R-CNN: Towards real-time object detection with region proposa
+R1	PASS	review page: due count matches the nav badge and the API	16 cards due · badge 16
+R2	PASS	check: the answer is shown, the agent grades yours and suggests a rating; intervals on each button	Agent grade: 33%. Some of it is missing; compare with the answer. Suggested rating: Hard. · Again 1 min / Hard 6 min / Good 10 min / Easy 8 d
+R3	PASS	rate Good: the next card comes up, one fewer due, the session pill counts points	15 due · 1 reviewed · +0.5 pts
+R4	PASS	an empty answer counts as Again (no grading call)	suggested again · No answer given, so this counts as not remembered. Suggested rating: Again.
+R5	PASS	a Confusing highlight becomes a review card (quote on the front)	“GridPool divides every region of interest into a 7 by 7 grid and max-pools the 
+R6	PASS	selection menu → Add to review: highlighted and carded	18 cards in all (was 16)
+R7	PASS	an empty queue says when the next card is due	PaperPath New path Today Paths Library Review Preferences NOW READING Fast R-CNN start reading Fake planner · planner live SPACED REVIEW · FSRS All done for today 16 reviewed · +8 pts +0.5 pts per card Nothing due right now 18 cards are scheduled. The next one is due today at 13:33. Cards come from missed quiz questions, Confusing highlights, and anything you add with Add to review in the reader. Each rating also updates that concept's mastery on the concept map. Review done for today
+R8	PASS	review points stop at the daily cap (15)	{"kind":"review","label":"Reviews · 18 cards","points":9}
+M1	PASS	concept map: mastery legend and coloured concept nodes after quiz + review	6 of 6 concepts seen: mastered,learning
+M2	PASS	concept drawer shows the mastery bar with its level, matching the API	mastered mastery 75% from 5 answers (quizzes and reviews) · api mastered 0.75
+T1	PASS	streak card: the seeded streak and longest, freezes	streak 53 · STREAK 53 days · longest 53 2 freezes banked freezes full (2)
+T2	PASS	focus points ring: today's points and goal; legend has reading, quiz, reviews, path finalised	points 25.1 / goal 55 · Reading · 0 min 0.2 Reviews · 18 cards 9 Quiz 13.9 Notes written 0 Path finalised 2
+T3	PASS	Why is today's goal N? explains the rule in a sentence	Why is today's goal 55? The median of your last 14 active days is 61.6 points. 61.6 × 1.05 = 64.7, rounded to 65. The cap is the lower of last goal × 1.15 (63.2
+T4	PASS	heatmap: 26 weeks, coloured by points against that day's goal	182 days, 60 active, avg 38.5
+T5	PASS	current path card: now reading, up next, mastery count, Continue / Quiz / Open path	CURRENT PATH R-CNN and fast object detection 1 / 6 papers Now reading Fast R-CNN (2015) · 0 notes, 0 threads Up next Faster R-CNN Concepts mastered 3 of 6 Continue reading Open pat
+T6	PASS	due card: review count from the API, the paper that needs a retake	review 0, retakes 2 · DUE TODAY Start review Spaced review cards 0 Rich feature hierarchies for accurate object detection… needs review · retake offered Fast R-CN
+T7	PASS	quick build: opens New path with the topic filled in	/paths/new?topic=diffusion+models · diffusion models
+T8	PASS	sidebar Now reading opens the current path paper in the reader, with its stepper	/read/2?node=pn-ddcfbbe1ff59 · Fast R-CNN · stepper · back link: Path
+H1	PASS	a ceiling below the floor is refused before saving	save disabled true
+H2	PASS	floor, ceiling and day start are saved	{"floor":12,"ceil":90,"hour":3}
+H3	PASS	daily reminder: switched on with a time; the page says how it is shown and offers the CLI for no-tab reminders	Shown as a browser notification while a PaperPath tab is open. The browser asks for permission when you switch it on. For a reminder with no tab open, run paper
+L1	PASS	paperpath remind check: says how many points are left today	29.9 points to go today (goal 55). Your streak is 53 days.
+L2	PASS	paperpath remind install --dry-run: a launchd job at 21:15, nothing written	4 lines; label dev.paperpath.remind
+Z1	PASS	no page errors during the run	0 errors
+O1	PASS	Claude Code writes a quiz from the paper (default provider unchanged)	5 questions · first: According to the excerpt, what does the reference [4] (Faster R-CNN) contribute to region-
+O2	PASS	…and grades the short answers with written feedback	25% · You correctly say GridPool pools each region into a fixed grid,  | 0% · Shared computation across regions doesn't answer what changes whe
+W1	PASS	390 px: / has no sideways page scroll and nothing pokes out	scrollWidth 390 / 390, 0 elements past the edge
+W2	PASS	390 px: /review has no sideways page scroll and nothing pokes out	scrollWidth 390 / 390, 0 elements past the edge
+W3	PASS	390 px: /paths/path-a6c835fef204/papers/pn-4355b1c79789/quiz has no sideways page scroll and nothing pokes out	scrollWidth 390 / 390, 0 elements past the edge
+W4	PASS	390 px: /preferences/habit has no sideways page scroll and nothing pokes out	scrollWidth 390 / 390, 0 elements past the edge
+W5	PASS	1280 px: Today puts streak, points and heatmap in one row and the path and due cards in the next	row tops 102, 102, 351, 351

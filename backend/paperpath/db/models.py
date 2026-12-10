@@ -154,6 +154,16 @@ class ConceptMastery(SQLModel, table=True):
     n_obs: int | None = Field(default=None)
     updated_at: str | None = Field(default=None)
 
+
+class MasteryEvents(SQLModel, table=True):
+    __tablename__ = "mastery_events"
+    id: int | None = Field(primary_key=True, default=None)
+    concept_id: int
+    source: str
+    value: float
+    mastery: float
+    at: str
+
 # --- 03_paths ----------------------------------------------------------------------------------
 
 
@@ -177,6 +187,7 @@ class Paths(SQLModel, table=True):
     model_label: str | None = Field(default=None)
     error: str | None = Field(default=None)
     stages_json: str | None = Field(default=None)
+    require_pass: int | None = Field(default=None)
 
 
 class PathBuildSteps(SQLModel, table=True):
@@ -333,6 +344,8 @@ class Quizzes(SQLModel, table=True):
     score: float | None = Field(default=None)
     created_at: str | None = Field(default=None)
     completed_at: str | None = Field(default=None)
+    job_id: str | None = Field(default=None)
+    error: str | None = Field(default=None)
 
 
 class QuizQuestions(SQLModel, table=True):
@@ -357,6 +370,7 @@ class QuizSessions(SQLModel, table=True):
     score: float | None = Field(default=None)
     started_at: str | None = Field(default=None)
     submitted_at: str | None = Field(default=None)
+    draft_json: str | None = Field(default=None)
 
 
 class QuizAttempts(SQLModel, table=True):
@@ -393,6 +407,9 @@ class ReviewCards(SQLModel, table=True):
     due_at: str | None = Field(default=None)
     is_suspended: int | None = Field(default=None)
     created_at: str | None = Field(default=None)
+    paper_id: int | None = Field(default=None)
+    page: int | None = Field(default=None)
+    annotation_id: str | None = Field(default=None)
 
 
 class ReviewLogs(SQLModel, table=True):
@@ -529,6 +546,7 @@ class DailyStats(SQLModel, table=True):
     goal: float | None = Field(default=None)
     is_met: int | None = Field(default=None)
     is_freeze_used: int | None = Field(default=None)
+    why_json: str | None = Field(default=None)
 
 # --- 08_system ---------------------------------------------------------------------------------
 

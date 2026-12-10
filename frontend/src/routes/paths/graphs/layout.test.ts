@@ -7,7 +7,7 @@ function node(id: string, order: number, stage: number, spine: boolean, year: nu
     id, paper_id: order, kind: "paper", stage, stage_title: "", order, spine, anchor: false, branch_of: null, why: "", focus: "", skip: "",
     bridge: "", reason: "", stage_pinned: false, scores: {}, impl: null, impl_override: false, dataset: "", component: "", status: "locked",
     title: `Paper ${id}`, year, venue: null, authors: [], citations: 100 * (order + 1), source: "", arxiv_id: null, in_library: false,
-    introduces: [], builds_on: [], ...extra,
+    introduces: [], builds_on: [], unlock_hint: null, quiz: null, ...extra,
   };
 }
 
@@ -64,7 +64,7 @@ describe("citationLayout gaps", () => {
 
 describe("conceptLayout", () => {
   it("is deterministic and keeps nodes apart", () => {
-    const cs = [1, 2, 3, 4].map((id) => ({ id, name: `c${id}`, description: "", introduced_by: [], used_by: [] }));
+    const cs = [1, 2, 3, 4].map((id) => ({ id, name: `c${id}`, description: "", introduced_by: [], used_by: [], mastery: null, level: "unseen" as const }));
     const e = [{ src: 1, dst: 2 }, { src: 2, dst: 3 }];
     const a = conceptLayout(cs, e);
     const b = conceptLayout(cs, e);

@@ -1,7 +1,7 @@
 import { createRootRoute, createRoute, createRouter, Link, redirect } from "@tanstack/react-router";
 import { Shell } from "./app/Shell";
 import { lazyRouteComponent } from "@tanstack/react-router";
-import { Review, Today } from "./routes/placeholders";
+import { Today } from "./routes/today/Today";
 import { NewPath } from "./routes/paths/NewPath";
 import { Paths } from "./routes/paths/Paths";
 import { Library } from "./routes/library/Library";
@@ -10,6 +10,7 @@ import { ReaderPrefs } from "./routes/prefs/ReaderPrefs";
 import { Agents } from "./routes/prefs/Agents";
 import { DataSources } from "./routes/prefs/DataSources";
 import { Preferences, PrefsSoon } from "./routes/prefs/Preferences";
+import { HabitPrefs } from "./routes/prefs/HabitPrefs";
 import { Providers } from "./routes/prefs/Providers";
 import { Roles } from "./routes/prefs/Roles";
 import { SpikeB } from "./routes/SpikeB";
@@ -32,7 +33,12 @@ function NotFound() {
 const root = createRootRoute({ component: Shell, notFoundComponent: NotFound });
 const today = createRoute({ getParentRoute: () => root, path: "/", component: Today });
 const paths = createRoute({ getParentRoute: () => root, path: "/paths", component: Paths });
-const newPath = createRoute({ getParentRoute: () => root, path: "/paths/new", component: NewPath });
+const newPath = createRoute({
+  getParentRoute: () => root,
+  path: "/paths/new",
+  component: NewPath,
+  validateSearch: (s: Record<string, unknown>): { topic?: string } => (typeof s.topic === "string" && s.topic ? { topic: s.topic.slice(0, 500) } : {}),
+});
 const spike = createRoute({ getParentRoute: () => root, path: "/paths/spike", component: SpikeB });
 // The path page (dagre + d3-force) is its own chunk.
 const pathPage = createRoute({
@@ -46,8 +52,23 @@ const read = createRoute({
   getParentRoute: () => root,
   path: "/read/$paperId",
   component: lazyRouteComponent(() => import("./routes/reader/Reader"), "Reader"),
+  // node: the path node the paper is read for (stepper + quiz); page: open at this 1-based page
+  validateSearch: (s: Record<string, unknown>): { node?: string; page?: number } => ({
+    ...(typeof s.node === "string" && s.node ? { node: s.node } : {}),
+    ...(Number.isInteger(Number(s.page)) && Number(s.page) > 0 ? { page: Number(s.page) } : {}),
+  }),
 });
-const review = createRoute({ getParentRoute: () => root, path: "/review", component: Review });
+// The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
+const quizPage = createRoute({
+  getParentRoute: () => root,
+  path: "/paths/$pathId/papers/$nodeId/quiz",
+  component: lazyRouteComponent(() => import("./routes/quiz/Quiz"), "QuizPage"),
+});
+const review = createRoute({
+  getParentRoute: () => root,
+  path: "/review",
+  component: lazyRouteComponent(() => import("./routes/review/Review"), "ReviewPage"),
+});
 
 const prefs = createRoute({ getParentRoute: () => root, path: "/preferences", component: Preferences });
 const prefsIndex = createRoute({
@@ -71,7 +92,7 @@ const compute = createRoute({
 const habit = createRoute({
   getParentRoute: () => prefs,
   path: "/habit",
-  component: () => <PrefsSoon what="Daily goal floor and ceiling, day rollover, freezes and reminders." milestone="M4" />,
+  component: HabitPrefs,
 });
 
 export const routeTree = root.addChildren([
@@ -82,6 +103,7 @@ export const routeTree = root.addChildren([
   pathPage,
   library,
   read,
+  quizPage,
   review,
   prefs.addChildren([prefsIndex, providers, roles, dataSources, agents, libraryPrefs, readerPrefs, compute, habit]),
 ]);

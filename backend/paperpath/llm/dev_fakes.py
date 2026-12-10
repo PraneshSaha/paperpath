@@ -129,7 +129,187 @@ def pedagogy(text: str) -> dict[str, Any]:
     }
 
 
-HANDLERS = {"TopicSpecOut": topic, "ConceptBatch": concepts, "ConceptMerge": merge, "PathPlan": pedagogy}
+# ---- M4 quizzes and review ------------------------------------------------------------------------
+_PAGE = re.compile(r"^\[page (\d+)\]\n(.*?)(?=^\[page \d+\]|</paper_excerpt>)", re.M | re.S)
+_SENT = re.compile(r"(?<=[.!?])\s+")
+_WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]{3,}")
+_COMMON = {
+    "that",
+    "this",
+    "with",
+    "from",
+    "which",
+    "their",
+    "there",
+    "these",
+    "those",
+    "into",
+    "than",
+    "then",
+    "when",
+    "what",
+    "where",
+    "because",
+    "about",
+    "does",
+    "each",
+    "every",
+    "while",
+    "they",
+    "them",
+    "have",
+    "been",
+    "were",
+    "will",
+    "would",
+    "could",
+    "should",
+    "also",
+    "only",
+    "more",
+    "most",
+    "such",
+    "over",
+    "after",
+    "before",
+    "paper",
+    "uses",
+    "used",
+    "using",
+    "makes",
+    "your",
+}
+_DISTRACTORS = [
+    "It removes the need for any labelled training data.",
+    "It only applies when images are processed in grayscale.",
+    "It replaces the network with a hand-tuned decision tree.",
+    "It trades all accuracy for a smaller model file.",
+    "It requires a separate network for every object class.",
+]
+_MCQ_T = ["Which statement matches what the paper says on page {p}?", "According to page {p}, which is true?"]
+_SHORT_T = [
+    "In your own words, explain this point from page {p}: \u201c{s}\u201d",
+    "Why does it matter that \u201c{s}\u201d (page {p})? Explain the reasoning.",
+]
+
+
+def _excerpt(text: str, note: str) -> list[str]:
+    m = re.search(rf'<paper_excerpt note="{note}[^"]*">(.*?)</paper_excerpt>', text, re.S)
+    return [
+        html.unescape(x[2:].strip()) for x in (m.group(1).splitlines() if m else []) if x.startswith("- ")
+    ]
+
+
+def _terms(s: str) -> list[str]:
+    out: list[str] = []
+    for w in _WORD.findall(s.lower()):
+        if w not in _COMMON and w not in out:
+            out.append(w)
+    return out
+
+
+def quiz_draft(text: str) -> dict[str, Any]:
+    pages = [(int(p), html.unescape(t).strip()) for p, t in _PAGE.findall(text)]
+    sents = [(p, s.strip()) for p, t in pages for s in _SENT.split(t) if len(s.split()) >= 6]
+    if not sents:
+        sents = [(pages[0][0] if pages else 1, "The paper introduces its method and evaluates it.")]
+    concepts, avoid = _excerpt(text, "concepts"), set(_excerpt(text, "avoid"))
+    off = len(avoid)
+    qs: list[dict[str, Any]] = []
+    for i in range(6):
+        p, s = sents[(off + i) % len(sents)]
+        clip = s if len(s) <= 140 else s[:137].rsplit(" ", 1)[0] + "…"
+        concept = concepts[i % len(concepts)] if concepts else ""
+        t = (off // 6 + i) % 2
+        if i < 3:
+            correct = (off + i) % 4
+            opts = [_DISTRACTORS[(off + i + k) % len(_DISTRACTORS)] for k in range(3)]
+            opts.insert(correct, clip)
+            prompt = _MCQ_T[t].format(p=p)
+            q = {
+                "kind": "mcq",
+                "prompt": prompt,
+                "options": opts,
+                "correct": correct,
+                "answer": f"Page {p} says: {clip}",
+                "rubric": "",
+                "concept": concept,
+                "page": p,
+            }
+        else:
+            prompt = _SHORT_T[t].format(p=p, s=clip)
+            terms = _terms(s)[:3]
+            q = {
+                "kind": "short",
+                "prompt": prompt,
+                "options": [],
+                "correct": 0,
+                "answer": s,
+                "rubric": "mentions " + ", ".join(terms),
+                "concept": concept,
+                "page": p,
+            }
+        n = 2
+        while q["prompt"] in avoid or any(x["prompt"] == q["prompt"] for x in qs):
+            q["prompt"] = f"{prompt} (angle {n})"
+            n += 1
+        qs.append(q)
+    return {"questions": qs}
+
+
+def _score(response: str, reference: str) -> float:
+    r = response.strip().lower()
+    if not r or any(x in r for x in ("no idea", "don't know", "dont know", "not sure")):
+        return 0.0
+    terms = _terms(reference)
+    hits = sum(1 for w in terms if w in r)
+    return round(min(1.0, hits / max(1, min(3, len(terms)))), 2)
+
+
+_ITEM = re.compile(
+    r'<passage note="question (\d+)[^"]*">(.*?)</passage>\s*<question note="[^"]*">(.*?)</question>', re.S
+)
+
+
+def quiz_grades(text: str) -> dict[str, Any]:
+    out = []
+    for n, passage, resp in _ITEM.findall(text):
+        passage, resp = html.unescape(passage), html.unescape(resp)
+        key = passage.split("Model answer:", 1)[-1]
+        s = _score(resp, key)
+        fb = (
+            "Correct: you covered the main point."
+            if s >= 0.85
+            else "Partly right; the model answer adds more."
+            if s > 0
+            else "This misses the point; reread the page."
+        )
+        out.append({"n": int(n), "score": s, "feedback": fb, "misconception": ""})
+    return {"grades": out}
+
+
+def review_grade(text: str) -> dict[str, Any]:
+    ps = re.findall(r"<passage[^>]*>(.*?)</passage>", text, re.S)
+    ans = re.findall(r"<question[^>]*>(.*?)</question>", text, re.S)
+    back = html.unescape(ps[-1]) if ps else ""
+    s = _score(html.unescape(ans[-1]) if ans else "", back)
+    return {
+        "score": s,
+        "feedback": "You recalled the main idea."
+        if s >= 0.6
+        else "Some of it is missing; compare with the answer.",
+    }
+
+
+HANDLERS = {
+    "TopicSpecOut": topic,
+    "ConceptBatch": concepts,
+    "ConceptMerge": merge,
+    "PathPlan": pedagogy,
+    "QuizDraft": quiz_draft,
+    "QuizGrades": quiz_grades,
+    "ReviewGrade": review_grade,
+}
 
 
 def structured(schema_title: str | None, user_text: str) -> dict[str, Any] | None:

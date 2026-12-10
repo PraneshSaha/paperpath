@@ -31,8 +31,20 @@
     "version": 1,
     "hash": "4ccb79b96ded5c14"
   },
+  "quiz_gen": {
+    "version": 1,
+    "hash": "72fa50032c63169d"
+  },
+  "quiz_grade": {
+    "version": 1,
+    "hash": "7eb968211b1e474c"
+  },
   "reader_qa": {
     "version": 1,
     "hash": "03022ba7c68a292f"
+  },
+  "review_grade": {
+    "version": 1,
+    "hash": "b6f746a4e454ac8d"
   }
 }

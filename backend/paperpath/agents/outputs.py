@@ -125,3 +125,45 @@ class PathPlan(BaseModel):
     nodes: list[NodePlan]
     bridges: list[BridgeNote] = []
     swaps: list[SwapSuggestion] = Field(default=[], max_length=2)
+
+
+# ---- quizzes and review (M4) ----------------------------------------------------------------------
+class QuizQuestionOut(BaseModel):
+    kind: Literal["mcq", "short"]
+    prompt: str = Field(description="The question, answerable from the paper")
+    options: list[str] = Field(default=[], description="MCQ only: exactly four options")
+    correct: int = Field(default=0, ge=0, le=3, description="MCQ only: index of the right option")
+    answer: str = Field(description="The model answer: for an MCQ, why the right option is right")
+    rubric: str = Field(default="", description="Short answer only: what a full-credit answer must say")
+    concept: str = Field(
+        default="", description="The concept it tests, from the given list; empty if none fits"
+    )
+    page: int = Field(description="The page (as numbered in the excerpt) the answer comes from")
+
+
+class QuizDraft(BaseModel):
+    """QuizGenAgent: an end-of-paper quiz."""
+
+    questions: list[QuizQuestionOut] = Field(min_length=3, max_length=8)
+
+
+class GradeItem(BaseModel):
+    n: int = Field(description="The answer's number")
+    score: float = Field(ge=0, le=1, description="0 = wrong or empty, 1 = everything the rubric asks for")
+    feedback: str = Field(
+        description="One to three sentences to the learner: what was right, what was missing"
+    )
+    misconception: str = Field(default="", description="A wrong belief the answer shows; empty if none")
+
+
+class QuizGrades(BaseModel):
+    """QuizGradeAgent: grades for a batch of short answers."""
+
+    grades: list[GradeItem]
+
+
+class ReviewGrade(BaseModel):
+    """Review grader: one free-text answer against a card's back."""
+
+    score: float = Field(ge=0, le=1)
+    feedback: str = Field(description="One or two sentences: what the answer got and what it missed")

@@ -21,7 +21,8 @@ from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
 from paperpath.services import annotations as ann
 from paperpath.services import library as lib
-from paperpath.services import prefs
+from paperpath.services import prefs, streak
+from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["reader"])
 MAX_IMAGE = 8 * 1024 * 1024
@@ -61,7 +62,16 @@ async def reader_bootstrap(paper_id: int, db: DB) -> dict[str, Any]:
         tags = prefs.get_pref(c, "reader_highlight_tags")
         theme = prefs.get_pref(c, "reader_theme")
         n_ann = c.execute("SELECT count(*) FROM annotations WHERE paper_id = ?", (paper_id,)).fetchone()[0]
+        nodes = [
+            {"id": r[0], "path_id": r[1], "path_title": r[2], "status": r[3]}
+            for r in c.execute(
+                "SELECT n.id, n.path_id, pa.title, n.status FROM path_nodes n JOIN paths pa ON pa.id = n.path_id "
+                "WHERE n.paper_id = ? AND pa.status = 'active' AND pa.archived_at IS NULL ORDER BY pa.updated_at DESC",
+                (paper_id,),
+            )
+        ]
     return {
+        "nodes": nodes,
         "paper": {
             "id": p[0],
             "title": p[1],
@@ -324,10 +334,33 @@ async def create_annotation(file_id: int, body: AnnotationIn, db: DB, rt: RT) ->
                 note_md=body.note_md,
                 now=queue.now(),
             )
+            _learning_hooks(c, a)
     except ann.AnnotationError as e:
         raise HTTPException(422, str(e)) from e
     rt.bus.publish("annotations.changed", paper_id=f["paper_id"])
+    rt.bus.publish("review.changed")
+    rt.bus.publish("habit.changed")
     return a
+
+
+def _learning_hooks(c: Any, a: dict[str, Any]) -> None:
+    """M4: a Confusing highlight becomes a review card; a note of 50+ words earns a focus point."""
+    from paperpath.api.review import card_front
+    from paperpath.review import fsrs
+
+    if a.get("tag") == "confusing" and (a.get("quote") or "").strip():
+        fsrs.create(
+            c,
+            source_kind="highlight",
+            source_id=a["id"],
+            front=card_front(a["quote"]),
+            back="",
+            paper_id=a["paper_id"],
+            page=(a.get("page") or 0) + 1,
+            annotation_id=a["id"],
+        )
+    if streak.words(a.get("note_md")) >= 50:
+        streak.record(c, "note", streak.POINTS["note"], f"note:{a['id']}", paper_id=a["paper_id"])
 
 
 def _owned(db: Any, file_id: int, aid: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -346,7 +379,11 @@ async def patch_annotation(file_id: int, aid: str, body: AnnotationPatch, db: DB
         raise HTTPException(422, "color must be #rrggbb")
     async with db.write() as c:
         out = ann.update(c, aid, body.model_dump(exclude_unset=True), queue.now())
+        if out is not None:
+            _learning_hooks(c, out)
     rt.bus.publish("annotations.changed", paper_id=f["paper_id"])
+    rt.bus.publish("review.changed")
+    rt.bus.publish("habit.changed")
     assert out is not None
     return out
 
@@ -479,8 +516,21 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
                 finished_at,
             ),
         )
+        # M4: focus points, the node's "reading" status, and the quiz written ahead at 70% of pages
+        earned = streak.record_reading(c, paper_id, body.active_s)
+        qsvc.mark_reading(c, paper_id)
+        quiz_jobs = qsvc.maybe_pregenerate(
+            c, paper_id, len(seen) / pages if pages else 0.0, bool(finished_at)
+        )
     if body.finished is not None:
         rt.bus.publish("library.changed", paper_id=paper_id)
+    if earned:
+        rt.bus.publish("habit.changed")
+    for j in quiz_jobs:
+        rt.bus.publish("job.status", job_id=j, status="queued", kind="quiz_gen")
+        rt.worker.notify()
+    if quiz_jobs:
+        rt.bus.publish("quiz.changed", paper_id=paper_id, status="generating")
     return {
         "last_page": page,
         "pages_seen": len(seen),

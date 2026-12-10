@@ -15,6 +15,7 @@ import { Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode } from "../../lib/paths";
+import { NODE_STATUS_LABEL, quiz as quizApi } from "../../lib/learn";
 import { cn } from "../../lib/utils";
 import { BuildProgress } from "./NewPath";
 import { CitationGraph, ConceptMap, SpineGraph } from "./graphs/Graphs";
@@ -58,11 +59,11 @@ function PathView({ p }: { p: Path }) {
   // keep a valid selection: the first open (or first) spine paper
   useEffect(() => {
     if (!p.nodes.length) return;
-    if (!sel || !p.nodes.some((n) => n.id === sel)) setSel((p.nodes.find((n) => n.status === "available") ?? p.nodes.find((n) => n.spine) ?? p.nodes[0]).id);
+    if (!sel || !p.nodes.some((n) => n.id === sel)) setSel((p.nodes.find((n) => n.status === "reading") ?? p.nodes.find((n) => n.status === "available") ?? p.nodes.find((n) => n.spine) ?? p.nodes[0]).id);
   }, [p.nodes, sel]);
   const node = p.nodes.find((n) => n.id === sel) ?? null;
   const retryFresh = useEdit(p.id, () => paths.retry(p.id, true), "Rebuilding from scratch");
-  const next = p.nodes.find((n) => n.status === "available" && n.in_library);
+  const next = p.nodes.find((n) => n.status === "reading" && n.in_library) ?? p.nodes.find((n) => (n.status === "available" || n.status === "retake") && n.in_library);
   const impl = p.nodes.filter((n) => n.impl && n.impl !== "theory").length;
 
   return (
@@ -95,7 +96,7 @@ function PathView({ p }: { p: Path }) {
             <Button onClick={() => setRebuild(true)}>Rebuild</Button>
             {draft && <Button onClick={() => setAdding(true)}>Add paper</Button>}
             {p.status === "active" && (
-              <Button variant="primary" disabled={!next} title={next ? undefined : "Stage 1 PDFs are still downloading"} onClick={() => next && void navigate({ to: "/read/$paperId", params: { paperId: String(next.paper_id) } })}>
+              <Button variant="primary" disabled={!next} title={next ? undefined : "No open paper has its PDF yet"} onClick={() => next && void navigate({ to: "/read/$paperId", params: { paperId: String(next.paper_id) }, search: { node: next.id } })}>
                 Continue reading
               </Button>
             )}
@@ -123,6 +124,7 @@ function PathView({ p }: { p: Path }) {
       {!built && <BuildProgress id={p.id} onOpen={() => undefined} />}
 
       {built && draft && <DraftBanner p={p} sel={node} />}
+      {built && p.status === "active" && <RequirePass p={p} />}
 
       {built && (
         <>
@@ -228,7 +230,7 @@ function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect:
               <td className="text-[13px]">{n.stage + 1}</td>
               <td className="hidden tabular-nums sm:table-cell">{totalScore(n.scores, p.weights).toFixed(2)}</td>
               <td>
-                <Pill tone={n.status === "available" ? "acc" : "neutral"}>{p.status === "draft" ? "draft" : n.status}</Pill>
+                <Pill tone={nodeTone(n.status)}>{p.status === "draft" ? "draft" : (NODE_STATUS_LABEL[n.status] ?? n.status)}</Pill>
               </td>
             </tr>
           ))}
@@ -278,7 +280,8 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
   const cname = (id: number) => p.concepts.find((c) => c.id === id)?.name ?? "";
   const noInfluence = p.source === "openalex";
   const total = totalScore(n.scores, p.weights);
-  const status = draft ? "draft" : n.status === "locked" ? `locked · unlocks after stage ${n.stage}` : n.status;
+  const status = draft ? "draft" : (NODE_STATUS_LABEL[n.status] ?? n.status);
+  const quizLabel = !n.quiz ? "Quiz" : n.quiz.status === "submitted" ? `Quiz · ${Math.round((n.quiz.score ?? 0) * 100)}%` : n.quiz.status === "ready" ? "Take the quiz" : n.quiz.status === "generating" ? "Quiz (being written)" : "Quiz (retry)";
   return (
     <Card className="path-detail" role="region" aria-label="Paper details">
       <CardHeader
@@ -288,7 +291,7 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
             {n.anchor ? " · anchor" : ""}
           </Label>
         }
-        actions={<Pill tone={n.status === "available" ? "acc" : "neutral"}>{status}</Pill>}
+        actions={<Pill tone={draft ? "neutral" : nodeTone(n.status)}>{status}</Pill>}
       />
       <div>
         <div className="ptitle">{n.title}</div>
@@ -380,11 +383,17 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
       )}
       <Toolbar>
         {n.in_library ? (
-          <Button variant="primary" size="sm" onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(n.paper_id) } })}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!draft && n.status === "locked"}
+            title={!draft && n.status === "locked" ? (n.unlock_hint ?? undefined) : undefined}
+            onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(n.paper_id) }, search: draft ? {} : { node: n.id } })}
+          >
             Read
           </Button>
         ) : draft || n.status === "locked" ? (
-          <Button variant="primary" size="sm" disabled title={draft ? "Finalise the path to download stage 1" : `Unlocks after stage ${n.stage}`}>
+          <Button variant="primary" size="sm" disabled title={draft ? "Finalise the path to download stage 1" : (n.unlock_hint ?? undefined)}>
             Read
           </Button>
         ) : (
@@ -392,8 +401,13 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
             Get PDF
           </Button>
         )}
-        <Button size="sm" disabled title="Quizzes arrive in M4">
-          Quiz
+        <Button
+          size="sm"
+          disabled={draft || n.status === "locked"}
+          title={draft ? "Quizzes open once the path is finalised" : n.status === "locked" ? (n.unlock_hint ?? undefined) : undefined}
+          onClick={() => void navigate({ to: "/paths/$pathId/papers/$nodeId/quiz", params: { pathId: p.id, nodeId: n.id } })}
+        >
+          {quizLabel}
         </Button>
         <Button size="sm" disabled title="Implementation exercises arrive in M5">
           Implement
@@ -404,9 +418,32 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
           </Button>
         )}
       </Toolbar>
-      {n.status === "locked" && !draft && <span className="text-xs text-muted">Unlocks when you finish stage {n.stage} (quizzes arrive in M4).</span>}
+      {n.status === "locked" && !draft && n.unlock_hint && (
+        <span className="text-xs text-muted" data-testid="unlock-hint">
+          {n.unlock_hint}
+        </span>
+      )}
+      {n.status === "needs_review" && <span className="text-xs text-warn">Quiz below 70%: the misses are review cards, and a retake is offered.</span>}
+      {n.status === "retake" && <span className="text-xs text-warn">This path requires a pass: retake the quiz to unlock what comes next.</span>}
       <ErrorText error={remove.error ?? setImpl.error ?? move.error ?? fetch.error} />
     </Card>
+  );
+}
+
+/** Pill tone and words for a node's status (M4 adds needs review / retake). */
+export function nodeTone(st: string): "acc" | "good" | "warn" | "neutral" {
+  return st === "available" || st === "reading" ? "acc" : st === "done" ? "good" : st === "needs_review" || st === "retake" ? "warn" : "neutral";
+}
+
+function RequirePass({ p }: { p: Path }) {
+  const set = useEdit(p.id, (v: boolean | null) => quizApi.requirePass(p.id, v), "Saved");
+  const v = p.require_pass;
+  return (
+    <label className="flex items-center gap-2 text-[13px]" title="Off: a score under 70% still unlocks the next paper, adds review cards and offers a retake.">
+      <input type="checkbox" checked={p.require_pass_effective} disabled={set.isPending} onChange={(e) => set.mutate(e.target.checked)} />
+      Require a pass (70%) to unlock the next paper
+      {v === null && <span className="text-xs text-muted">(default from Preferences → Habit)</span>}
+    </label>
   );
 }
 

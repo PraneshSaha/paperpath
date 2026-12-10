@@ -5,7 +5,7 @@ CREATE TABLE activity_events (
   paper_id INTEGER, path_id TEXT, meta_json TEXT
 );
 
-CREATE TABLE daily_stats (day TEXT PRIMARY KEY, utc_offset_min INTEGER, points REAL, goal REAL, is_met INTEGER, is_freeze_used INTEGER);
+CREATE TABLE daily_stats (day TEXT PRIMARY KEY, utc_offset_min INTEGER, points REAL, goal REAL, is_met INTEGER, is_freeze_used INTEGER, why_json TEXT);
 
 CREATE TABLE streak_state (id INTEGER PRIMARY KEY CHECK (id = 1), current INTEGER, longest INTEGER, freezes INTEGER, met_days_since_freeze INTEGER, last_rollover_day TEXT);
 

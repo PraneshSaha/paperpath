@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Upload } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { StepLog } from "../../components/path/StepLog";
@@ -72,7 +72,8 @@ export function NewPath() {
   const navigate = useNavigate();
   const av = usePathAvailability();
   const [tab, setTab] = useState<Tab>("topic");
-  const [topic, setTopic] = useState("");
+  const search = useSearch({ from: "/paths/new" });
+  const [topic, setTopic] = useState(search.topic ?? "");
   const [ids, setIds] = useState<number[]>([]);
   const [files, setFiles] = useState<{ id: number; name: string }[]>([]);
   const [folder, setFolder] = useState("");

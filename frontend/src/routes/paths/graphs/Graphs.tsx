@@ -119,7 +119,14 @@ export function CitationGraph({ path, sel, onSelect }: { path: Path; sel: string
   );
 }
 
-/** Concept map: prerequisite arrows; the selected paper's concepts are highlighted. Mastery colours arrive in M4. */
+/** Concept map: prerequisite arrows, mastery colours (M4); the selected paper's concepts are highlighted. */
+const MASTERY_KEY = [
+  ["var(--line)", "not yet seen"],
+  ["var(--bad)", "weak (<40%)"],
+  ["var(--warn)", "learning"],
+  ["var(--good)", "mastered (70%+)"],
+] as const;
+
 export function ConceptMap({ path, sel, onConcept }: { path: Path; sel: string | null; onConcept: (id: number) => void }) {
   const L = useMemo(() => conceptLayout(path.concepts, path.concept_edges), [path.concepts, path.concept_edges]);
   const selNode = path.nodes.find((n) => n.id === sel);
@@ -132,10 +139,17 @@ export function ConceptMap({ path, sel, onConcept }: { path: Path; sel: string |
           <path d="M0,0 L8,4 L0,8z" fill="var(--muted)" />
         </marker>
       </defs>
-      <g fontSize={11} fontFamily="var(--f-ui)" fill="var(--muted)">
-        <circle cx={24} cy={20} r={6} fill="var(--line)" />
-        <text x={34} y={24}>
-          not yet seen (mastery arrives in M4) · arrows: prerequisite of · highlighted: the selected paper's concepts
+      <g fontSize={11} fontFamily="var(--f-ui)" fill="var(--muted)" data-testid="mastery-legend">
+        {MASTERY_KEY.map(([fill, label], i) => (
+          <g key={label} transform={`translate(${18 + i * 108},0)`}>
+            <circle cx={6} cy={20} r={6} fill={fill} />
+            <text x={16} y={24}>
+              {label}
+            </text>
+          </g>
+        ))}
+        <text x={18 + MASTERY_KEY.length * 108} y={24}>
+          · arrows: prerequisite of · ring: the selected paper's concepts
         </text>
       </g>
       {L.links.map((l) => {
@@ -149,8 +163,15 @@ export function ConceptMap({ path, sel, onConcept }: { path: Path; sel: string |
       {path.concepts.map((c) => {
         const p = L.pos[c.id];
         return (
-          <g key={c.id} className={cn("cnode", on.has(c.id) && "on")} tabIndex={0} role="button" aria-label={`Concept: ${c.name}`} data-concept={c.id} onClick={() => onConcept(c.id)} onKeyDown={keyActivate(() => onConcept(c.id))}>
-            <title>{c.description || c.name}</title>
+          <g
+            key={c.id}
+            className={cn("cnode", c.level !== "unseen" && c.level, on.has(c.id) && "on")}
+            tabIndex={0}
+            role="button"
+            aria-label={`Concept: ${c.name}, ${c.level === "unseen" ? "not yet seen" : `${c.level} (${Math.round((c.mastery ?? 0) * 100)}%)`}`}
+            data-concept={c.id}
+            data-level={c.level} onClick={() => onConcept(c.id)} onKeyDown={keyActivate(() => onConcept(c.id))}>
+            <title>{`${c.description || c.name}${c.mastery !== null ? ` · mastery ${Math.round(c.mastery * 100)}%` : ""}`}</title>
             <circle cx={p.x} cy={p.y} r={14} />
             <text x={p.x} y={p.y + 30} textAnchor="middle">
               {c.name.length > 24 ? c.name.slice(0, 23) + "…" : c.name}

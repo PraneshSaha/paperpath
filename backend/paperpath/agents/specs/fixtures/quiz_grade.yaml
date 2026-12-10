@@ -1,0 +1,7 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input:
+    items:
+      - {n: 1, page: 3, prompt: "Why use smooth L1 rather than L2 for box regression?", key: "Smooth L1 grows linearly for large errors, so outliers give bounded gradients and training does not explode.", rubric: "linear for large errors; bounded gradients / robust to outliers", response: "Because big errors are penalised linearly, so the gradients stay bounded."}
+      - {n: 2, page: 2, prompt: "What would happen with a 1x1 pooling grid?", key: "Spatial layout inside the box is lost, so localisation suffers most.", rubric: "spatial layout lost; box regression / localisation hurt", response: "no idea"}

@@ -545,7 +545,7 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
             dict(
                 id=ulid(i, "R"),
                 source_kind="quiz",
-                source_id="x",
+                source_id=f"q{i}",  # one card per source (uq_review_cards_source)
                 concept_id=rnd.randint(1, n["concepts"]),
                 front=text(20),
                 back=text(40),

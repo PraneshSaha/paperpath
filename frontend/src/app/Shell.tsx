@@ -6,6 +6,7 @@ import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
 import { Pill } from "../components/ui/pill";
 import { get, type Provider } from "../lib/api";
+import { habit, localDay, reminderDue, useReviewCount, useToday } from "../lib/learn";
 import { eventStream, type SseStatus } from "../lib/sse";
 import { cn } from "../lib/utils";
 
@@ -46,6 +47,66 @@ function ProviderBadge() {
   );
 }
 
+/** "Now reading": the current path's open paper, from Today's data. */
+function NowReading({ on }: { on: boolean }) {
+  const t = useToday();
+  const n = t.data?.path?.now;
+  if (!n)
+    return (
+      <span className="flex items-center gap-2.5 px-2.5 py-[7px] text-[13px] text-muted max-[760px]:hidden">
+        <BookOpen size={16} strokeWidth={1.6} /> Nothing yet
+      </span>
+    );
+  const sub = n.quiz?.status === "ready" ? "quiz ready" : n.page && n.pages ? `p.${n.page} of ${n.pages}` : "start reading";
+  return (
+    <Link
+      to="/read/$paperId"
+      params={{ paperId: String(n.paper_id) }}
+      search={{ node: n.id }}
+      data-testid="now-reading"
+      className={cn(
+        "flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-muted no-underline hover:bg-surface-2 hover:text-fg max-[760px]:hidden",
+        on && "bg-accent-weak text-accent",
+      )}
+    >
+      <BookOpen size={16} strokeWidth={1.6} className="shrink-0" />
+      <span className="flex min-w-0 flex-col leading-tight">
+        <b className="truncate text-[13px] text-fg">{n.short}</b>
+        <small className="text-[11px] text-muted">{sub}</small>
+      </span>
+    </Link>
+  );
+}
+
+/** The daily reminder (Preferences → Habit): a browser notification while a tab is open, once a day. */
+function useReminder() {
+  const t = useToday();
+  const settings = useQuery({ queryKey: ["habit-settings"], queryFn: habit.settings });
+  useEffect(() => {
+    const s = settings.data;
+    if (!s?.reminder_enabled || typeof Notification === "undefined") return;
+    const tick = () => {
+      let last: string | null = null;
+      try {
+        last = localStorage.getItem("pp-reminder-shown");
+      } catch {
+        /* storage blocked: may show twice, never breaks */
+      }
+      const now = new Date();
+      if (!reminderDue(s, now, Boolean(t.data?.met), last) || Notification.permission !== "granted") return;
+      new Notification("PaperPath", { body: `${t.data?.to_go ?? "Some"} points to go today. Your streak is ${t.data?.streak.current ?? 0} days.`, tag: "pp-reminder" });
+      try {
+        localStorage.setItem("pp-reminder-shown", localDay(now));
+      } catch {
+        /* ignore */
+      }
+    };
+    tick();
+    const id = setInterval(tick, 60_000);
+    return () => clearInterval(id);
+  }, [settings.data, t.data]);
+}
+
 function LiveDot() {
   const [s, setS] = useState<SseStatus>(eventStream().status);
   useEffect(() => eventStream().onStatus(setS), []);
@@ -59,6 +120,8 @@ function LiveDot() {
 
 export function Shell() {
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const due = useReviewCount();
+  useReminder();
   const isOn = (to: string, exact?: boolean) => (exact ? path === to : path === to || path.startsWith(`${to}/`));
   return (
     <div className="grid h-full grid-cols-[212px_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]">
@@ -88,13 +151,16 @@ export function Shell() {
           >
             <Icon size={16} strokeWidth={1.6} />
             {label}
+            {to === "/review" && due > 0 && (
+              <span className="ml-auto rounded-[10px] bg-surface-2 px-[7px] text-[11px] tabular-nums text-muted max-[760px]:hidden" data-testid="nav-review-count" aria-label={`${due} due`}>
+                {due}
+              </span>
+            )}
           </Link>
         ))}
         <div className="mx-1.5 my-2.5 h-px bg-line max-[760px]:hidden" />
         <span className="label px-2.5 max-[760px]:hidden">Now reading</span>
-        <span className="flex items-center gap-2.5 px-2.5 py-[7px] text-[13px] text-muted max-[760px]:hidden">
-          <BookOpen size={16} strokeWidth={1.6} /> Nothing yet
-        </span>
+        <NowReading on={path.startsWith("/read/")} />
         <div className="mt-auto flex flex-col items-start gap-1.5 p-2.5 text-xs text-muted max-[760px]:hidden">
           <ProviderBadge />
           <LiveDot />

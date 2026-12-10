@@ -1,8 +1,9 @@
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, MessagesSquare, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { PaperSteps } from "../../components/path/PaperSteps";
 import { useToast } from "../../components/toast";
 import { EmptyState, Kbd } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
@@ -11,6 +12,7 @@ import { ErrorText } from "../../components/ui/field";
 import { anchorOf, type Anchor } from "../../components/ui/popover";
 import { QueryState } from "../../components/ui/state";
 import { lib, reader, type Annotation, type BibEntry, type CitationHit, type HighlightTag, type Rect, type ReaderBoot, type ReaderTheme } from "../../lib/library";
+import { review, useNodeQuiz } from "../../lib/learn";
 import { blobToBase64, qa, type AskAnchor } from "../../lib/qa";
 import { useSSE } from "../../lib/sse";
 import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
@@ -39,12 +41,13 @@ export function Reader() {
 
 function ReaderBody({ boot }: { boot: ReaderBoot }) {
   const f = boot.file;
+  const nodeParam = useSearch({ from: "/read/$paperId" }).node;
   const qc = useQueryClient();
   const fetchPdf = useMutation({ mutationFn: () => lib.fetch({ paper_id: boot.paper.id }), onSuccess: () => void qc.invalidateQueries() });
   if (!f || !f.exists)
     return (
       <div className="wrap">
-        <BackLink />
+        <BackLink node={boot.nodes.find((n) => n.id === nodeParam) ?? boot.nodes[0]} />
         <h1 className="font-paper">{boot.paper.title}</h1>
         <EmptyState
           title={f ? "The PDF file is missing" : "No PDF for this paper yet"}
@@ -66,11 +69,32 @@ function ReaderBody({ boot }: { boot: ReaderBoot }) {
   return <Viewer boot={boot} fileId={f.id} />;
 }
 
-function BackLink() {
+function BackLink({ node }: { node?: ReaderBoot["nodes"][number] }) {
   return (
     <Button variant="ghost" size="sm" asChild className="self-start">
-      <Link to="/library">
-        <ArrowLeft {...ICON} /> Library
+      {node ? (
+        <Link to="/paths/$pathId" params={{ pathId: node.path_id }} title={node.path_title}>
+          <ArrowLeft {...ICON} /> Path
+        </Link>
+      ) : (
+        <Link to="/library">
+          <ArrowLeft {...ICON} /> Library
+        </Link>
+      )}
+    </Button>
+  );
+}
+
+/** The reader's quiz button for a paper on a path: its label follows the quiz's state. */
+function QuizButton({ node }: { node: ReaderBoot["nodes"][number] }) {
+  const q = useNodeQuiz(node.id);
+  const st = q.data?.status;
+  if (node.status === "locked") return null;
+  const label = st === "ready" ? "Take the quiz" : st === "generating" ? "Quiz being written…" : st === "submitted" ? `Quiz · ${Math.round((q.data?.score ?? 0) * 100)}%` : st === "failed" ? "Quiz (retry)" : "Quiz";
+  return (
+    <Button size="sm" variant={st === "ready" ? "primary" : "default"} asChild>
+      <Link to="/paths/$pathId/papers/$nodeId/quiz" params={{ pathId: node.path_id, nodeId: node.id }} data-testid="reader-quiz">
+        {label}
       </Link>
     </Button>
   );
@@ -85,12 +109,18 @@ interface Pending {
 
 function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const paperId = boot.paper.id;
+  const search = useSearch({ from: "/read/$paperId" });
+  const node = boot.nodes.find((n) => n.id === search.node) ?? boot.nodes[0];
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const container = useRef<HTMLDivElement>(null);
   const { tool, tag, theme, setTool, setTag, setTheme, togglePanel, openThread } = useReader();
   const url = useMemo(() => reader.pdfUrl(fileId), [fileId]);
-  const { pdf, error, pages, page, scale } = usePdfViewer(container, url, (boot.progress?.last_page ?? 0) + 1);
+  const { pdf, error, pages, page, scale } = usePdfViewer(container, url, search.page ?? (boot.progress?.last_page ?? 0) + 1);
+  // a link to a page of the paper that's already open (quiz feedback, review cards) jumps there
+  useEffect(() => {
+    if (pdf && search.page && search.page <= pdf.doc.numPages) pdf.viewer.currentPageNumber = search.page;
+  }, [pdf, search.page]);
   const pageCount = pdf?.doc.numPages ?? boot.file?.page_count ?? 0;
   const parsing = boot.file?.parse_status === "queued" || boot.file?.parse_status === "parsing";
   const noText = boot.file?.parse_status === "no_text";
@@ -152,7 +182,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     },
   });
 
-  const highlight = (t: HighlightTag, note = false) => {
+  const highlight = (t: HighlightTag, note = false, toReview = false) => {
     if (!pending) return;
     const p = pending;
     setTag(t.id);
@@ -163,6 +193,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           window.getSelection()?.removeAllRanges();
           setPending(null);
           if (note) setOpenAnn({ id: a.id, anchor: p.anchor, edit: true });
+          if (toReview)
+            void review
+              .add(a.id)
+              .then(() => toast("Highlighted and added to review"))
+              .catch((e: unknown) => toast(e instanceof Error ? e.message : "Couldn't add it to review"));
         },
       },
     );
@@ -416,7 +451,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     mutationFn: (v: boolean) => reader.progress(paperId, { page: page - 1, finished: v }),
     onSuccess: (r) => {
       setFinished(r.finished);
-      toast(r.finished ? "Marked as finished" : "Marked as not finished");
+      toast(r.finished ? (node ? "Marked as finished: your quiz is being written" : "Marked as finished") : "Marked as not finished");
       void qc.invalidateQueries({ queryKey: ["library"] });
     },
   });
@@ -438,10 +473,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     <div className="absolute inset-0 flex flex-col">
       <header className="flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2">
         <div className="flex items-center gap-2">
-          <BackLink />
+          <BackLink node={node} />
         <h1 className="min-w-0 flex-1 truncate font-paper text-[16px]" title={boot.paper.title}>
           {boot.paper.title}
         </h1>
+        {node && <QuizButton node={node} />}
         <Button size="sm" variant="ghost" onClick={() => markFinished.mutate(!finished)} aria-pressed={finished} title="Mark finished">
           <CheckCircle2 {...ICON} className={finished ? "text-good" : undefined} /> {finished ? "Finished" : "Mark finished"}
         </Button>
@@ -519,6 +555,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           <option value="sepia">Sepia</option>
           <option value="dark">Dark</option>
         </select>
+        {node && (
+          <div className="ml-auto max-[760px]:ml-0">
+            <PaperSteps pathId={node.path_id} nodeId={node.id} paperId={paperId} at="read" readDone={finished} quizDone={["done", "needs_review"].includes(node.status)} />
+          </div>
+        )}
         </div>
       </header>
       {(parsing || noText || error || exportPdf.error) && (
@@ -586,6 +627,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           onNote={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], true)}
           onExplain={() => void askSelection("popover")}
           onAsk={() => void askSelection("thread")}
+          onReview={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], false, true)}
           aiReason={aiReason}
           onClose={() => setPending(null)}
         />

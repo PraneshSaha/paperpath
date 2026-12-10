@@ -78,6 +78,9 @@ def host_rate(host: str, creds: Credentials) -> float:
 _HOST_NAMES = {S2_HOST: "Semantic Scholar", OPENALEX_HOST: "OpenAlex", ARXIV_HOST: "arXiv"}
 
 
+MAX_RETRY_AFTER_S = 120.0  # a longer Retry-After fails the request instead of sleeping in a job
+
+
 class HttpError(RuntimeError):
     def __init__(self, status: int, url: str, body: str = "") -> None:
         super().__init__(f"HTTP {status} for {url}: {body[:200]}")
@@ -261,6 +264,10 @@ class ScholarlyHttp:
                 if status not in (429, 500, 502, 503, 504) or attempt >= budget:
                     raise HttpError(status, url, r.text)
                 retry_after = r.headers.get("retry-after")
+                if retry_after and retry_after.isdigit() and float(retry_after) > MAX_RETRY_AFTER_S:
+                    # e.g. OpenAlex's keyless daily budget: "come back in 19 hours". Waiting would hold the
+                    # job worker for that long, so give up now; the caller reports it in a sentence.
+                    raise HttpError(status, url, f"retry-after {retry_after}s: {r.text}")
             attempt += 1
             self.stats["retries"] += 1
             delay = float(retry_after) if retry_after and retry_after.isdigit() else min(60.0, 2.0**attempt)

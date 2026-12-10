@@ -36,7 +36,7 @@ CREATE TABLE paths (
   id TEXT PRIMARY KEY, title TEXT, input_kind TEXT, input_json TEXT, depth TEXT, topic_spec_json TEXT,
   status TEXT, build_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, parent_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   extension_kind TEXT, completed_at TEXT, archived_at TEXT, created_at TEXT, updated_at TEXT
-, source TEXT, model_label TEXT, error TEXT, stages_json TEXT);
+, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER);
 
 CREATE INDEX ix_candidate_pool_paper_id ON candidate_pool(paper_id);
 

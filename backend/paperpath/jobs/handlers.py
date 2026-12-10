@@ -168,3 +168,29 @@ async def path_regenerate_stage(ctx: JobContext) -> dict[str, Any]:
     ctx.bus.publish("path.changed", path_id=path_id)
     await ctx.log(f"stage {stage + 1}: added {', '.join(added)}")
     return {"path_id": path_id, "stage": stage, "added": added}
+
+
+@job("quiz_gen")
+async def quiz_gen(ctx: JobContext) -> dict[str, Any]:
+    """Write an end-of-paper quiz (M4). A failure is saved on the quiz as a sentence, with Retry."""
+    from paperpath.services import quiz as qsvc
+    from paperpath.services.qa import error_message
+
+    quiz_id = str(ctx.payload["quiz_id"])
+    rt = ctx.runtime
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        return (await rt.factory.run(agent_id, deps)).output
+
+    await ctx.progress(0.1, "writing questions")
+    try:
+        n = await qsvc.generate(ctx.db, quiz_id, run_agent)
+    except Exception as e:
+        msg = str(e) if isinstance(e, qsvc.QuizError) else error_message(e)
+        async with ctx.db.write() as c:
+            qsvc.fail(c, quiz_id, msg)
+        ctx.bus.publish("quiz.changed", quiz_id=quiz_id, status="failed")
+        raise
+    ctx.bus.publish("quiz.changed", quiz_id=quiz_id, status="ready")
+    return {"quiz_id": quiz_id, "questions": n}

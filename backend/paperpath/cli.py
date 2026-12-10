@@ -241,6 +241,142 @@ def dev_record_golden(
             typer.echo(f"  FAIL  {name}  {detail}")
 
 
+@dev_app.command("seed-habit")
+def dev_seed_habit(days: Annotated[int, typer.Option("--days", min=7, max=400)] = 120) -> None:
+    """Write plausible past days of focus points (through the real rollover) so Today has history."""
+    from paperpath.db.connect import open_connection
+    from paperpath.db.migrate import migrate
+    from paperpath.services import streak
+
+    s = get_settings()
+    s.ensure_dirs()
+    conn = open_connection(s.db_path)
+    migrate(conn, db_path=s.db_path)
+    with conn:
+        streak.seed_history(conn, days)
+        out = streak.summary(conn)
+    typer.echo(f"seeded {days} days: streak {out['streak']['current']}, today's goal {out['goal']}")
+
+
+remind_app = typer.Typer(no_args_is_help=True, help="Daily reminder outside the browser (launchd / cron).")
+app.add_typer(remind_app, name="remind")
+LAUNCHD_LABEL = "dev.paperpath.remind"
+
+
+def _remind_text() -> tuple[bool, str]:
+    from paperpath.db.connect import open_connection
+    from paperpath.db.migrate import migrate
+    from paperpath.services import streak
+
+    s = get_settings()
+    s.ensure_dirs()
+    conn = open_connection(s.db_path)
+    migrate(conn, db_path=s.db_path)
+    with conn:
+        out = streak.summary(conn)
+    if out["met"]:
+        return (
+            True,
+            f"Today's goal is met ({out['points']:g} of {out['goal']} points). Streak: {out['streak']['current']}.",
+        )
+    return False, (
+        f"{out['to_go']:g} points to go today (goal {out['goal']}). "
+        f"Your streak is {out['streak']['current']} days."
+    )
+
+
+@remind_app.command("check")
+def remind_check(
+    notify: Annotated[bool, typer.Option("--notify", help="Show a desktop notification (macOS)")] = False,
+) -> None:
+    """Say how far today's goal is; with --notify, as a notification when it isn't met yet."""
+    import subprocess
+    import sys
+
+    met, text = _remind_text()
+    typer.echo(text)
+    if notify and not met and sys.platform == "darwin":
+        safe = text.replace("\\", "").replace('"', "'")
+        subprocess.run(
+            ["osascript", "-e", f'display notification "{safe}" with title "PaperPath"'], check=False
+        )
+
+
+def _plist(hour: int, minute: int) -> str:
+    import os
+    import sys
+    from xml.sax.saxutils import escape
+
+    env = "".join(
+        f"<key>{k}</key><string>{escape(v)}</string>"
+        for k, v in (("PAPERPATH_HOME", os.environ.get("PAPERPATH_HOME", "")),)
+        if v
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0"><dict>'
+        f"<key>Label</key><string>{LAUNCHD_LABEL}</string>"
+        "<key>ProgramArguments</key><array>"
+        f"<string>{escape(sys.executable)}</string><string>-m</string><string>paperpath</string>"
+        "<string>remind</string><string>check</string><string>--notify</string></array>"
+        f"<key>StartCalendarInterval</key><dict><key>Hour</key><integer>{hour}</integer>"
+        f"<key>Minute</key><integer>{minute}</integer></dict>"
+        + (f"<key>EnvironmentVariables</key><dict>{env}</dict>" if env else "")
+        + "</dict></plist>\n"
+    )
+
+
+@remind_app.command("install")
+def remind_install(
+    at: Annotated[str, typer.Option("--at", help="HH:MM, local time")] = "21:00",
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print what would be installed")] = False,
+) -> None:
+    """Remind you daily at --at if the goal isn't met: a launchd agent on macOS, a crontab line elsewhere."""
+    import re
+    import subprocess
+    import sys
+
+    m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", at)
+    if not m:
+        raise typer.BadParameter("--at must be HH:MM")
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if sys.platform != "darwin":
+        line = f"{minute} {hour} * * * {sys.executable} -m paperpath remind check"
+        typer.echo("Add this line with `crontab -e` (PaperPath doesn't edit your crontab):")
+        typer.echo(line)
+        return
+    path = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+    body = _plist(hour, minute)
+    if dry_run:
+        typer.echo(f"would write {path}:")
+        typer.echo(body)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    subprocess.run(["launchctl", "unload", str(path)], check=False, capture_output=True)
+    subprocess.run(["launchctl", "load", str(path)], check=False)
+    typer.echo(f"installed {path}: a reminder at {at} on days the goal isn't met")
+
+
+@remind_app.command("uninstall")
+def remind_uninstall() -> None:
+    """Remove the launchd reminder (macOS)."""
+    import subprocess
+    import sys
+
+    if sys.platform != "darwin":
+        typer.echo("Remove the `paperpath remind check` line with `crontab -e`.")
+        return
+    path = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+    if not path.is_file():
+        typer.echo("no reminder installed")
+        return
+    subprocess.run(["launchctl", "unload", str(path)], check=False, capture_output=True)
+    path.unlink()
+    typer.echo(f"removed {path}")
+
+
 @spike_app.command("run")
 def spike_run(
     provider: Annotated[

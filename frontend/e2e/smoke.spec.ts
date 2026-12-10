@@ -7,7 +7,7 @@ test("shell loads with the mock's navigation and a live event stream", async ({ 
     await expect(nav.getByRole("link", { name: item })).toBeVisible();
   }
   await expect(nav.getByRole("link", { name: "New path" })).toBeVisible();
-  await expect(page.getByText("Coming in M4")).toBeVisible();
+  await expect(page.getByTestId("streak-card")).toBeVisible(); // Today is real from M4 on
   await expect(nav.getByText("live")).toBeVisible({ timeout: 10_000 });
   await expect(nav.getByText("No AI provider yet")).toBeVisible();
 });

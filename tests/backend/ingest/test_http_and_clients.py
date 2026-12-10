@@ -104,6 +104,19 @@ async def test_retry_on_429_with_retry_after_then_success():
     assert len(sleeps) == 2 and all(2 <= s <= 2.5 for s in sleeps)
 
 
+async def test_a_retry_after_of_hours_fails_now_instead_of_sleeping():
+    """OpenAlex's keyless daily budget answers "retry in ~19 h": waiting would hold the job worker that long."""
+    from paperpath.ingest.http import HttpError
+
+    def handler(req):
+        return httpx.Response(429, headers={"retry-after": "69743"}, text="daily budget used")
+
+    h, sleeps = make(handler)
+    with pytest.raises(HttpError) as e:
+        await h.get_json("https://api.openalex.org/works", ttl_s=0)
+    assert e.value.status == 429 and sleeps == []
+
+
 async def test_429_gets_a_longer_budget_and_reports_retries():
     """Keyless S2 429s are waited out longer than 5xx errors, and the job log hears about it."""
     n = {"i": 0}

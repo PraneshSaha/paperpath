@@ -109,6 +109,8 @@ export interface ReaderBoot {
   tags: HighlightTag[];
   theme: ReaderTheme;
   annotation_count: number;
+  /** Nodes of this paper on active paths (M4: stepper and quiz). */
+  nodes: { id: string; path_id: string; path_title: string; status: string }[];
 }
 
 export type Rect = [number, number, number, number];

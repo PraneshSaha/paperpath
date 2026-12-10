@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { create } from "zustand";
-import { paths, type ConceptPaper } from "../../lib/paths";
+import { paths, type ConceptCardData, type ConceptPaper } from "../../lib/paths";
+import { useSSE } from "../../lib/sse";
 import { Label } from "../ui/card";
 import { Drawer } from "../ui/drawer";
 import { Pill } from "../ui/pill";
@@ -33,9 +34,38 @@ function Papers({ title, items }: { title: string; items: ConceptPaper[] }) {
 }
 
 /** The concept card: name, description, papers that introduce / use it, prerequisites. Mounted once in the shell. */
+function Mastery({ m }: { m: ConceptCardData["mastery"] }) {
+  if (!m)
+    return (
+      <div className="flex flex-wrap items-center gap-2" data-testid="mastery">
+        <Pill>not yet seen</Pill>
+        <span className="text-xs text-muted">Mastery starts with the first quiz question or review card on it.</span>
+      </div>
+    );
+  const pct = Math.round(m.value * 100);
+  const tone = m.level === "mastered" ? "good" : m.level === "learning" ? "warn" : "bad";
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="mastery">
+      <div className="flex flex-wrap items-center gap-2">
+        <Pill tone={tone}>{m.level}</Pill>
+        <span className="text-[13px] tabular-nums">mastery {pct}%</span>
+        <span className="text-xs text-muted">
+          from {m.n_obs} {m.n_obs === 1 ? "answer" : "answers"} (quizzes and reviews)
+        </span>
+      </div>
+      <div className="score-bar" aria-hidden>
+        <i style={{ width: `${pct}%`, background: `var(--${tone})` }} />
+      </div>
+    </div>
+  );
+}
+
 export function ConceptDrawer() {
   const { target, open, close } = useConceptCard();
   const key = target ? ("id" in target ? `id:${target.id}` : `name:${target.name.toLowerCase()}`) : "";
+  const qc = useQueryClient();
+  // mastery moves with every quiz and review
+  useSSE(() => void qc.invalidateQueries({ queryKey: ["concept"] }), ["review.changed", "quiz.changed", "habit.changed"]);
   const q = useQuery({
     queryKey: ["concept", key],
     queryFn: () => (target && "id" in target ? paths.concept(target.id) : paths.conceptByName((target as { name: string }).name)),
@@ -54,10 +84,7 @@ export function ConceptDrawer() {
         {c && (
           <div className="flex flex-col gap-4">
             <p>{c.description || "No description yet."}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Pill>not yet seen</Pill>
-              <span className="text-xs text-muted">Mastery arrives with quizzes (M4).</span>
-            </div>
+            <Mastery m={c.mastery} />
             <Papers title="Introduced by" items={c.papers.introduces} />
             <Papers title="Used by" items={[...c.papers.uses, ...c.papers.improves]} />
             {c.prerequisites.length > 0 && (

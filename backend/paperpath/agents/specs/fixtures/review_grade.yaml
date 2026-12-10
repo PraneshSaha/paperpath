@@ -1,0 +1,6 @@
+default:
+  learner: {name: Sam}
+  input:
+    front: "Why does RoI pooling's quantisation hurt mask prediction but barely hurt box classification?"
+    back: "Rounding the RoI and bin boundaries misaligns features by up to half a stride. Classification tolerates it; pixel masks need sub-cell alignment, which RoIAlign gives with bilinear sampling."
+    answer: "Rounding misaligns the features, which matters for pixel-accurate masks."

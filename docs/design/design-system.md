@@ -91,6 +91,9 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `ScoreRows` | `path/bits.tsx` | a selection-score breakdown: label ×weight, bar, value; a weight the source can't supply shows `n/a` and says why in its tooltip |
 | `ConceptDrawer`, `useConceptCard` | `path/ConceptDrawer.tsx` | the concept card, mounted once in the shell; anything (path chips, concept map, Ask chips) opens it with `useConceptCard.open({id} \| {name})` |
 | `SpineGraph`, `CitationGraph`, `ConceptMap` | `routes/paths/graphs/` | the path views: our own SVG over pure layout helpers (`layout.ts`: dagre, a year axis that compresses empty years, a deterministic d3-force run). Nodes are `role=button`, Tab-focusable, Enter selects; the box scrolls sideways, the page never does |
+| `PaperSteps` | `path/PaperSteps.tsx` | a path paper's stepper Read → Quiz → Implement (`.psteps`): done steps get a check, the current one `aria-current="step"`, later-milestone steps disabled and named. In the reader header (path papers) and on the quiz page |
+| `Ring`, `Heatmap`, `Sparkline`, `FlameMark` | `routes/today/Today.tsx` | Today's focus-points ring (`ringDash`), 26-week heatmap (`heatColumns`; `data-l` 0–4, `f` = freeze day, outlined), the goal-trend line (`sparkPath`) and the streak flame (grey at 0). Pure helpers in `lib/learn.ts`, unit-tested |
+| `Flashcard` | `routes/review/Review.tsx` | one review card: source line with an "open p.N" link, serif front (`.flash`), answer box → Check → the back (`.fb`), the agent's grade and suggestion, four `.rate` buttons with their intervals; the suggestion is outlined (`.sugg`) |
 | `Composer` | `ai/composer.tsx` | the message box for a conversation: Enter sends, Shift+Enter is a newline, grows to 160px; turns into Stop while an answer runs; disabled with the reason as placeholder |
 
 Rules:
@@ -133,6 +136,18 @@ Rules:
   model" on the right. Failures are one `ErrorText` sentence; a stopped answer says "Stopped." (in a
   thread: "This answer wasn't saved"). The question side of a thread is an accent-weak bubble on the
   right, quoting the passage in the paper serif.
+- **Quiz page**: breadcrumb + `PaperSteps` → label, h1 (the paper's title), "N questions · required to
+  unlock … · pass mark 70%" → after submit a score `Pill` and a result `Card` (what happened to this
+  paper and the next one, points, cards added; Retake / Back to path / the one primary Next) → one
+  `Card` per question (`.qnum` mono label, concept · page on the right, `.opt` radio rows; after
+  submit right/wrong rows and an `.fb` feedback block with a page link and the model answer).
+  States: none (Write the quiz now / Keep reading), generating (`BusyPill`, updates by itself), failed
+  (bad `Callout` with the sentence and Retry).
+- **Review queue**: a 680px column: label + "N cards due" h1, session pill → one `Flashcard` → a muted
+  line on where cards come from. Empty → `EmptyState` saying when the next card is due.
+- **Home dashboard** (Today): date h1, one sentence on points to go and the one primary Continue → a
+  three-column row (streak, points ring + legend + "Why is today's goal N?" `details`, heatmap) → a
+  two-column row (current path, due today with a quick build box). Rows stack under 1100px / 760px.
 - **Conversation panel** (Threads tab): list of threads (title, page, answer count, date) with a
   `Composer` at the bottom for whole-paper questions; a thread view with a back button, title, ghost
   rename and inline delete (Delete + Keep, one sentence on what goes), "Go to the passage", the turns,
@@ -154,8 +169,8 @@ Rules:
   - Sepia and dark themes filter only the page canvas, so highlight colours stay true.
   - Shortcuts: `j`/`k` page, `h` highlight, `n` note (or toggle Notes), `1`–`8` pick a tag while text is
     selected, `/` find, `a` area tool, `+`/`-` zoom, Esc closes. A hint strip shows the main ones.
-  - Actions that arrive later (Add to review, Add to path) are visible but disabled, and labelled with
-    their milestone.
+  - Actions that arrive later (Add to path) are visible but disabled, and labelled with their milestone.
+    Add to review (M4) highlights and makes a card in one step.
   - Explain (`e`) and Ask in thread (`t`) need an AI provider: without one they're disabled, their
     tooltip says why, and the menu shows a "set up an AI provider in Preferences" link. An area ask needs
     a model that reads images; otherwise its buttons are disabled with the model's name and the reason.
@@ -170,12 +185,34 @@ Rules:
     removed it from the path."
   - The model the builder runs on is named under the form with a link to role routing; a subscription
     provider shows its `SubscriptionPill` there too.
-  - Mastery, quizzes, exercises and Extend are visible but disabled, labelled M4 / M5 / M6.
+  - Exercises and Extend are visible but disabled, labelled M5 / M6.
+  - A locked paper says what unlocks it ("Unlocks when you finish the quiz on X."). Node colours: done
+    green, reading/available accent, needs review / retake amber, locked grey.
+  - Concepts are coloured by mastery (weak < 40% red, learning amber, mastered ≥ 70% green, unseen
+    grey) with a legend; the concept card shows the bar, the percent and how many answers it rests on.
+- **Quizzes and review:**
+  - The answer key, model answers and rubrics never reach the page before submit.
+  - Every feedback line links to the page it's about. Every miss becomes a review card, and the result
+    card says how many.
+  - A fail never takes back a completed paper; "require a pass" is a path setting (default in Habit).
+  - An empty review answer counts as Again without a model call; the suggested rating is a
+    suggestion, the four buttons always work.
+- **Streak:** the goal is explained in numbers on request, never just stated. Freeze days are outlined,
+  not filled. Notification permission is asked only when the reminder is switched on.
 - **Library:** a paper that couldn't be identified is still readable: it stays in Unread/Reading with a
   quiet "Not identified" pill. "Needs attention" is only for failures, missing files and "Is this…?"
   questions.
 
 ## 6. Change log
+- **2026-12-10 (M4)**
+  - Added `PaperSteps`, the Today pieces (`Ring`, `Heatmap`, `Sparkline`, `FlameMark`) and `Flashcard`;
+    the Quiz page, Review queue and Home dashboard patterns; the quiz/review/streak product rules.
+  - Shell: a due-count badge on Review and a live "Now reading" link (path paper, page or "quiz ready").
+  - Mastery colours on the concept map and concept card; needs-review / retake node colours.
+  - The reader shows the stepper and a Quiz button for path papers; its back link goes to the path.
+  - Today's points legend rows don't wrap; the ring shows one decimal.
+  - Server events need a listener per name in `lib/sse.ts`; a test now keeps it in step with the
+    backend (M4's events were silently dropped until the scenario run).
 - **2026-12-10 (M3)**
   - Added `StepLog`, `MiniSpine`, `ScoreRows`, `ConceptDrawer` (`components/path/`) and the three graph
     views with pure, unit-tested layout helpers; the Graph workspace pattern; the Paths product rules.

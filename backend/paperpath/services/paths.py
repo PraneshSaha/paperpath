@@ -67,7 +67,7 @@ def _json(s: str | None, default: Any = None) -> Any:
 def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
     row = c.execute(
         "SELECT id, title, status, input_kind, input_json, depth, topic_spec_json, source, model_label, error, "
-        "stages_json, build_job_id, created_at, updated_at, archived_at FROM paths WHERE id = ?",
+        "stages_json, build_job_id, created_at, updated_at, archived_at, require_pass FROM paths WHERE id = ?",
         (path_id,),
     ).fetchone()
     if row is None:
@@ -182,6 +182,25 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
             [*cids, *cids],
         )
     ]
+    from paperpath.services import mastery as mastery_svc
+    from paperpath.services import quiz as quiz_svc
+
+    m = mastery_svc.for_concepts(c, list(concepts))
+    for k in concepts.values():
+        k["mastery"] = round(m[k["id"]], 3) if k["id"] in m else None
+        k["level"] = mastery_svc.level(m.get(k["id"]))
+    hints = quiz_svc.unlock_hint(nodes)
+    quizzes = {
+        r[0]: {"id": r[1], "status": r[2], "score": r[3]}
+        for r in c.execute(
+            "SELECT z.path_node_id, z.id, z.status, z.score FROM quizzes z JOIN path_nodes n ON n.id = z.path_node_id "
+            "WHERE n.path_id = ? ORDER BY z.created_at",
+            (path_id,),
+        )
+    }  # later rows win: each node's latest quiz
+    for n in nodes:
+        n["unlock_hint"] = hints.get(n["id"])
+        n["quiz"] = quizzes.get(n["id"])
     for n in nodes:
         n["introduces"] = [k["id"] for k in concepts.values() if n["id"] in k["introduced_by"]]
         n["builds_on"] = [k["id"] for k in concepts.values() if n["id"] in k["used_by"]]
@@ -212,6 +231,8 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         "title": p["title"],
         "status": p["status"],
         "archived": p["archived_at"] is not None,
+        "require_pass": None if p["require_pass"] is None else bool(p["require_pass"]),
+        "require_pass_effective": quiz_svc.require_pass(c, p["require_pass"]),
         "input_kind": p["input_kind"],
         "built_from": built_from(p["input_kind"], inp),
         "options": inp,
@@ -333,8 +354,14 @@ def get_concept(c: sqlite3.Connection, concept_id: int) -> dict[str, Any]:
         "prerequisites": pre,
         "leads_to": leads,
         "paths": paths,
-        "mastery": None,  # M4
+        "mastery": _mastery(c, concept_id),
     }
+
+
+def _mastery(c: sqlite3.Connection, concept_id: int) -> dict[str, Any] | None:
+    from paperpath.services import mastery as mastery_svc
+
+    return mastery_svc.get(c, concept_id)
 
 
 def find_concept(c: sqlite3.Connection, name: str) -> int | None:

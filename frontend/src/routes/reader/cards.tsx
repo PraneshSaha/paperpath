@@ -9,6 +9,8 @@ import { ErrorText } from "../../components/ui/field";
 import { MenuItem, MenuList } from "../../components/ui/menu";
 import { Popover, type Anchor } from "../../components/ui/popover";
 import { Toolbar } from "../../components/ui/toolbar";
+import { useToast } from "../../components/toast";
+import { review } from "../../lib/learn";
 import { authorsLine, lib, reader, type Annotation, type BibEntry, type HighlightTag } from "../../lib/library";
 import { tagColor } from "./overlays";
 
@@ -48,6 +50,7 @@ export function SelectionMenu({
   onNote,
   onExplain,
   onAsk,
+  onReview,
   aiReason,
   onClose,
 }: {
@@ -61,6 +64,7 @@ export function SelectionMenu({
   onNote: () => void;
   onExplain: () => void;
   onAsk: () => void;
+  onReview: () => void;
   aiReason?: string;
   onClose: () => void;
 }) {
@@ -89,7 +93,7 @@ export function SelectionMenu({
         <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={onAsk} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
           Ask in thread
         </MenuItem>
-        <MenuItem icon={<Layers {...ICON} />} soon="M4">
+        <MenuItem icon={<Layers {...ICON} />} onSelect={onReview} disabled={busy} title="Highlight it and make a review card: the quote on the front, your note or the thread's answer on the back">
           Add to review
         </MenuItem>
       </MenuList>
@@ -144,6 +148,11 @@ export function AnnotationCard({
   });
   const remove = useMutation({ mutationFn: () => reader.remove(fileId, ann.id), onSuccess: () => (onChanged(), onClose()) });
   const dirty = note !== (ann.note_md ?? "");
+  const toast = useToast((s) => s.show);
+  const addReview = useMutation({
+    mutationFn: () => review.add(ann.id),
+    onSuccess: (r) => toast(r.created ? "Added to review" : "Already in review"),
+  });
   return (
     <Popover anchor={anchor} onClose={onClose} label={ann.kind === "area" ? "Area" : "Highlight"} width={320}>
       <TagPicker tags={tags} value={ann.tag} onPick={(t) => update.mutate({ tag: t.id, color: t.color })} />
@@ -189,6 +198,11 @@ export function AnnotationCard({
             </Button>
           </>
         )}
+        {ann.quote && (
+          <Button size="sm" variant="ghost" onClick={() => addReview.mutate()} disabled={addReview.isPending} title="Make a review card from this highlight">
+            <Layers {...ICON} /> Review
+          </Button>
+        )}
         <span className="flex-1" />
         {confirm ? (
           <>
@@ -206,7 +220,7 @@ export function AnnotationCard({
         )}
       </Toolbar>
       {update.isSuccess && !dirty && <span className="text-xs text-muted">Saved</span>}
-      <ErrorText error={update.error || remove.error} />
+      <ErrorText error={update.error || remove.error || addReview.error} />
     </Popover>
   );
 }

@@ -2,12 +2,12 @@ import type { NodeStatus, ScoreKey, Weights } from "../../lib/paths";
 import { SCORE_ROWS } from "../../lib/paths";
 import { cn } from "../../lib/utils";
 
-/** One square per spine paper: done (green), reading or available (accent), locked (grey). */
-export function MiniSpine({ spine, label }: { spine: NodeStatus[]; label: string }) {
+/** One square per spine paper: done (green), needs review (amber), reading or available (accent), locked (grey). */
+export function MiniSpine({ spine, label }: { spine: (NodeStatus | string)[]; label: string }) {
   return (
     <div className="mini-spine" role="img" aria-label={label}>
       {spine.map((s, i) => (
-        <b key={i} className={cn(s === "done" && "done", s === "reading" && "now", s === "available" && "open")} />
+        <b key={i} className={cn(s === "done" && "done", (s === "needs_review" || s === "retake") && "review", s === "reading" && "now", s === "available" && "open")} />
       ))}
     </div>
   );

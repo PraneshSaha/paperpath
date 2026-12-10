@@ -14,6 +14,7 @@ from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
 from paperpath.pathbuilder.pipeline import BuildOptions
 from paperpath.services import paths as svc
+from paperpath.services import streak
 
 router = APIRouter(tags=["paths"])
 
@@ -336,6 +337,9 @@ async def finalise(path_id: str, db: DB, rt: RT) -> dict[str, Any]:
         async with db.write() as c:
             fetch = svc.finalise(c, path_id)
             jobs = [queue.enqueue(c, "paper_fetch", {"paper_id": pid}) for pid in fetch]
+            streak.record(
+                c, "path", streak.POINTS["path_finalised"], f"path:{path_id}:finalised", path_id=path_id
+            )
     except svc.PathError as e:
         raise _err(e) from None
     for j in jobs:

@@ -29,6 +29,7 @@ dependencies = [
   "rapidfuzz>=3.14.6",
   "python-multipart>=0.0.34",
   "fastembed>=0.9.1",
+  "fsrs>=6.3.4",
 ]
 
 [project.optional-dependencies]

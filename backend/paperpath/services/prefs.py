@@ -17,6 +17,10 @@ DEFAULTS: dict[str, Any] = {
     "daily_goal_floor": 15,
     "daily_goal_ceiling": 60,
     "require_quiz_pass": False,
+    # M4 habit
+    "day_rollover_hour": 4,
+    "reminder_enabled": False,
+    "reminder_time": "21:00",
     # M1 library + reader
     "embedding_backend": "fastembed",  # fastembed | ollama | off (embed.BACKENDS)
     "reader_theme": "light",  # light | sepia | dark

@@ -1,0 +1,18 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input:
+    concepts: [RoI pooling, shared conv features, multi-task loss]
+    avoid: []
+    pages:
+      - {page: 1, text: "GridPool computes one convolutional feature map per image and shares it across all region proposals, so the cost of the backbone no longer grows with the number of proposals."}
+      - {page: 2, text: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the features in each cell. The output is therefore 7x7 regardless of the region's size, which lets fully connected layers follow."}
+      - {page: 3, text: "Training uses a multi-task loss: a softmax classification loss plus a smooth L1 box-regression loss. Smooth L1 is less sensitive to outliers than L2, which avoids exploding gradients."}
+retake:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input:
+    concepts: [RoI pooling]
+    avoid: ["Why does GridPool use smooth L1 instead of L2?"]
+    pages:
+      - {page: 2, text: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the features in each cell."}

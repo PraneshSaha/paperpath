@@ -6,7 +6,8 @@ import { useSSE } from "./sse";
 export type Depth = "overview" | "standard" | "deep";
 export type PathStatus = "queued" | "building" | "failed" | "draft" | "active";
 export type Impl = "full" | "partial" | "theory";
-export type NodeStatus = "locked" | "available" | "reading" | "done";
+export type NodeStatus = "locked" | "available" | "reading" | "done" | "needs_review" | "retake";
+export type MasteryLevel = "unseen" | "weak" | "learning" | "mastered";
 export type StepStatus = "pending" | "running" | "ok" | "error";
 
 export interface Step {
@@ -48,6 +49,8 @@ export interface PathNode {
   in_library: boolean;
   introduces: number[];
   builds_on: number[];
+  unlock_hint: string | null;
+  quiz: { id: string; status: "generating" | "ready" | "failed" | "submitted"; score: number | null } | null;
 }
 
 export interface Concept {
@@ -56,6 +59,8 @@ export interface Concept {
   description: string;
   introduced_by: string[];
   used_by: string[];
+  mastery: number | null;
+  level: MasteryLevel;
 }
 
 export interface WhyNot {
@@ -75,6 +80,8 @@ export interface Path {
   title: string;
   status: PathStatus;
   archived: boolean;
+  require_pass: boolean | null;
+  require_pass_effective: boolean;
   input_kind: "topic" | "papers" | "folder";
   built_from: string;
   depth: Depth;
@@ -152,7 +159,7 @@ export interface ConceptCardData {
   prerequisites: { id: number; name: string }[];
   leads_to: { id: number; name: string }[];
   paths: { id: string; title: string }[];
-  mastery: number | null;
+  mastery: { value: number; n_obs: number; updated_at: string; level: MasteryLevel } | null;
 }
 export interface ConceptPaper {
   paper_id: number;
@@ -198,6 +205,8 @@ export function usePath(id: string) {
       void qc.invalidateQueries({ queryKey: ["paths"] });
     }
   }, PATH_EVENTS);
+  // a review rating moves concept mastery, which colours the concept map
+  useSSE(() => void qc.invalidateQueries({ queryKey: ["path", id] }), ["review.changed"]);
   return q;
 }
 

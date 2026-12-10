@@ -10,6 +10,11 @@ CREATE TABLE concept_mastery (concept_id INTEGER PRIMARY KEY REFERENCES concepts
 
 CREATE TABLE concepts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, aliases_json TEXT, description TEXT, created_at TEXT);
 
+CREATE TABLE mastery_events (
+  id INTEGER PRIMARY KEY, concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+  source TEXT NOT NULL, value REAL NOT NULL, mastery REAL NOT NULL, at TEXT NOT NULL
+);
+
 CREATE TABLE paper_concepts (
   paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
   concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
@@ -17,5 +22,7 @@ CREATE TABLE paper_concepts (
 ) WITHOUT ROWID;
 
 CREATE INDEX ix_concept_edges_dst ON concept_edges(dst, src);
+
+CREATE INDEX ix_mastery_events_concept ON mastery_events(concept_id, at);
 
 CREATE INDEX ix_paper_concepts_concept_id ON paper_concepts(concept_id, paper_id);
