@@ -3,7 +3,7 @@
 Run on 2026-12-10 by Claude in a **headed** browser (agent-browser, 1280×900, plus 390 px for the
 layout checks). The final run started from an empty, throwaway `PAPERPATH_HOME` on port 7913, seeded
 with 60 past days, with the synthetic scholarly world, using `scripts/scenarios/m4.sh` in the order
-`S Q R M T H L Z O`, then `W` on the same server. Screenshots and the raw results file are in
+`S Q R M T H L W Z O` (rerun after the quiz prompt change below). Screenshots and the raw results file are in
 `docs/testing/evidence/m4/`.
 
 ## Summary
@@ -11,7 +11,7 @@ with 60 past days, with the synthetic scholarly world, using `scripts/scenarios/
 | | Result |
 |---|---|
 | Scenario checks (final clean run + live) | **44 pass, 0 fail** (42 on the Fake planner, 2 live) |
-| pytest | 313 passed with `-m ""` (incl. perf): 19 new unit tests (goal rules, rollover, caps, freezes, heatmap, FSRS, suggestion, mastery), 6 new API integration tests (quiz → unlock → retake, require-pass, review from highlights, Today, Habit settings), an SSE event-name guard, a Retry-After cap test |
+| pytest | 315 passed with `-m ""` (incl. perf): 19 new unit tests (goal rules, rollover, caps, freezes, heatmap, FSRS, suggestion, mastery), 6 new API integration tests (quiz → unlock → retake, require-pass, review from highlights, Today, Habit settings), an SSE event-name guard, a Retry-After cap test |
 | `make perf` | 58 passed |
 | vitest | 51 passed (5 new: ring arc, heatmap columns, sparkline path, reminder timing) |
 | Playwright | 8 passed (new `zz-learn`: attach a PDF → quiz → unlock rule → review badge and a rating → Today legend and why-goal) |
@@ -28,8 +28,8 @@ with 60 past days, with the synthetic scholarly world, using `scripts/scenarios/
 | quiz_gen | Fake planner · planner | ok | 3 | — | <1 s |
 | quiz_grade | Fake planner · planner | ok | 1 | — | <1 s |
 | review_grade | Fake planner · planner | ok | 1 | — | <1 s |
-| quiz_gen | Claude Code (routed, not default) · haiku | ok | 1 | 11942 / 6817 | 33.6 s |
-| quiz_grade | Claude Code · haiku | ok | 1 | 2426 / 1311 | 8.3 s |
+| quiz_gen | Claude Code (routed, not default) · haiku | ok | 1 | 3199 / 3527 | 19.8 s |
+| quiz_grade | Claude Code · haiku | ok | 1 | 2912 / 1312 | 8.5 s |
 
 The live part made two calls on the subscription.
 
@@ -47,9 +47,16 @@ The live part made two calls on the subscription.
 - **Today (T3)**: "The median of your last 14 active days is 61.6 points. 61.6 × 1.05 = 64.7, rounded to
   65. The cap is the lower of last goal × 1.15 (63.2) and your ceiling (60)… it holds at 55 instead of
   growing." Streak 53, 2 freezes banked, freeze days outlined in the heatmap.
-- **Live (O1–O2)**: Claude Code wrote 5 questions (4 options on each MCQ) and graded the short answers
-  with specific feedback: 25% with "You correctly say GridPool pools each region into a fixed grid, …",
-  0% for a vague "shared computation" answer.
+- **Live (O1–O2)**: Claude Code wrote 5 conceptual questions (4 options on each MCQ) and graded the
+  short answers with specific feedback. The questions, after the prompt change:
+  1. Why is pooling every region into a fixed-size grid needed for the classifier and box heads to work
+     across regions of different scales? (MCQ)
+  2. The trade-off of one shared feature map: what is gained, and what happens to speed if each region
+     ran its own network? (short)
+  3. Why does pooling from one shared map help when there are very many candidate boxes? (MCQ)
+  4. What would you check before trusting the claimed speed advantage, and when might it shrink? (short)
+  5. Why do two heads share one pooled input, and what changes if they needed different resolutions?
+     (short)
 
 ## Bugs found by the run and fixed
 | Found | Fix |
@@ -62,11 +69,20 @@ The live part made two calls on the subscription.
 | Today's legend wrapped ("Reading · 0 / min") and the ring showed 2 for 2.2 points | Nowrap legend rows, wider middle column, one decimal in the ring |
 | The perf data generator wrote review cards with the same source, which the new unique index rejects | Unique source ids |
 
+## Quiz questions test concepts, not recall (after the first run)
+The first live quiz opened with "what does reference [4] contribute?". At the user's direction the quiz
+writer now asks holistic, conceptual questions:
+- the prompt asks for why / what-if / trade-off / comparison / failure-case questions that need the
+  paper's argument, standing on their own (no "on page N", no copied quotes), with misconceptions as
+  MCQ distractors; it forbids reference-list, citation-number, author, figure/table/equation-number
+  and exact-number questions;
+- the reference list (and anything after it) is cut from the text before the model sees it, which
+  also cut the live call's input from ~11.9k to ~3.2k tokens;
+- a server check drops recall-style questions a model writes anyway (`is_recall`), and the dev fake
+  writes concept questions too.
+Rerun: 44/44. One live question still mentions "the excerpt", but asks the learner to judge a claim,
+not recall it.
+
 ## Known gaps
-- Claude Code's first live question asked what reference [4] contributes: a question about the
-  reference list. The quiz prompt should steer away from the references section (follow-up; the fake
-  writer never does this).
 - The browser reminder needs a tab open and notification permission; the headed run can't grant
   permission, so L checks the CLI path and vitest checks the timing rule (`reminderDue`).
-- Section H's clean-up first restored floor 10 / ceiling 120 instead of the real defaults (15 / 60); fixed
-  in the script after the run. It ran after T, so no check read the wrong values.

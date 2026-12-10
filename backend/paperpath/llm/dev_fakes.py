@@ -186,10 +186,14 @@ _DISTRACTORS = [
     "It trades all accuracy for a smaller model file.",
     "It requires a separate network for every object class.",
 ]
-_MCQ_T = ["Which statement matches what the paper says on page {p}?", "According to page {p}, which is true?"]
+# conceptual, like the real prompt asks for: why / what-if / how it connects, never "what does page N say"
+_MCQ_T = [
+    "Which idea best explains why {c} works in this paper's approach?",
+    "What is the key reason {c} helps here?",
+]
 _SHORT_T = [
-    "In your own words, explain this point from page {p}: \u201c{s}\u201d",
-    "Why does it matter that \u201c{s}\u201d (page {p})? Explain the reasoning.",
+    "Explain why {c} matters to the paper's approach, and what would go wrong without it.",
+    "How would the method behave if {c} were changed or removed? Reason from the paper's argument.",
 ]
 
 
@@ -225,7 +229,7 @@ def quiz_draft(text: str) -> dict[str, Any]:
             correct = (off + i) % 4
             opts = [_DISTRACTORS[(off + i + k) % len(_DISTRACTORS)] for k in range(3)]
             opts.insert(correct, clip)
-            prompt = _MCQ_T[t].format(p=p)
+            prompt = _MCQ_T[t].format(c=concept or "the paper's method")
             q = {
                 "kind": "mcq",
                 "prompt": prompt,
@@ -237,7 +241,7 @@ def quiz_draft(text: str) -> dict[str, Any]:
                 "page": p,
             }
         else:
-            prompt = _SHORT_T[t].format(p=p, s=clip)
+            prompt = _SHORT_T[t].format(c=concept or "the paper's main idea")
             terms = _terms(s)[:3]
             q = {
                 "kind": "short",

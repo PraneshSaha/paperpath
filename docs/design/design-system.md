@@ -191,6 +191,8 @@ Rules:
   - Concepts are coloured by mastery (weak < 40% red, learning amber, mastered ≥ 70% green, unseen
     grey) with a legend; the concept card shows the bar, the percent and how many answers it rests on.
 - **Quizzes and review:**
+  - Questions test concepts (why, what if, trade-offs, comparisons), never recall of wording, references,
+    figure numbers or exact figures; a question never says "on page N", only its feedback links there.
   - The answer key, model answers and rubrics never reach the page before submit.
   - Every feedback line links to the page it's about. Every miss becomes a review card, and the result
     card says how many.

@@ -11,6 +11,7 @@ Node status: locked → available → reading → done | needs_review (below 70%
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
@@ -223,6 +224,37 @@ def mark_reading(c: sqlite3.Connection, paper_id: int) -> None:
     )
 
 
+# the reference list starts with a "References" / "Bibliography" heading followed by the first entry
+_REFS = re.compile(
+    r"\b(?:References|REFERENCES|Bibliography|BIBLIOGRAPHY)\s+(?=\[1\]|1\.\s|\(1\)|[A-Z][A-Za-z'-]+,\s)"
+)
+# recall-style questions the prompt forbids; dropped if a model writes them anyway
+_RECALL = re.compile(
+    r"\[\d+\]|\breference\s*\d|\b(?:fig(?:ure)?|table|eq(?:uation)?)\.?\s*\d|\bon page\s*\d|\bpage\s*\d+\s+says"
+    r"|according to (?:the )?(?:excerpt|page|text)|what does the paper say on|\bwho (?:wrote|proposed|authored)",
+    re.I,
+)
+
+
+def is_recall(prompt: str) -> bool:
+    """A question about the paper's wording or apparatus rather than its ideas."""
+    return bool(_RECALL.search(prompt))
+
+
+def strip_references(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the reference list (and anything after it) so questions come from the ideas, not citations.
+    Only a heading in the second half of the paper counts, so a "References" word early on is kept."""
+    half = len(pages) // 2
+    for i, p in enumerate(pages):
+        if i < half and len(pages) > 1:
+            continue
+        m = _REFS.search(p["text"])
+        if m:
+            head = p["text"][: m.start()].strip()
+            return pages[:i] + ([{"page": p["page"], "text": head}] if head else []) or pages
+    return pages
+
+
 def _pages_for(c: sqlite3.Connection, paper_id: int) -> list[dict[str, Any]]:
     from paperpath.services import library as lib
 
@@ -240,7 +272,8 @@ def _pages_for(c: sqlite3.Connection, paper_id: int) -> list[dict[str, Any]]:
         except (IndexError, OSError):
             continue
         if t:
-            pages.append({"page": i + 1, "text": t[:per]})
+            pages.append({"page": i + 1, "text": t})
+    pages = [{"page": p["page"], "text": p["text"][:per]} for p in strip_references(pages)]
     if not pages:
         raise QuizError("This paper has no text layer, so a quiz can't be written from it.")
     return pages
@@ -278,6 +311,8 @@ async def generate(db: Any, quiz_id: str, run_agent: RunAgent) -> int:
     qs = []
     for x in draft.questions:
         if x.kind == "mcq" and (len(x.options) != 4 or len(set(x.options)) != 4):
+            continue
+        if is_recall(x.prompt):
             continue
         qs.append(x)
     if len(qs) < 3:

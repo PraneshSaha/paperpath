@@ -173,3 +173,44 @@ def test_mastery_is_an_ewma(c):
     assert m["n_obs"] == 2 and m["level"] == "mastered"
     assert mastery.level(0.39) == "weak" and mastery.level(None) == "unseen"
     assert c.execute("SELECT COUNT(*) FROM mastery_events").fetchone()[0] == 2
+
+
+# ---- quiz: conceptual questions only -------------------------------------------------------------
+def test_reference_list_is_cut_before_the_quiz_writer_sees_it():
+    from paperpath.services.quiz import strip_references
+
+    pages = [
+        {"page": 1, "text": "References to prior work are discussed later. GridPool pools regions."},
+        {
+            "page": 2,
+            "text": "We conclude that sharing features helps. References [1] R. Girshick. Fast R-CNN.",
+        },
+        {"page": 3, "text": "[9] K. He. Mask R-CNN. 2017."},
+    ]
+    out = strip_references(pages)
+    assert [p["page"] for p in out] == [1, 2]
+    assert out[0]["text"] == pages[0]["text"]  # an early "References" word isn't a heading
+    assert out[1]["text"] == "We conclude that sharing features helps."
+    # author-year lists and papers without one
+    ay = [{"page": 1, "text": "Intro."}, {"page": 2, "text": "End. Bibliography Smith, J. (2019) A paper."}]
+    assert strip_references(ay)[-1]["text"] == "End."
+    assert strip_references([{"page": 1, "text": "No list here."}]) == [{"page": 1, "text": "No list here."}]
+
+
+def test_recall_questions_are_recognised():
+    from paperpath.services.quiz import is_recall
+
+    for p in [
+        "According to the excerpt, what does reference [4] contribute?",
+        "Which statement matches what the paper says on page 3?",
+        "What does Table 2 report for VOC?",
+        "What is shown in Figure 3?",
+        "Who proposed the RoI pooling layer?",
+    ]:
+        assert is_recall(p), p
+    for p in [
+        "Why does pooling every region from one shared feature map make detection faster?",
+        "What would go wrong if the grid size depended on the region's size?",
+        "How does GridPool's trade-off differ from running the network once per region?",
+    ]:
+        assert not is_recall(p), p
