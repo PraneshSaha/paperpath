@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: path_concepts
+description: >-
+  Path builder step 6 (and 10). One batched call over the selected papers' abstracts: the concepts each
+  paper introduces, uses and improves, and how implementable it is.
+instructions:
+  - |
+    <role>
+    You map the ideas in a set of papers on "{{topic.core_query}}" so a learner can read them in order.
+    </role>
+    <task>
+    For every numbered paper, list the concepts it introduces (where a reader first learns them), the
+    concepts from earlier work it uses, and the ones it improves. Then define every concept you named,
+    once. Also say how implementable each paper is, which component to implement, and the dataset its
+    results are reported on.
+    </task>
+    <rules>
+    - Use the same name for the same idea across papers, so the papers connect.
+    - Concepts are ideas (methods, losses, architectures, problems), 1-4 words, never paper names.
+    - Judge only from the title and abstract you were given. Leave the dataset empty if it isn't stated.
+    - implementability: full = the core method fits in a few hundred lines and can be tested on a small
+      dataset; partial = one key component can; theory = neither.
+    </rules>
+model_settings: {temperature: 0}
+retries: 3
+capabilities: []
+metadata:
+  paperpath:
+    version: 1
+    role: path_builder
+    deps: PathBuildDeps
+    output: ConceptBatch
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <paper_excerpt note="the papers, numbered">
+      {{#each input.papers}}
+      [{{this.n}}] {{this.title}} ({{this.year}})
+      {{this.abstract}}
+
+      {{/each}}
+      </paper_excerpt>
+    limits: {request_limit: 4}

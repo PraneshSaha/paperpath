@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Composer } from "../../components/ai/composer";
 import { Markdown, preloadMarkdown, StreamingText } from "../../components/ai/markdown";
 import { RefChip } from "../../components/ai/refchip";
+import { useConceptCard } from "../../components/path/ConceptDrawer";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
@@ -93,6 +94,7 @@ export function ExplainPopover({ anchor, runId, onClose, onJumpPage }: { anchor:
 export function Refs({ refs, onJumpPage }: { refs: Ref[]; onJumpPage: (page0: number) => void }) {
   const navigate = useNavigate();
   const toast = useToast((s) => s.show);
+  const openConcept = useConceptCard((s) => s.open);
   const qc = useQueryClient();
   const add = useMutation({
     mutationFn: (r: Ref) => lib.fetch(r.arxiv_id ? { arxiv_id: r.arxiv_id } : { paper_id: r.paper_id }),
@@ -132,7 +134,7 @@ export function Refs({ refs, onJumpPage }: { refs: Ref[]; onJumpPage: (page0: nu
           );
         }
         return (
-          <RefChip key={i} kind="concept" title="Concept cards are coming in M3">
+          <RefChip key={i} kind="concept" title={r.reason || "Open the concept card"} onClick={() => openConcept(r.concept_id ? { id: r.concept_id } : { name: r.label })}>
             {r.label}
           </RefChip>
         );

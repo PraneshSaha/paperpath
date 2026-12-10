@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 
 import networkx as nx
 import numpy as np
@@ -45,3 +45,13 @@ def cos(a: np.ndarray | None, b: np.ndarray | None) -> float:
         return 0.0
     na, nb = np.linalg.norm(a), np.linalg.norm(b)
     return float(a @ b / (na * nb)) if na and nb else 0.0
+
+
+def calibrator(values: list[float], lo_pct: float = 10, hi_pct: float = 99) -> Callable[[float], float]:
+    """Map raw cosines onto 0..1 by this pool's own spread (p10 → 0, p99 → 1), clipped."""
+    if len(values) < 5:
+        return lambda x: max(0.0, x)
+    lo, hi = float(np.percentile(values, lo_pct)), float(np.percentile(values, hi_pct))
+    if hi - lo < 1e-6:
+        return lambda x: max(0.0, x)
+    return lambda x: float(min(1.0, max(0.0, (x - lo) / (hi - lo))))

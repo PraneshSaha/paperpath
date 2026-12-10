@@ -1,34 +1,44 @@
-"""Step 2: seed resolution. Landmarks via S2 search/match, plus top S2 + arXiv hits for the query/aliases."""
+"""Step 2: seed resolution. Landmarks by title match, plus the top hits for the query, aliases and arXiv."""
 
 from __future__ import annotations
 
 from paperpath.ingest.arxiv import Arxiv
-from paperpath.ingest.s2 import S2
+from paperpath.ingest.records import PaperRecord
 from paperpath.pathbuilder.pool import Pool
+from paperpath.pathbuilder.source import Scholar, key_of
 from paperpath.pathbuilder.topicspec import TopicSpec
 
 
-async def resolve_seeds(spec: TopicSpec, s2: S2, arxiv: Arxiv, pool: Pool, *, per_query: int = 8) -> None:
-    ids: list[str] = []
+async def resolve_seeds(
+    spec: TopicSpec, scholar: Scholar, arxiv: Arxiv | None, pool: Pool, *, per_query: int = 8
+) -> None:
     for title in spec.landmarks:
-        rec = await s2.match(title)
-        if rec and rec.s2_id:
-            ids.append(rec.s2_id)
-            pool.anchors.append(rec.s2_id)
+        rec = await scholar.match(title)
+        c = pool.add(rec, "landmark") if rec else None
+        if c is not None:
+            pool.anchors.append(c.key)
+            pool.seeds.append(c.key)
         else:
-            pool.log.append(f"landmark not found on S2: {title!r}")
+            pool.log.append(f"landmark not found: {title!r}")
     for q in [spec.core_query, *spec.aliases]:
-        for rec in await s2.search(q, limit=per_query):
-            if rec.s2_id:
-                ids.append(rec.s2_id)
-    arx = await arxiv.search(f'all:"{spec.core_query}"', max_results=per_query)
-    ids.extend(f"ARXIV:{r.arxiv_id}" for r in arx if r.arxiv_id)
-    # one batch call: full records with references + SPECTER2 for every seed
-    seen: set[str] = set()
-    for rec in await s2.batch(list(dict.fromkeys(ids)), references=True, embedding=True):
-        if rec.s2_id and rec.s2_id not in seen:
-            seen.add(rec.s2_id)
-            pool.add(rec, "landmark" if rec.s2_id in pool.anchors else "seed")
-            pool.seeds.append(rec.s2_id)
-    pool.anchors = [a for a in dict.fromkeys(pool.anchors) if a in pool.cands]
+        for rec in await scholar.search(q, limit=per_query):
+            if (c := pool.add(rec, "seed")) is not None:
+                pool.seeds.append(c.key)
+    if arxiv is not None:
+        arx = await arxiv.search(f'all:"{spec.core_query}"', max_results=per_query)
+        for rec in await scholar.by_arxiv([r.arxiv_id for r in arx if r.arxiv_id]):
+            if (c := pool.add(rec, "seed")) is not None:
+                pool.seeds.append(c.key)
+    pool.anchors = list(dict.fromkeys(pool.anchors))
+    pool.seeds = list(dict.fromkeys(pool.seeds))
     pool.log.append(f"seeds: {len(pool.seeds)} ({len(pool.anchors)} landmarks)")
+
+
+def add_anchor_records(pool: Pool, recs: list[PaperRecord]) -> None:
+    """Papers the user chose (papers / folder input) are anchors and seeds."""
+    for rec in recs:
+        if key_of(rec) and (c := pool.add(rec, "landmark")) is not None:
+            pool.anchors.append(c.key)
+            pool.seeds.append(c.key)
+    pool.anchors = list(dict.fromkeys(pool.anchors))
+    pool.seeds = list(dict.fromkeys(pool.seeds))

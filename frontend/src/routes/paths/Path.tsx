@@ -1,0 +1,451 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { useConceptCard } from "../../components/path/ConceptDrawer";
+import { ScoreRows } from "../../components/path/bits";
+import { useToast } from "../../components/toast";
+import { Segmented } from "../../components/ui/bits";
+import { Button } from "../../components/ui/button";
+import { Callout } from "../../components/ui/callout";
+import { Card, CardHeader, Label } from "../../components/ui/card";
+import { Drawer } from "../../components/ui/drawer";
+import { ErrorText, Field } from "../../components/ui/field";
+import { Menu, MenuItem } from "../../components/ui/menu";
+import { Pill, type Tone } from "../../components/ui/pill";
+import { QueryState } from "../../components/ui/state";
+import { Toolbar } from "../../components/ui/toolbar";
+import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode } from "../../lib/paths";
+import { cn } from "../../lib/utils";
+import { BuildProgress } from "./NewPath";
+import { CitationGraph, ConceptMap, SpineGraph } from "./graphs/Graphs";
+
+type View = "path" | "cite" | "concept" | "list";
+const IMPL_TONE: Record<Impl, Tone> = { full: "good", partial: "warn", theory: "neutral" };
+
+/** A draft edit: run it, refresh the path and the list, confirm with a toast. */
+function useEdit<A>(id: string, fn: (a: A) => Promise<unknown>, done?: string) {
+  const qc = useQueryClient();
+  const toast = useToast((s) => s.show);
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["path", id] });
+      void qc.invalidateQueries({ queryKey: ["paths"] });
+      if (done) toast(done);
+    },
+  });
+}
+
+export function PathPage() {
+  const { pathId } = useParams({ from: "/paths/$pathId" });
+  const q = usePath(pathId);
+  return (
+    <QueryState pending={q.isPending} error={q.error}>
+      {q.data && <PathView p={q.data} />}
+    </QueryState>
+  );
+}
+
+function PathView({ p }: { p: Path }) {
+  const navigate = useNavigate();
+  const [view, setView] = useState<View>("path");
+  const [sel, setSel] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [rebuild, setRebuild] = useState(false);
+  const openConcept = useConceptCard((s) => s.open);
+  const draft = p.status === "draft";
+  const built = p.nodes.length > 0 && (p.status === "draft" || p.status === "active");
+  // keep a valid selection: the first open (or first) spine paper
+  useEffect(() => {
+    if (!p.nodes.length) return;
+    if (!sel || !p.nodes.some((n) => n.id === sel)) setSel((p.nodes.find((n) => n.status === "available") ?? p.nodes.find((n) => n.spine) ?? p.nodes[0]).id);
+  }, [p.nodes, sel]);
+  const node = p.nodes.find((n) => n.id === sel) ?? null;
+  const retryFresh = useEdit(p.id, () => paths.retry(p.id, true), "Rebuilding from scratch");
+  const next = p.nodes.find((n) => n.status === "available" && n.in_library);
+  const impl = p.nodes.filter((n) => n.impl && n.impl !== "theory").length;
+
+  return (
+    <div className="wrap">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-xs text-muted">
+            <Link to="/paths" className="text-accent hover:underline">
+              Paths
+            </Link>{" "}
+            / built from {p.built_from} · {DEPTH_LABEL[p.depth] ?? p.depth} · {statusLabel(p.status, p.archived)}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1>{p.title}</h1>
+            <Pill tone={draft ? "warn" : p.status === "active" ? "acc" : p.status === "failed" ? "bad" : "neutral"}>{statusLabel(p.status, p.archived)}</Pill>
+          </div>
+          {built && (
+            <span className="text-[13px] tabular-nums text-muted">
+              {p.nodes.length} papers · {p.stages.length} stages · {p.nodes.filter((n) => n.spine).length} on the spine · {impl} implementable ·{" "}
+              {p.source === "openalex" ? "OpenAlex" : "Semantic Scholar"}
+              {p.model ? ` · ${p.model}` : ""}
+            </span>
+          )}
+        </div>
+        {built && (
+          <Toolbar>
+            <Button disabled title="Extensions (fresh papers, deeper stages, open problems) arrive in M6">
+              Extend…
+            </Button>
+            <Button onClick={() => setRebuild(true)}>Rebuild</Button>
+            {draft && <Button onClick={() => setAdding(true)}>Add paper</Button>}
+            {p.status === "active" && (
+              <Button variant="primary" disabled={!next} title={next ? undefined : "Stage 1 PDFs are still downloading"} onClick={() => next && void navigate({ to: "/read/$paperId", params: { paperId: String(next.paper_id) } })}>
+                Continue reading
+              </Button>
+            )}
+          </Toolbar>
+        )}
+      </header>
+
+      {rebuild && (
+        <Callout tone="warn" title="Rebuild this path from scratch?">
+          <div className="flex flex-col gap-2">
+            <span>The topic is analysed again and every step re-runs with the model. Your edits to this draft are replaced.</span>
+            <Toolbar>
+              <Button variant="primary" size="sm" disabled={retryFresh.isPending} onClick={() => retryFresh.mutate(undefined, { onSuccess: () => setRebuild(false) })}>
+                Rebuild
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setRebuild(false)}>
+                Keep this one
+              </Button>
+            </Toolbar>
+            <ErrorText error={retryFresh.error} />
+          </div>
+        </Callout>
+      )}
+
+      {!built && <BuildProgress id={p.id} onOpen={() => undefined} />}
+
+      {built && draft && <DraftBanner p={p} sel={node} />}
+
+      {built && (
+        <>
+          <Toolbar className="justify-between">
+            <Segmented
+              label="View"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "path", label: "Path" },
+                { value: "cite", label: "Citation graph" },
+                { value: "concept", label: "Concept map" },
+                { value: "list", label: "List" },
+              ]}
+            />
+            <span className="text-xs text-muted">Click a node (or Tab to it and press Enter) for details</span>
+          </Toolbar>
+          <div className="path-layout">
+            <div className="flex min-w-0 flex-col gap-4">
+              {view === "list" ? (
+                <ListView p={p} sel={sel} onSelect={setSel} />
+              ) : (
+                <div className="graph-box">
+                  {view === "path" && <SpineGraph path={p} sel={sel} onSelect={setSel} />}
+                  {view === "cite" && <CitationGraph path={p} sel={sel} onSelect={setSel} />}
+                  {view === "concept" && <ConceptMap path={p} sel={sel} onConcept={(id) => openConcept({ id })} />}
+                </div>
+              )}
+              <WhyNot p={p} />
+            </div>
+            {node && <Detail p={p} n={node} />}
+          </div>
+        </>
+      )}
+      <AddPaper p={p} open={adding} onOpenChange={setAdding} />
+    </div>
+  );
+}
+
+function DraftBanner({ p, sel }: { p: Path; sel: PathNode | null }) {
+  const toast = useToast((s) => s.show);
+  const qc = useQueryClient();
+  const [stage, setStage] = useState(() => (sel ? sel.stage : 0));
+  const regen = useMutation({ mutationFn: () => paths.regenerate(p.id, stage), onSuccess: () => toast(`Regenerating stage ${stage + 1}…`) });
+  const fin = useMutation({
+    mutationFn: () => paths.finalise(p.id),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["path", p.id] });
+      void qc.invalidateQueries({ queryKey: ["paths"] });
+      toast(r.downloads ? `Path finalised · downloading ${r.downloads} stage-1 PDF${r.downloads === 1 ? "" : "s"}` : "Path finalised");
+    },
+  });
+  return (
+    <Callout tone="warn">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span>
+          <b>Draft.</b> Remove, add or move papers, or ask for a stage to be regenerated. Finalising downloads the stage-1 PDFs.
+        </span>
+        <Toolbar>
+          <select aria-label="Stage to regenerate" value={stage} onChange={(e) => setStage(Number(e.target.value))} className="h-[var(--h-control-sm)] text-[12.5px]">
+            {p.stages.map((s, i) => (
+              <option key={i} value={i}>
+                Stage {i + 1}: {s.title}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" onClick={() => regen.mutate()} disabled={regen.isPending}>
+            Regenerate stage {stage + 1} with more depth
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => fin.mutate()} disabled={fin.isPending}>
+            Finalise path
+          </Button>
+        </Toolbar>
+      </div>
+      <ErrorText error={regen.error ?? fin.error} />
+    </Callout>
+  );
+}
+
+function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect: (id: string) => void }) {
+  return (
+    <Card className="overflow-x-auto p-0">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Paper</th>
+            <th>Stage</th>
+            <th className="hidden sm:table-cell">Score</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {p.nodes.map((n, i) => (
+            <tr key={n.id} className={cn("cursor-pointer hover:bg-surface-2", sel === n.id && "bg-accent-weak")} onClick={() => onSelect(n.id)}>
+              <td className="tabular-nums text-muted">{i + 1}</td>
+              <td>
+                <button type="button" className="text-left" onClick={() => onSelect(n.id)} aria-pressed={sel === n.id}>
+                  <b className="font-paper">{n.title}</b> <span className="text-muted">{n.year ?? ""}</span>
+                </button>{" "}
+                {!n.spine && <Pill>branch</Pill>}
+              </td>
+              <td className="text-[13px]">{n.stage + 1}</td>
+              <td className="hidden tabular-nums sm:table-cell">{totalScore(n.scores, p.weights).toFixed(2)}</td>
+              <td>
+                <Pill tone={n.status === "available" ? "acc" : "neutral"}>{p.status === "draft" ? "draft" : n.status}</Pill>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function WhyNot({ p }: { p: Path }) {
+  const add = useEdit(p.id, (paperId: number) => paths.add(p.id, { paper_id: paperId }), "Added as a branch");
+  if (!p.why_not.length) return null;
+  return (
+    <Card>
+      <details>
+        <summary className="cursor-pointer font-semibold">Why weren't these included?</summary>
+        <ul className="mt-3 flex list-none flex-col gap-3 p-0">
+          {p.why_not.map((w) => (
+            <li key={w.paper_id} className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <b className="font-paper">{w.title}</b> <span className="text-muted">{w.year ?? ""}</span>
+                <div className="text-xs text-muted">{w.reason}</div>
+              </div>
+              {p.status === "draft" && (
+                <Button size="sm" onClick={() => add.mutate(w.paper_id)} disabled={add.isPending}>
+                  Add as branch
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+        <ErrorText error={add.error} />
+      </details>
+    </Card>
+  );
+}
+
+function Detail({ p, n }: { p: Path; n: PathNode }) {
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const openConcept = useConceptCard((s) => s.open);
+  const remove = useEdit(p.id, () => paths.remove(p.id, n.id), "Removed. Add it back from “Why weren't these included?”");
+  const setImpl = useEdit(p.id, (v: Impl) => paths.patchNode(p.id, n.id, { implementability: v }), "Implementability updated");
+  const move = useEdit(p.id, (stage: number) => paths.patchNode(p.id, n.id, { stage }), "Moved");
+  const fetch = useMutation({ mutationFn: () => import("../../lib/library").then((m) => m.lib.fetch({ paper_id: n.paper_id })), onSuccess: () => toast("Downloading the PDF…") });
+  const draft = p.status === "draft";
+  const cname = (id: number) => p.concepts.find((c) => c.id === id)?.name ?? "";
+  const noInfluence = p.source === "openalex";
+  const total = totalScore(n.scores, p.weights);
+  const status = draft ? "draft" : n.status === "locked" ? `locked · unlocks after stage ${n.stage}` : n.status;
+  return (
+    <Card className="path-detail" role="region" aria-label="Paper details">
+      <CardHeader
+        title={
+          <Label>
+            Stage {n.stage + 1} · {n.spine ? "spine" : "branch"}
+            {n.anchor ? " · anchor" : ""}
+          </Label>
+        }
+        actions={<Pill tone={n.status === "available" ? "acc" : "neutral"}>{status}</Pill>}
+      />
+      <div>
+        <div className="ptitle">{n.title}</div>
+        <div className="mt-1 text-xs text-muted">
+          {[n.authors.slice(0, 3).join(", ") + (n.authors.length > 3 ? " et al." : ""), n.venue, n.year].filter(Boolean).join(" · ")}
+        </div>
+        {n.source && <div className="mt-0.5 font-mono text-xs text-muted">{n.source}</div>}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <Label>Why read this</Label>
+        <p className="m-0">{n.why || "No note yet."}</p>
+        {n.bridge && <p className="m-0 text-[13px] text-muted">↳ {n.bridge}</p>}
+        {(n.focus || n.skip) && (
+          <div className="text-[13px]">
+            {n.focus && (
+              <div>
+                <b>Focus:</b> {n.focus}
+              </div>
+            )}
+            {n.skip && (
+              <div>
+                <b>Skim or skip:</b> {n.skip}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <Label>Selection score</Label>
+          <b className="tabular-nums">{total.toFixed(2)}</b>
+        </div>
+        <ScoreRows scores={n.scores} weights={p.weights} noInfluence={noInfluence} />
+        <span className="text-xs text-muted">
+          {fmtK(n.citations)} citations{n.reason ? ` · ${n.reason}` : ""}
+        </span>
+      </div>
+      {(n.introduces.length > 0 || n.builds_on.length > 0) && (
+        <div className="flex flex-col gap-1.5">
+          {n.introduces.length > 0 && (
+            <>
+              <Label>Introduces</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {n.introduces.map((c) => (
+                  <button key={c} type="button" className="chip" onClick={() => openConcept({ id: c })}>
+                    {cname(c)}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {n.builds_on.length > 0 && (
+            <>
+              <Label>Builds on</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {n.builds_on.map((c) => (
+                  <button key={c} type="button" className="chip" onClick={() => openConcept({ id: c })}>
+                    {cname(c)}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      <Toolbar>
+        <Pill tone={n.impl ? IMPL_TONE[n.impl] : "neutral"}>{n.impl ? IMPL_LABEL[n.impl] : "Not tagged"}</Pill>
+        <Menu label="Implementability" trigger="Change" buttonProps={{ variant: "ghost", size: "sm", "aria-label": "Change implementability" }} width={200}>
+          {(close) =>
+            (Object.keys(IMPL_LABEL) as Impl[]).map((k) => (
+              <MenuItem key={k} onSelect={() => (close(), setImpl.mutate(k))}>
+                {IMPL_LABEL[k]}
+              </MenuItem>
+            ))
+          }
+        </Menu>
+        {n.dataset && <span className="text-xs text-muted">dataset: {n.dataset}</span>}
+      </Toolbar>
+      {draft && !n.spine && p.stages.length > 1 && (
+        <Field label="Move to stage" htmlFor="move-stage">
+          <select id="move-stage" value={n.stage} onChange={(e) => move.mutate(Number(e.target.value))} disabled={move.isPending}>
+            {p.stages.map((s, i) => (
+              <option key={i} value={i}>
+                Stage {i + 1}: {s.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <Toolbar>
+        {n.in_library ? (
+          <Button variant="primary" size="sm" onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(n.paper_id) } })}>
+            Read
+          </Button>
+        ) : draft || n.status === "locked" ? (
+          <Button variant="primary" size="sm" disabled title={draft ? "Finalise the path to download stage 1" : `Unlocks after stage ${n.stage}`}>
+            Read
+          </Button>
+        ) : (
+          <Button variant="primary" size="sm" onClick={() => fetch.mutate()} disabled={fetch.isPending}>
+            Get PDF
+          </Button>
+        )}
+        <Button size="sm" disabled title="Quizzes arrive in M4">
+          Quiz
+        </Button>
+        <Button size="sm" disabled title="Implementation exercises arrive in M5">
+          Implement
+        </Button>
+        {draft && (
+          <Button variant="danger" size="sm" onClick={() => remove.mutate(undefined)} disabled={remove.isPending}>
+            Remove from path
+          </Button>
+        )}
+      </Toolbar>
+      {n.status === "locked" && !draft && <span className="text-xs text-muted">Unlocks when you finish stage {n.stage} (quizzes arrive in M4).</span>}
+      <ErrorText error={remove.error ?? setImpl.error ?? move.error ?? fetch.error} />
+    </Card>
+  );
+}
+
+function AddPaper({ p, open, onOpenChange }: { p: Path; open: boolean; onOpenChange: (v: boolean) => void }) {
+  const [q, setQ] = useState("");
+  const [ident, setIdent] = useState("");
+  const list = useQuery({ queryKey: ["path-cands", p.id, q], queryFn: () => paths.candidates(p.id, q), enabled: open });
+  const add = useEdit(p.id, (body: { paper_id?: number; ident?: string }) => paths.add(p.id, body), "Paper added");
+  const done = { onSuccess: () => onOpenChange(false) };
+  return (
+    <Drawer open={open} onOpenChange={onOpenChange} title="Add a paper" description="It's placed by what it cites and builds on.">
+      <div className="flex flex-col gap-4">
+        <Field label="By arXiv id or DOI" htmlFor="add-ident">
+          <Toolbar>
+            <input id="add-ident" className="flex-1" value={ident} onChange={(e) => setIdent(e.target.value)} placeholder="1504.08083 or 10.1109/ICCV.2015.169" />
+            <Button onClick={() => add.mutate({ ident }, done)} disabled={!ident.trim() || add.isPending}>
+              Add
+            </Button>
+          </Toolbar>
+        </Field>
+        <Field label="From the candidate pool or your library" htmlFor="add-q">
+          <input id="add-q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search titles…" />
+        </Field>
+        <ErrorText error={add.error} />
+        <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Papers you can add">
+          {list.data?.map((c) => (
+            <li key={c.paper_id} className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="font-paper">{c.title}</span> <span className="text-muted">{c.year ?? ""}</span>
+                <div className="text-xs text-muted">{c.from === "pool" ? `candidate · ${c.reason}` : "in your library"}</div>
+              </div>
+              <Button size="sm" onClick={() => add.mutate({ paper_id: c.paper_id }, done)} disabled={add.isPending}>
+                Add
+              </Button>
+            </li>
+          ))}
+          {list.data?.length === 0 && <li className="text-[13px] text-muted">Nothing matches.</li>}
+        </ul>
+      </div>
+    </Drawer>
+  );
+}

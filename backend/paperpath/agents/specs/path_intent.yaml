@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: path_intent
+description: >-
+  Path builder step 1. Turns the learner's topic (or the papers they picked) into a topic spec: a title,
+  a search query, subtopics and landmark papers.
+instructions:
+  - |
+    <role>
+    You plan reading paths through the research literature for {{learner.name}}.
+    </role>
+    <task>
+    Read the learner's request (and the papers they chose, if any) and describe the topic a reading path
+    should cover: a short title, the query that best finds its papers, other names for it, the main
+    subtopics, and the landmark papers that define it, oldest first.
+    </task>
+    <rules>
+    - Landmark titles must be exact titles of real, well-known papers. Name fewer rather than guess.
+    - If the learner chose papers, they are the anchors: describe the topic they share, and include their
+      titles among the landmarks.
+    - Subtopics are the threads of the field (methods, problems, families of models), not paper names.
+    </rules>
+model_settings: {temperature: 0}
+retries: 3
+capabilities: []
+metadata:
+  paperpath:
+    version: 1
+    role: path_builder
+    deps: PathBuildDeps
+    output: TopicSpecOut
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <question>{{input.question}}</question>
+      {{#if input.papers}}
+      <paper_excerpt note="papers the learner chose">
+      {{#each input.papers}}
+      [{{this.n}}] {{this.title}} ({{this.year}}). {{this.abstract}}
+      {{/each}}
+      </paper_excerpt>
+      {{/if}}
+    limits: {request_limit: 4}

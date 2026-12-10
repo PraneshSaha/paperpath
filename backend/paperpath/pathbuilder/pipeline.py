@@ -1,0 +1,713 @@
+"""The full path build (PLAN.md §5, docs/phases/M3.md W3): steps 1–8 and 10 for one path row.
+
+Each step writes a `path_build_steps` row (what the build log shows) and publishes `path.step`. The
+model steps (intent, concepts, pedagogy) save their result, so re-running a failed build reuses them;
+the network steps re-run, which is cheap because every HTTP response is cached.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
+from typing import Any, Literal
+
+import numpy as np
+from pydantic import BaseModel, Field
+
+from paperpath.agents.deps import Input, PathBuildDeps, TopicCtx
+from paperpath.agents.outputs import ConceptBatch, ConceptMerge, PathPlan, TopicSpecOut
+from paperpath.ingest.arxiv import Arxiv
+from paperpath.ingest.embed import Embedder
+from paperpath.ingest.records import PaperRecord
+from paperpath.pathbuilder.builder import BuildResult, subtopic_vectors
+from paperpath.pathbuilder.expand import expand
+from paperpath.pathbuilder.graph import cos
+from paperpath.pathbuilder.order import Ordered, order
+from paperpath.pathbuilder.pool import Pool
+from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
+from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds
+from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
+from paperpath.pathbuilder.source import Scholar
+from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
+
+STEPS: list[tuple[str, str]] = [
+    ("intent", "Understand the topic"),
+    ("seeds", "Resolve seed papers"),
+    ("expand", "Expand citation graph"),
+    ("score", "Score candidates"),
+    ("select", "Select papers"),
+    ("concepts", "Build concept map"),
+    ("order", "Order into spine + branches"),
+    ("pedagogy", "Pedagogy pass"),
+    ("impl", "Tag implementability & datasets"),
+    ("done", "Draft ready"),
+]
+STEP_IDX = {s: i for i, (s, _) in enumerate(STEPS)}
+LLM_STEPS = ("intent", "concepts", "pedagogy")
+CONCEPT_BATCH = 12
+MERGE_COS = 0.85
+ABSTRACT_CHARS = 900
+
+
+class BuildOptions(BaseModel):
+    """What the learner asked for (stored as `paths.input_json`)."""
+
+    kind: Literal["topic", "papers", "folder"] = "topic"
+    topic: str = Field(default="", max_length=500)
+    paper_ids: list[int] = []  # library papers (papers input)
+    file_ids: list[int] = []  # PDFs imported for this build (papers drop / folder input)
+    folder: str = ""
+    depth: Depth = "standard"
+    branches: bool = True
+    frontier_months: int = Field(default=24, ge=6, le=60)
+
+
+class StepError(RuntimeError):
+    """A step failed for a reason the learner can act on (shown as the step's detail)."""
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def slugify(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "path"
+
+
+RunAgent = Callable[[str, PathBuildDeps], Awaitable[Any]]
+
+
+class PathBuild:
+    """Runs the build for an existing `paths` row (status `building`)."""
+
+    def __init__(
+        self,
+        *,
+        db: Any,
+        bus: Any,
+        run_agent: RunAgent,
+        scholar: Scholar,
+        embedder: Embedder,
+        path_id: str,
+        arxiv: Arxiv | None = None,
+        weights: Weights | None = None,
+        today: date | None = None,
+        check_cancelled: Callable[[], None] = lambda: None,
+        on_step: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
+        self.db, self.bus, self.run_agent = db, bus, run_agent
+        self.scholar, self.embedder, self.arxiv = scholar, embedder, arxiv
+        self.path_id, self.today = path_id, today
+        self.w = weights or Weights()
+        if not scholar.has_influence:
+            self.w = self.w.without_influence()
+        self.check_cancelled = check_cancelled
+        self.on_step = on_step
+        with db.read() as c:
+            row = c.execute("SELECT input_json FROM paths WHERE id = ?", (path_id,)).fetchone()
+            if row is None:
+                raise StepError("that path no longer exists")
+            self.opts = BuildOptions.model_validate_json(row[0] or "{}")
+            self.saved = {
+                s: json.loads(r) if r else None
+                for s, st, r in c.execute(
+                    "SELECT step, status, result_json FROM path_build_steps WHERE path_id = ?", (path_id,)
+                )
+                if st == "ok" and s in LLM_STEPS
+            }
+        self.pool = Pool()
+        self.pool.calibrate = scholar.name != "s2"
+        self.timings: dict[str, float] = {}
+
+    # ---- step bookkeeping -----------------------------------------------------------------------
+    async def _set(self, step: str, status: str, detail: str = "", result: Any = None) -> None:
+        async with self.db.write() as c:
+            c.execute(
+                "INSERT INTO path_build_steps(path_id, step, idx, status, detail, result_json, started_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path_id, step) DO UPDATE SET status = excluded.status, "
+                "detail = excluded.detail, result_json = COALESCE(excluded.result_json, path_build_steps.result_json), "
+                "started_at = CASE WHEN excluded.status = 'running' THEN excluded.started_at "
+                "ELSE path_build_steps.started_at END, updated_at = excluded.updated_at",
+                (
+                    self.path_id,
+                    step,
+                    STEP_IDX[step],
+                    status,
+                    detail,
+                    json.dumps(result) if result is not None else None,
+                    now(),
+                    now(),
+                ),
+            )
+        self.bus.publish(
+            "path.step", path_id=self.path_id, step=step, idx=STEP_IDX[step], status=status, detail=detail
+        )
+
+    async def _step(self, step: str, fn: Callable[[], Awaitable[tuple[str, Any]]]) -> Any:
+        self.check_cancelled()
+        if self.on_step is not None:
+            await self.on_step(step)
+        await self._set(step, "running")
+        t0 = time.perf_counter()
+        try:
+            detail, result = await fn()
+        except StepError as e:
+            await self._set(step, "error", str(e))
+            raise
+        except Exception as e:
+            await self._set(step, "error", _explain(step, e))
+            raise
+        self.timings[step] = round(time.perf_counter() - t0, 2)
+        await self._set(step, "ok", detail, result if step in LLM_STEPS else None)
+        return result
+
+    # ---- the build ------------------------------------------------------------------------------
+    async def run(self) -> BuildResult:
+        async with self.db.write() as c:
+            c.execute(
+                "DELETE FROM path_build_steps WHERE path_id = ? AND step NOT IN (?,?,?)",
+                (self.path_id, *LLM_STEPS),
+            )
+            c.execute(
+                "UPDATE path_build_steps SET status = 'pending' WHERE path_id = ? AND status != 'ok'",
+                (self.path_id,),
+            )
+            c.execute(
+                "UPDATE paths SET status = 'building', error = NULL, source = ?, updated_at = ? WHERE id = ?",
+                (self.scholar.name, now(), self.path_id),
+            )
+        self.bus.publish("path.status", path_id=self.path_id, status="building")
+        try:
+            res = await self._run()
+        except BaseException as e:
+            msg = str(e) if isinstance(e, StepError) else _explain("", e)
+            async with self.db.write() as c:
+                c.execute(
+                    "UPDATE paths SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+                    (msg or "Stopped.", now(), self.path_id),
+                )
+            self.bus.publish("path.status", path_id=self.path_id, status="failed")
+            raise
+        self.bus.publish("path.status", path_id=self.path_id, status="draft")
+        return res
+
+    async def _run(self) -> BuildResult:
+        anchors_in = await self._load_user_papers()
+        spec: TopicSpec = await self._step("intent", lambda: self._intent(anchors_in))
+        spec = TopicSpec.model_validate(spec)
+        async with self.db.write() as c:
+            c.execute(
+                "UPDATE paths SET title = ?, topic_spec_json = ?, depth = ?, updated_at = ? WHERE id = ?",
+                (spec.title, spec.model_dump_json(), spec.depth, now(), self.path_id),
+            )
+        self.bus.publish("path.status", path_id=self.path_id, status="building", title=spec.title)
+        await self._step("seeds", lambda: self._seeds(spec, anchors_in))
+        await self._step("expand", lambda: self._expand(spec))
+        subs: list[np.ndarray] = await self._step("score", lambda: self._score(spec))
+        chosen: list[str] = await self._step("select", lambda: self._select(spec, subs))
+        concepts = await self._step("concepts", lambda: self._concepts(spec, chosen))
+        ordered: Ordered = await self._step("order", lambda: self._order(spec, chosen, concepts))
+        plan = await self._step("pedagogy", lambda: self._pedagogy(spec, ordered, concepts))
+        ordered = self._apply_swaps(spec, ordered, concepts, plan)
+        await self._step("impl", lambda: self._impl(ordered, concepts))
+        res = BuildResult(
+            spec, self.pool, list(ordered.order), ordered, self.timings, source=self.scholar.name
+        )
+        await self._step("done", lambda: self._save(res, concepts, plan))
+        return res
+
+    # ---- 0. the learner's papers ----------------------------------------------------------------
+    async def _load_user_papers(self) -> list[dict[str, Any]]:
+        o = self.opts
+        if o.kind == "topic":
+            return []
+        with self.db.read() as c:
+            ids = list(o.paper_ids)
+            if o.file_ids:
+                q = ",".join("?" * len(o.file_ids))
+                ids += [
+                    r[0]
+                    for r in c.execute(f"SELECT paper_id FROM paper_files WHERE id IN ({q})", o.file_ids)
+                    if r[0] is not None
+                ]
+            ids = list(dict.fromkeys(ids))
+            out = []
+            for pid in ids:
+                r = c.execute(
+                    "SELECT id, title, year, abstract, s2_id, openalex_id, arxiv_id, doi FROM papers WHERE id = ?",
+                    (pid,),
+                ).fetchone()
+                if r and r[1]:
+                    out.append(
+                        dict(
+                            zip(
+                                (
+                                    "id",
+                                    "title",
+                                    "year",
+                                    "abstract",
+                                    "s2_id",
+                                    "openalex_id",
+                                    "arxiv_id",
+                                    "doi",
+                                ),
+                                r,
+                                strict=True,
+                            )
+                        )
+                    )
+        if not out:
+            raise StepError(
+                "None of the chosen papers could be read yet. Wait for them to finish importing, then retry."
+            )
+        return out
+
+    # ---- 1. intent ------------------------------------------------------------------------------
+    async def _intent(self, papers: list[dict[str, Any]]) -> tuple[str, Any]:
+        o = self.opts
+        if "intent" in self.saved:
+            spec = TopicSpec.model_validate(self.saved["intent"])
+            return _intent_detail(spec, saved=True), spec.model_dump()
+        question = o.topic.strip() or "Build a reading path around these papers"
+        listed = [
+            {"n": i + 1, "title": p["title"], "year": p["year"], "abstract": (p["abstract"] or "")[:400]}
+            for i, p in enumerate(papers)
+        ]
+        deps = PathBuildDeps(input=Input.model_validate({"question": question, "papers": listed}))
+        out: TopicSpecOut = await self.run_agent("path_intent", deps)
+        spec = TopicSpec(
+            slug=slugify(out.title),
+            title=out.title.strip() or question[:80],
+            core_query=out.core_query.strip() or question[:120],
+            aliases=[a for a in out.aliases if a.strip()][:5],
+            subtopics=[s for s in out.subtopics if s.strip()][:6] or [out.core_query or question],
+            # the learner's own papers are the anchors; the model's landmarks only fill a topic request
+            landmarks=[] if papers else [t for t in out.landmark_titles if t.strip()][:8],
+            depth=o.depth,
+        )
+        return _intent_detail(spec), spec.model_dump()
+
+    # ---- 2. seeds -------------------------------------------------------------------------------
+    async def _seeds(self, spec: TopicSpec, papers: list[dict[str, Any]]) -> tuple[str, None]:
+        lines = []
+        if papers:
+            recs, missing = [], []
+            for p in papers:
+                rec = await self._find(p)
+                (recs.append(rec) if rec else missing.append(p["title"]))
+            add_anchor_records(self.pool, recs)
+            lines.append(f"{len(recs)} of {len(papers)} chosen papers found in {_src(self.scholar)}")
+            if missing:
+                lines.append("not found (kept out of the graph): " + "; ".join(t[:60] for t in missing[:4]))
+            if not recs:
+                raise StepError(
+                    f"None of the chosen papers were found in {_src(self.scholar)}, so there is no citation graph "
+                    "to build from. Check that their titles were identified correctly."
+                )
+        await resolve_seeds(spec, self.scholar, self.arxiv, self.pool)
+        found = [self.pool.cands[a].rec.title for a in self.pool.anchors]
+        not_found = [x for x in self.pool.log if x.startswith("landmark not found")]
+        if spec.landmarks:
+            lines.append(f"{len(spec.landmarks) - len(not_found)} of {len(spec.landmarks)} landmarks matched")
+            lines += [f"✓ {t[:70]}" for t in found[:6]]
+            lines += [f"✗ {x.split(': ', 1)[1][:70]}" for x in not_found[:4]]
+        if not self.pool.seeds:
+            raise StepError(
+                f'{_src(self.scholar)} found no papers for "{spec.core_query}". Try naming the topic differently.'
+            )
+        lines.append(f"{len(self.pool.seeds)} seeds")
+        return "\n".join(lines), None
+
+    async def _find(self, p: dict[str, Any]) -> PaperRecord | None:
+        key = p["s2_id"] if self.scholar.name == "s2" else p["openalex_id"]
+        if key:
+            got = await self.scholar.fetch([key])
+            if got:
+                return got[0]
+        if p["arxiv_id"]:
+            got = await self.scholar.by_arxiv([p["arxiv_id"]])
+            if got:
+                return got[0]
+        return await self.scholar.match(p["title"])
+
+    # ---- 3. expand ------------------------------------------------------------------------------
+    async def _expand(self, spec: TopicSpec) -> tuple[str, None]:
+        n0 = len(self.pool.log)
+        await expand(
+            spec, self.scholar, self.pool, frontier_months=self.opts.frontier_months, today=self.today
+        )
+        new = [x for x in self.pool.log[n0:] if not x.startswith("landmark")]
+        return "\n".join(new[-4:]) or f"pool: {len(self.pool.cands)} candidates", None
+
+    # ---- 4. score -------------------------------------------------------------------------------
+    async def _score(self, spec: TopicSpec) -> tuple[str, list[np.ndarray]]:
+        subs = await subtopic_vectors(spec, self.scholar)
+        score_pool(self.pool, self.w, self.today)
+        vec = "SPECTER2" if self.scholar.name == "s2" else "local vectors"
+        extra = (
+            ""
+            if self.scholar.has_influence
+            else "\nno influential-citation counts on OpenAlex: that weight is spread over the rest"
+        )
+        detail = (
+            f"relevance ({vec}) · citations (age-normalised) · {'influence · ' if self.scholar.has_influence else ''}"
+            f"PageRank · coverage of {len(subs)} subtopics · {len(self.pool.cands)} candidates{extra}"
+        )
+        return detail, subs
+
+    # ---- 5. select ------------------------------------------------------------------------------
+    async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, list[str]]:
+        chosen = select(self.pool, spec, subs, self.w, self.today)
+        if len(chosen) < 2:
+            raise StepError("Too few related papers were found to make a path. Try a broader topic.")
+        years = sorted(
+            self.pool.cands[k].rec.year or 0 for k in self.pool.cands if self.pool.cands[k].rec.year
+        )
+        q1 = years[len(years) // 4] if years else 0
+        found = any((self.pool.cands[k].rec.year or 9999) <= q1 for k in chosen)
+        front = sum(is_frontier(self.pool.cands[k], self.today) for k in chosen)
+        detail = (
+            f"{_DEPTH_LABEL[spec.depth]} depth → {len(chosen)} papers · foundational {'✓' if found else '✗'} · "
+            f"frontier (≤18 mo) {'✓' if front else '✗ none found'}"
+        )
+        return detail, chosen
+
+    # ---- 6. concepts (+10: implementability, dataset) -------------------------------------------
+    async def _concepts(self, spec: TopicSpec, chosen: list[str]) -> tuple[str, dict[str, Any]]:
+        saved = self.saved.get("concepts")
+        if saved and set(chosen) <= set(saved["papers"]):
+            return _concept_detail(saved, len(chosen), saved=True), saved
+        todo = [k for k in chosen if not (saved and k in saved["papers"])]
+        papers: dict[str, dict[str, Any]] = dict(saved["papers"]) if saved else {}
+        defs: dict[str, str] = dict(saved["defs"]) if saved else {}
+        topic = TopicCtx(core_query=spec.core_query, subtopics=spec.subtopics)
+        calls = 0
+        for i in range(0, len(todo), CONCEPT_BATCH):
+            batch = todo[i : i + CONCEPT_BATCH]
+            listed = [
+                {
+                    "n": j + 1,
+                    "title": self.pool.cands[k].rec.title,
+                    "year": self.pool.cands[k].rec.year,
+                    "abstract": (self.pool.cands[k].rec.abstract or "(no abstract)")[:ABSTRACT_CHARS],
+                }
+                for j, k in enumerate(batch)
+            ]
+            out: ConceptBatch = await self.run_agent(
+                "path_concepts", PathBuildDeps(topic=topic, input=Input.model_validate({"papers": listed}))
+            )
+            calls += 1
+            for pc in out.papers:
+                if 1 <= pc.paper <= len(batch):
+                    papers[batch[pc.paper - 1]] = pc.model_dump(exclude={"paper"})
+            for d in out.concepts:
+                if d.name.strip():
+                    defs.setdefault(d.name.strip(), d.description.strip())
+        raw = _all_names(papers)
+        alias = await self._merge_names(raw)
+        result = {
+            "papers": papers,
+            "defs": defs,
+            "alias": alias,
+            "raw": len(raw),
+            "calls": calls,
+            "batch": min(len(todo), CONCEPT_BATCH),
+        }
+        return _concept_detail(result, len(chosen)), result
+
+    async def _merge_names(self, names: list[str]) -> dict[str, str]:
+        """name → canonical. Near-identical names by case first, then embedding groups the model confirms."""
+        alias: dict[str, str] = {}
+        by_lower: dict[str, str] = {}
+        for n in names:
+            alias[n] = by_lower.setdefault(n.lower(), n)
+        uniq = list(dict.fromkeys(alias.values()))
+        if len(uniq) < 2:
+            return alias
+        vecs = [np.asarray(v, dtype=float) for v in await asyncio.to_thread(self.embedder.embed, uniq)]
+        parent = list(range(len(uniq)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i in range(len(uniq)):
+            for j in range(i + 1, len(uniq)):
+                if cos(vecs[i], vecs[j]) > MERGE_COS:
+                    parent[find(i)] = find(j)
+        groups: dict[int, list[str]] = {}
+        for i, n in enumerate(uniq):
+            groups.setdefault(find(i), []).append(n)
+        cands = [g for g in groups.values() if len(g) > 1]
+        if not cands:
+            return alias
+        out: ConceptMerge = await self.run_agent(
+            "path_concept_merge",
+            PathBuildDeps(
+                input=Input.model_validate(
+                    {"groups": [{"n": i + 1, "names": "; ".join(g)} for i, g in enumerate(cands)]}
+                )
+            ),
+        )
+        allowed = {n for g in cands for n in g}
+        for g in out.groups:
+            members = [m for m in g.members if m in allowed]
+            canon = g.canonical.strip() if g.canonical.strip() else (members[0] if members else "")
+            if len(members) < 2 or not canon:
+                continue
+            for m in members:
+                for k, v in alias.items():
+                    if v == m:
+                        alias[k] = canon
+        return alias
+
+    # ---- 7. order -------------------------------------------------------------------------------
+    def concept_edges(self, keys: list[str], concepts: dict[str, Any]) -> list[tuple[str, str]]:
+        return concept_prereq_edges(self.pool, keys, concepts)
+
+    def _ordered(self, spec: TopicSpec, chosen: list[str], concepts: dict[str, Any]) -> Ordered:
+        o = order(self.pool, spec, chosen, self.concept_edges(chosen, concepts))
+        if not self.opts.branches and o.branches:
+            o = order(self.pool, spec, list(o.spine), self.concept_edges(list(o.spine), concepts))
+        return o
+
+    async def _order(
+        self, spec: TopicSpec, chosen: list[str], concepts: dict[str, Any]
+    ) -> tuple[str, Ordered]:
+        o = self._ordered(spec, chosen, concepts)
+        s = set(chosen)
+        cites = sum(1 for a, b in self.pool.graph.edges if a in s and b in s)
+        cedges = len(self.concept_edges(chosen, concepts))
+        detail = (
+            f"Prerequisite DAG: {cites} cite edges + {cedges} concept edges · spine of {len(o.spine)} · "
+            f"{len(o.branches)} branches · {len(o.stages)} stages"
+        )
+        if not self.opts.branches:
+            detail += " (side branches off)"
+        return detail, o
+
+    # ---- 8. pedagogy ----------------------------------------------------------------------------
+    def _rejected(self, chosen: list[str], n: int = 8) -> list[str]:
+        cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
+        s = set(chosen)
+        rest = [
+            c
+            for k, c in self.pool.cands.items()
+            if k not in s and c.scores.get("relevance", 0) >= cut and not is_frontier(c, self.today)
+        ]
+        return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
+
+    async def _pedagogy(
+        self, spec: TopicSpec, o: Ordered, concepts: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        saved = self.saved.get("pedagogy")
+        if saved and set(o.order) <= set(saved["notes"]) | {s["add"] for s in saved["swaps"]}:
+            return _pedagogy_detail(saved, saved=True), saved
+        keys = list(o.order)
+        stage = _stage_of(o)
+        alias, cp = concepts["alias"], concepts["papers"]
+
+        def names(k: str, role: str) -> str:
+            return "; ".join(dict.fromkeys(alias.get(c, c) for c in cp.get(k, {}).get(role, []))) or "—"
+
+        listed = [
+            {
+                "n": i + 1,
+                "stage": stage[k] + 1,
+                "place": "spine" if k in o.spine else "branch",
+                "title": self.pool.cands[k].rec.title,
+                "year": self.pool.cands[k].rec.year,
+                "introduces": names(k, "introduces"),
+                "uses": names(k, "uses"),
+                "abstract": (self.pool.cands[k].rec.abstract or "")[:500],
+            }
+            for i, k in enumerate(keys)
+        ]
+        rej = self._rejected(keys)
+        cands = [
+            {"n": i + 1, "title": self.pool.cands[k].rec.title, "year": self.pool.cands[k].rec.year}
+            for i, k in enumerate(rej)
+        ]
+        out: PathPlan = await self.run_agent(
+            "path_pedagogy",
+            PathBuildDeps(
+                topic=TopicCtx(core_query=spec.core_query, subtopics=spec.subtopics),
+                input=Input.model_validate({"papers": listed, "candidates": cands}),
+            ),
+        )
+        notes = {}
+        for nd in out.nodes:
+            if 1 <= nd.paper <= len(keys):
+                notes[keys[nd.paper - 1]] = {
+                    "why": nd.why.strip(),
+                    "focus": nd.focus.strip(),
+                    "skip": nd.skip.strip(),
+                }
+        bridges = {
+            keys[b.to_paper - 1]: b.text.strip()
+            for b in out.bridges
+            if 1 <= b.to_paper <= len(keys) and 1 <= b.from_paper <= len(keys)
+        }
+        stages = {
+            st.stage: {"title": st.title.strip(), "summary": st.summary.strip()}
+            for st in out.stages
+            if 1 <= st.stage <= len(o.stages)
+        }
+        swaps = []
+        for sw in out.swaps[:2]:
+            if not (1 <= sw.remove <= len(keys) and 1 <= sw.add <= len(rej)):
+                continue
+            rm, add = keys[sw.remove - 1], rej[sw.add - 1]
+            if rm in self.pool.anchors:
+                continue  # the learner's anchors and the landmarks stay
+            swaps.append({"remove": rm, "add": add, "reason": sw.reason.strip()})
+        result = {
+            "title": out.title.strip(),
+            "stages": [
+                stages.get(i + 1, {"title": f"Stage {i + 1}", "summary": ""}) for i in range(len(o.stages))
+            ],
+            "notes": notes,
+            "bridges": bridges,
+            "swaps": swaps,
+            "proposed_swaps": len(out.swaps),
+        }
+        return _pedagogy_detail(result), result
+
+    def _apply_swaps(
+        self, spec: TopicSpec, o: Ordered, concepts: dict[str, Any], plan: dict[str, Any]
+    ) -> Ordered:
+        """Accept a swap only if the path stays valid: same anchors on the spine, same number of stages."""
+        accepted = []
+        for sw in plan["swaps"]:
+            if sw["remove"] not in o.order or sw["add"] not in self.pool.cands or sw["add"] in o.order:
+                continue
+            chosen = [sw["add"] if k == sw["remove"] else k for k in o.order]
+            o2 = self._ordered(spec, chosen, concepts)
+            if all(a in o2.spine for a in self.pool.anchors if a in o.spine) and len(o2.stages) == len(
+                o.stages
+            ):
+                o = o2
+                self.pool.cands[sw["add"]].reason = f"swapped in by the pedagogy pass: {sw['reason']}"
+                plan["notes"].setdefault(sw["add"], {"why": sw["reason"], "focus": "", "skip": ""})
+                accepted.append(sw)
+        plan["accepted_swaps"] = accepted
+        return o
+
+    # ---- 10. implementability -------------------------------------------------------------------
+    async def _impl(self, o: Ordered, concepts: dict[str, Any]) -> tuple[str, None]:
+        cp = concepts["papers"]
+        kinds = Counter(cp[k]["implementability"] for k in o.order if k in cp)
+        sets = Counter(cp[k]["dataset"] for k in o.order if k in cp and cp[k].get("dataset"))
+        ds = ", ".join(f"{d} ({n})" for d, n in sets.most_common(4)) or "none stated"
+        untagged = sum(1 for k in o.order if k not in cp)
+        tail = f" · {untagged} not tagged" if untagged else ""
+        return (
+            f"{kinds['full']} full · {kinds['partial']} partial · {kinds['theory']} theory-only{tail} · datasets: {ds}",
+            None,
+        )
+
+    # ---- 11. save -------------------------------------------------------------------------------
+    async def _save(
+        self, res: BuildResult, concepts: dict[str, Any], plan: dict[str, Any]
+    ) -> tuple[str, None]:
+        from paperpath.pathbuilder.store import save_draft
+
+        async with self.db.write() as c:
+            save_draft(c, self.path_id, res, concepts, plan, self.opts, self.today, self.w)
+        return "Review the draft and finalise it. Nothing is downloaded until you do.", None
+
+
+def concept_prereq_edges(pool: Pool, keys: list[str], concepts: dict[str, Any]) -> list[tuple[str, str]]:
+    """(prereq paper, dependent paper): the dependent uses or improves a concept the prereq introduces
+    (the earliest paper on the path that introduces it), and is not older than it."""
+    alias, papers = concepts.get("alias", {}), concepts["papers"]
+    yr = {k: pool.cands[k].rec.year or 0 for k in keys}
+    pos = {k: i for i, k in enumerate(keys)}
+    intro: dict[str, str] = {}
+    for k in sorted((k for k in keys if k in papers), key=lambda k: (yr[k], pos[k])):
+        for c in papers[k].get("introduces", []):
+            intro.setdefault(alias.get(c, c), k)
+    edges = set()
+    for k in keys:
+        for c in [*papers.get(k, {}).get("uses", []), *papers.get(k, {}).get("improves", [])]:
+            a = intro.get(alias.get(c, c))
+            if a and a != k and yr[a] <= yr[k]:
+                edges.add((a, k))
+    return sorted(edges)
+
+
+# ---- details -------------------------------------------------------------------------------------
+_DEPTH_LABEL = {"overview": "Quick", "standard": "Standard", "deep": "Deep"}
+
+
+def _src(s: Scholar) -> str:
+    return "Semantic Scholar" if s.name == "s2" else "OpenAlex"
+
+
+def _intent_detail(spec: TopicSpec, *, saved: bool = False) -> str:
+    bits = [f"core: '{spec.core_query}'"]
+    if spec.aliases:
+        bits.append("aliases: " + ", ".join(spec.aliases[:4]))
+    bits.append("subtopics: " + ", ".join(spec.subtopics[:5]))
+    if spec.landmarks:
+        bits.append(f"landmarks: {len(spec.landmarks)}")
+    return ("(saved) " if saved else "") + "TopicSpec{" + " · ".join(bits) + "}"
+
+
+def _all_names(papers: dict[str, dict[str, Any]]) -> list[str]:
+    out: list[str] = []
+    for p in papers.values():
+        for role in ("introduces", "uses", "improves"):
+            out += [n.strip() for n in p.get(role, []) if n.strip()]
+    return list(dict.fromkeys(out))
+
+
+def _concept_detail(r: dict[str, Any], n: int, *, saved: bool = False) -> str:
+    merged = len(set(r["alias"].values()))
+    head = (
+        "(saved) "
+        if saved
+        else f"ConceptAgent ({r['calls']} call{'s' if r['calls'] != 1 else ''}, batches of ≤{CONCEPT_BATCH}) · "
+    )
+    return f"{head}{n} papers → {r['raw']} raw concepts → {merged} after merging (cos>{MERGE_COS} + LLM pass)"
+
+
+def _pedagogy_detail(r: dict[str, Any], *, saved: bool = False) -> str:
+    acc = r.get("accepted_swaps")
+    n = len(r["swaps"]) if acc is None else len(acc)
+    swaps = f"suggested {r.get('proposed_swaps', 0)} swap(s), {n} kept"
+    return ("(saved) " if saved else "") + (
+        f"PedagogyAgent named {len(r['stages'])} stages, wrote why/focus/skip notes for {len(r['notes'])} papers, "
+        f"{len(r['bridges'])} bridges · {swaps}"
+    )
+
+
+def _stage_of(o: Ordered) -> dict[str, int]:
+    st = {k: i for i, s in enumerate(o.stages) for k in s}
+    return {k: st.get(k, st.get(o.branches.get(k, ""), 0)) for k in o.order}
+
+
+def _explain(step: str, e: BaseException) -> str:
+    """One sentence for the build log. Provider and HTTP errors already read as sentences."""
+    from paperpath.ingest.http import HttpError
+
+    if isinstance(e, HttpError):
+        return f"{e.host} answered {e.status}. Results so far are cached; retry in a few minutes."
+    name = type(e).__name__
+    if name in ("JobCancelled", "CancelledError"):
+        return "Stopped. Retry picks up from the last finished step."
+    if name == "UnexpectedModelBehavior":
+        return f"The model's answer didn't fit the expected shape after retries ({str(e)[:160]}). Retry, or route the path builder to a stronger model."
+    if name in ("ProviderError", "ModelHTTPError", "UsageLimitExceeded"):
+        return str(e)[:300]
+    return f"{name}: {str(e)[:240]}"
+
+
+__all__ = ["DEPTH_BUDGET", "STEPS", "BuildOptions", "PathBuild", "StepError"]

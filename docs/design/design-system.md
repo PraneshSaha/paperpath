@@ -85,7 +85,12 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `Segmented` | `ui/bits.tsx` | a one-of-N filter or setting (library status, reader theme); buttons with `aria-pressed` |
 | `Markdown` | `ai/markdown.tsx` | model-written text: GFM + KaTeX math (`.md` styles). Never renders raw HTML; links open in a new tab with `noopener`. The renderer is a lazy chunk (plain text shows for the moment it loads); `preloadMarkdown()` warms it once asking is possible |
 | `StreamingText` | `ai/markdown.tsx` | an answer while it arrives: Markdown so far + an accent caret, "Thinking…" before the first word; `aria-busy` while streaming, announced once complete |
-| `RefChip` | `ai/refchip.tsx` | a "read this" chip under an answer (`section` / `paper` / `concept`). A button when it does something; otherwise an inert chip whose tooltip says why (concepts: "Coming in M3") |
+| `RefChip` | `ai/refchip.tsx` | a "read this" chip under an answer (`section` / `paper` / `concept`). A button when it does something (a concept chip opens the concept card); otherwise an inert chip whose tooltip says why |
+| `StepLog` | `path/StepLog.tsx` | a background build's steps (`.steps`/`.step`): spinner, ok or error icon, bold numbered label, mono detail line; steps not reached yet are hidden; a `footer` for the next action (Review draft, Retry, Stop) |
+| `MiniSpine` | `path/bits.tsx` | one square per spine paper on a path card: done (green), reading/available (accent), locked (grey) |
+| `ScoreRows` | `path/bits.tsx` | a selection-score breakdown: label ×weight, bar, value; a weight the source can't supply shows `n/a` and says why in its tooltip |
+| `ConceptDrawer`, `useConceptCard` | `path/ConceptDrawer.tsx` | the concept card, mounted once in the shell; anything (path chips, concept map, Ask chips) opens it with `useConceptCard.open({id} \| {name})` |
+| `SpineGraph`, `CitationGraph`, `ConceptMap` | `routes/paths/graphs/` | the path views: our own SVG over pure layout helpers (`layout.ts`: dagre, a year axis that compresses empty years, a deterministic d3-force run). Nodes are `role=button`, Tab-focusable, Enter selects; the box scrolls sideways, the page never does |
 | `Composer` | `ai/composer.tsx` | the message box for a conversation: Enter sends, Shift+Enter is a newline, grows to 160px; turns into Stop while an answer runs; disabled with the reason as placeholder |
 
 Rules:
@@ -102,8 +107,16 @@ Rules:
 - **Settings group** (data sources): a `Card` with role `region`, a `CardHeader` (title + set/not-set
   pill), an explanation paragraph, a `Field`, then a `Toolbar` of actions and the result pill.
 - **Routing table** (roles): a `Card` with a table; label · select + status pills · notes.
-- **Long job** (Spike B, M3 path builds): a controls `Card` → a log `Card` (progress bar plus
-  `CodeBlock scroll muted`, every step announced, readable final error) → results.
+- **Long job** (Spike B, M3 path builds): a controls `Card` → a `StepLog` card (live, `aria-live`; a
+  failed step carries its one-sentence reason, and Retry says finished model steps are reused; Stop
+  while running) → the result's next action.
+- **Graph workspace** (path page): header (breadcrumb + built-from line, h1 + status pill, a counts
+  line; Extend / Rebuild / the one primary action on the right) → a warn `Callout` banner while it's a
+  draft (what you can do, plus its actions) → a `Segmented` view switch → a two-column layout: the graph
+  box (stage bands, solid spine, dashed branches, legend) with "Why weren't these included?" below it,
+  and a 340px sticky detail `Card` (stage · role label, status pill, serif title, meta, why / focus /
+  skip, `ScoreRows`, concept chips, implementability with Change, then Read / Quiz / Implement with
+  later milestones disabled and named). Stacks to one column under 1100px.
 - **Collection** (Library): `Page` → a `Toolbar` (search grows, sort `select`, one primary `Menu` for
   "Add") → a `Segmented` status filter with counts → a list of `Card tight` rows. Each row: a `CardHeader`
   (serif title as a button that opens the details `Drawer`; actions on the right: the one action the row
@@ -148,11 +161,30 @@ Rules:
     a model that reads images; otherwise its buttons are disabled with the model's name and the reason.
   - A thread's pin is an accent icon in the margin (`.pp-thread`), never a highlight, and isn't counted
     or listed in Notes.
+- **Paths:**
+  - Nothing is downloaded while a path is a draft: the build log says so, and Finalise is the step that
+    queues stage-1 PDFs.
+  - Edits that would break reading order are refused with the reason as a sentence naming both papers
+    ("… builds on “Fast R-CNN”, which is in stage 2, so it can't come earlier than that.").
+  - Every paper left out has a reason sentence and an Add as branch button; a removed paper says "You
+    removed it from the path."
+  - The model the builder runs on is named under the form with a link to role routing; a subscription
+    provider shows its `SubscriptionPill` there too.
+  - Mastery, quizzes, exercises and Extend are visible but disabled, labelled M4 / M5 / M6.
 - **Library:** a paper that couldn't be identified is still readable: it stays in Unread/Reading with a
   quiet "Not identified" pill. "Needs attention" is only for failures, missing files and "Is this…?"
   questions.
 
 ## 6. Change log
+- **2026-12-10 (M3)**
+  - Added `StepLog`, `MiniSpine`, `ScoreRows`, `ConceptDrawer` (`components/path/`) and the three graph
+    views with pure, unit-tested layout helpers; the Graph workspace pattern; the Paths product rules.
+  - Ask's concept chips are live: they open the concept card.
+  - Graph text never relies on glyphs the UI font may lack (a "⌨" showed as a bar): implementable papers
+    say "code".
+  - Citation graph: empty stretches of years are compressed and only spine papers are labelled (others
+    on hover), after the first version piled 2014–2016 papers on top of each other.
+  - The path page is its own lazy chunk (~29 KB gzipped, dagre + d3-force); the shell is unchanged.
 - **2026-12-09 (M2)**
   - Added `Markdown`, `StreamingText`, `RefChip` and `Composer` (`components/ai/`), the AI answer and
     Conversation panel patterns, the `.md` answer typography and the streaming caret.

@@ -126,3 +126,9 @@ class QARunState:
 
 class ReaderQADeps(BaseDeps):
     qa: Any = Field(default_factory=QARunState, exclude=True, json_schema_extra={"hidden": True})
+
+
+# ---- path builder (M3) ----------------------------------------------------------------------------
+class PathBuildDeps(BaseDeps):
+    """Path-builder agents. Paper titles and abstracts come from outside services, so they're UNTRUSTED
+    and live under `input` (only in user_template data tags): input.papers, input.candidates, input.groups."""

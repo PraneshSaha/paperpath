@@ -12,6 +12,7 @@ from paperpath.db.migrate import migrate
 from paperpath.ingest.records import PaperRecord
 from paperpath.pathbuilder.builder import build, persist
 from paperpath.pathbuilder.checks import run_checks
+from paperpath.pathbuilder.source import S2Scholar
 from paperpath.pathbuilder.topicspec import TopicSpec
 
 TODAY = date(2026, 11, 24)
@@ -119,7 +120,7 @@ SPEC = TopicSpec(
 
 @pytest.fixture
 async def result():
-    return await build(SPEC, FakeS2(), FakeOA(), FakeArxiv(), today=TODAY)
+    return await build(SPEC, S2Scholar(FakeS2(), FakeOA()), FakeArxiv(), today=TODAY)
 
 
 async def test_spine_follows_landmarks_and_checks_pass(result):
@@ -176,7 +177,7 @@ async def test_report_renders(result):
 
     h = render_report(result, TODAY)
     assert h.startswith("<!doctype html>") and "Quality checks" in h and "Mask R-CNN" in h
-    assert "Protein folding" in h and "off-topic" in h  # rejected with a reason
+    assert "Protein folding" in h and "Less related to this topic" in h  # rejected with a reason
     assert "prelude to" in h
 
 
@@ -184,10 +185,10 @@ async def test_paths_api_reads_a_persisted_path(result, app_client):
     rt = app_client.app.app.state.runtime
     async with rt.db.write() as c:
         pid = persist(c, result, today=TODAY)
-    lst = app_client.get("/api/paths").json()
+    lst = app_client.get("/api/paths").json()["items"]
     assert [p["id"] for p in lst] == [pid]
     p = app_client.get(f"/api/paths/{pid}").json()
     assert p["status"] == "draft" and len(p["nodes"]) == len(result.selected)
-    assert [n["order_idx"] for n in p["nodes"]] == sorted(n["order_idx"] for n in p["nodes"])
-    assert sum(n["is_on_spine"] for n in p["nodes"]) == len(result.ordered.spine)
+    assert [n["order"] for n in p["nodes"]] == sorted(n["order"] for n in p["nodes"])
+    assert sum(n["spine"] for n in p["nodes"]) == len(result.ordered.spine)
     assert app_client.get("/api/paths/nope").status_code == 404

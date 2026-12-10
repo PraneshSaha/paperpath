@@ -7,9 +7,8 @@ from datetime import date
 
 from paperpath.pathbuilder.builder import BuildResult
 from paperpath.pathbuilder.checks import run_checks
-from paperpath.pathbuilder.graph import cos
 from paperpath.pathbuilder.score import is_frontier
-from paperpath.pathbuilder.select import MIN_RELEVANCE
+from paperpath.pathbuilder.whynot import reason
 
 CSS = """
 :root{--bg:#fbfaf7;--fg:#1d1c1a;--mut:#6b675f;--line:#e4e0d8;--card:#fff;--ok:#1f7a4d;--bad:#b3261e;--acc:#3456c8}
@@ -72,20 +71,7 @@ def render_report(res: BuildResult, today: date | None = None) -> str:
     )[:15]
 
     def why(c) -> str:  # type: ignore[no-untyped-def]
-        if c.scores.get("relevance", 0) < MIN_RELEVANCE:
-            return f"off-topic: relevance {c.scores.get('relevance', 0):.2f} < {MIN_RELEVANCE}"
-        if is_frontier(c, today):
-            return "frontier quota already filled by higher frontier scores"
-        near = max(
-            (
-                (cos(c.vec, pool.cands[k].vec), k)
-                for k in sel
-                if c.vec is not None and pool.cands[k].vec is not None
-            ),
-            default=(0.0, None),
-        )
-        nt = pool.cands[near[1]].rec.title[:50] if near[1] else "—"
-        return f"budget full; closest selected: {e(nt)} (cos {near[0]:.2f})"
+        return e(reason(c, pool, list(sel), today))
 
     rej = "".join(
         f"<tr><td>{e(c.rec.title)}</td><td>{c.rec.year}</td><td>{c.score:.3f}</td><td>{why(c)}</td></tr>"

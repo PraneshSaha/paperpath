@@ -8,6 +8,7 @@ import networkx as nx
 import numpy as np
 
 from paperpath.ingest.records import PaperRecord
+from paperpath.pathbuilder.source import key_of
 
 
 @dataclass
@@ -21,27 +22,47 @@ class Candidate:
     scores: dict[str, float] = field(default_factory=dict)
     score: float = 0.0
     reason: str = ""
+    fixed_key: str | None = None  # set when rebuilt from the database (keyed by paper id)
 
     @property
     def key(self) -> str:
-        assert self.rec.s2_id, "pool candidates are keyed by S2 id"
-        return self.rec.s2_id
+        if self.fixed_key:
+            return self.fixed_key
+        k = key_of(self.rec)
+        assert k, "pool candidates need an S2 or OpenAlex id"
+        return k
 
 
 @dataclass
 class Pool:
     cands: dict[str, Candidate] = field(default_factory=dict)
-    anchors: list[str] = field(default_factory=list)  # landmark S2 ids, user-visible anchors
+    anchors: list[str] = field(default_factory=list)  # pool keys of the landmarks / chosen papers
     seeds: list[str] = field(default_factory=list)
     graph: nx.DiGraph = field(default_factory=nx.DiGraph)  # citing → cited, pool-induced
     log: list[str] = field(default_factory=list)
+    # duplicate works (a preprint and its proceedings version) map to the key that was kept
+    alias: dict[str, str] = field(default_factory=dict)
+    by_title: dict[str, str] = field(default_factory=dict)
+    # local (non-SPECTER2) vectors bunch their cosines near the top: rescale them per pool (score/select)
+    calibrate: bool = False
+
+    def canon(self, k: str) -> str:
+        return self.alias.get(k, k)
 
     def add(self, rec: PaperRecord, origin: str) -> Candidate | None:
-        if not rec.s2_id or not rec.title:
+        k = key_of(rec)
+        if not k or not rec.title:
             return None
-        c = self.cands.get(rec.s2_id)
+        k = self.canon(k)
+        same = self.by_title.get(rec.title_norm)
+        if same is not None and same != k and same in self.cands:
+            self.alias[k] = same  # the same paper under another id: merge into the one we have
+            self._merge(self.cands[same], rec)
+            k = same
+        c = self.cands.get(k)
         if c is None:
-            c = self.cands[rec.s2_id] = Candidate(rec)
+            c = self.cands[k] = Candidate(rec)
+            self.by_title.setdefault(rec.title_norm, k)
         else:  # keep the richer record
             if rec.embedding and not c.rec.embedding:
                 c.rec.embedding = rec.embedding
@@ -52,11 +73,25 @@ class Pool:
             c.vec = np.asarray(c.rec.embedding, dtype=float)
         return c
 
+    @staticmethod
+    def _merge(c: Candidate, rec: PaperRecord) -> None:
+        """Keep the earliest year (the original, not a reprint) and the larger citation count."""
+        r = c.rec
+        if rec.year and (not r.year or rec.year < r.year):
+            r.year, r.publication_date = rec.year, rec.publication_date
+        if (rec.citation_count or 0) > (r.citation_count or 0):
+            r.citation_count = rec.citation_count
+        r.arxiv_id = r.arxiv_id or rec.arxiv_id
+        r.doi = r.doi or rec.doi
+        r.abstract = r.abstract or rec.abstract
+        r.references = list(dict.fromkeys([*r.references, *rec.references]))
+
     def build_graph(self) -> None:
         g = nx.DiGraph()
         g.add_nodes_from(self.cands)
         for k, c in self.cands.items():
             for ref in c.rec.references:
+                ref = self.canon(ref)
                 if ref in self.cands and ref != k:
                     g.add_edge(k, ref)
         self.graph = g

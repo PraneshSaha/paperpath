@@ -14,3 +14,4 @@ frontend/dist/
 .env
 .DS_Store
 docs/design/db/stress/*.db
+*.tsbuildinfo

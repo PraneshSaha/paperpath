@@ -197,13 +197,17 @@ def dev_mode() -> bool:
     return get_settings().dev
 
 
+_FLAKED: set[str] = set()  # dev scenario hook state: "flaky" topics fail once per process
+
+
 def _dev_fake_model(name: str) -> Model:
     """Dev-only stand-in that answers the provider-test probes correctly, so the UI's full-capability
     path can be exercised in e2e and scenario runs without a real key. Never available outside dev mode.
 
     For the reader Q&A agent it behaves like a small tutor: it attaches one section chip through
     `cite_reading`, then streams a Markdown answer (with math) word by word. A question containing
-    "slowly" streams at ~4 words/s so Stop can be tested.
+    "slowly" streams at ~4 words/s so Stop can be tested. A path build whose topic says "flaky" fails its
+    pedagogy pass once, so failure and resume can be shown.
     """
     import asyncio
     import re
@@ -251,9 +255,17 @@ def _dev_fake_model(name: str) -> Model:
             isinstance(p, ToolReturnPart | RetryPromptPart) and getattr(p, "tool_name", "") == "cite_reading"
             for p in recent
         )
-        if not cited:
-            return "tool", {"kind": "section", "target": "1", "reason": "where the idea is introduced"}
         user = last_user_text(messages)
+        if not cited:
+            # "concept: <name>" in the question cites that concept (so Ask's concept chip can be tested)
+            m = re.search(r"concept:\s*([^?<.]+)", user)
+            if m:
+                return "tool", {
+                    "kind": "concept",
+                    "target": m.group(1).strip(),
+                    "reason": "the idea asked about",
+                }
+            return "tool", {"kind": "section", "target": "1", "reason": "where the idea is introduced"}
         q = re.findall(r"<question>(.*?)</question>", user, re.S)
         passage = re.findall(r"<passage[^>]*>(.*?)</passage>", user, re.S)
         question = (q[-1].strip() if q else "").replace("&#x27;", "'")
@@ -275,11 +287,39 @@ def _dev_fake_model(name: str) -> Model:
             lines.append(" ".join(["Still going."] * 20))
         return "text", "\n\n".join(lines)
 
+    def _flaky_once(messages: list[ModelMessage]) -> bool:
+        """Scenario hook: a pedagogy pass for a topic saying "flaky" fails the first time only."""
+        reqs = [m for m in messages if isinstance(m, ModelRequest)]
+        text = " ".join(
+            [str(m.instructions or "") for m in reqs]
+            + [str(getattr(part, "content", "")) for m in reqs for part in m.parts]
+        ).lower()
+        if "flaky" not in text or "flaky" in _FLAKED:
+            return False
+        _FLAKED.add("flaky")
+        return True
+
+    def structured_answer(messages: list[ModelMessage], info: AgentInfo) -> dict[str, Any]:
+        """Scripted output for the path-builder agents (by schema title); the probe facts otherwise."""
+        from paperpath.llm.dev_fakes import structured
+
+        if info.output_tools:
+            schema = info.output_tools[0].parameters_json_schema
+        else:
+            oo = info.model_request_parameters.output_object
+            schema = oo.json_schema if oo is not None else {}
+        title = schema.get("title")
+        if title == "PathPlan" and _flaky_once(messages):
+            raise RuntimeError("the dev model dropped the connection (scripted: topic says 'flaky')")
+        return structured(title, last_user_text(messages)) or facts
+
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if info.output_tools:
-            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, facts)])
+            return ModelResponse(
+                parts=[ToolCallPart(info.output_tools[0].name, structured_answer(messages, info))]
+            )
         if info.model_request_parameters.output_object is not None:
-            return ModelResponse(parts=[TextPart(json.dumps(facts))])
+            return ModelResponse(parts=[TextPart(json.dumps(structured_answer(messages, info)))])
         if any(t.name == "cite_reading" for t in info.function_tools):
             kind, val = qa_plan(messages, info)
             if kind == "tool":

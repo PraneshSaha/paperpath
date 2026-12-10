@@ -24,6 +24,7 @@ export default defineConfig({
     env: {
       PAPERPATH_DEV: "1", // enables the `test` provider (pydantic-ai TestModel)
       PAPERPATH_HOME: HOME,
+      PAPERPATH_SCHOLAR: "synthetic", // the path builder reads the stubbed scholarly world, never the network
       PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring", // never write to the real OS keychain
     },
   },

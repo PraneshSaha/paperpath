@@ -1,0 +1,6 @@
+default:
+  topic: {core_query: "region-based object detection", subtopics: [two-stage detectors, feature pyramids]}
+  input:
+    papers:
+      - {n: 1, title: "Rich feature hierarchies for accurate object detection", year: 2014, abstract: "R-CNN applies CNN features to region proposals and classifies them with SVMs; bounding-box regression refines boxes. Results on PASCAL VOC."}
+      - {n: 2, title: "Fast R-CNN", year: 2015, abstract: "Fast R-CNN shares convolutional features across proposals with RoI pooling and trains with a multi-task loss."}

@@ -6,6 +6,8 @@ Rule: no `dict[...]` anywhere (strict JSON-schema output rejects free-form objec
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -32,3 +34,94 @@ class ProbePaperFacts(BaseModel):
 class Pong(BaseModel):
     ok: bool
     echo: str
+
+
+# ---- path builder (M3) ----------------------------------------------------------------------------
+class TopicSpecOut(BaseModel):
+    """IntentAgent: what a path about the learner's topic should cover."""
+
+    title: str = Field(description="A short path title, e.g. 'R-CNN and region-based object detection'")
+    core_query: str = Field(description="The search query that best names the topic")
+    aliases: list[str] = Field(default=[], max_length=5, description="Other names people search for")
+    subtopics: list[str] = Field(min_length=2, max_length=6, description="The main threads a path must cover")
+    landmark_titles: list[str] = Field(
+        min_length=1,
+        max_length=8,
+        description="Exact titles of well-known papers that define the topic, oldest first. Only papers you are sure exist.",
+    )
+    arxiv_categories: list[str] = Field(default=[], max_length=4)
+    scope_notes: str = Field(default="", description="One sentence on what is in and out of scope")
+
+
+class PaperConcepts(BaseModel):
+    paper: int = Field(description="The paper's number from the list")
+    introduces: list[str] = Field(
+        default=[], max_length=4, description="Ideas this paper is where readers learn them"
+    )
+    uses: list[str] = Field(default=[], max_length=6, description="Ideas from earlier work it relies on")
+    improves: list[str] = Field(default=[], max_length=3, description="Earlier ideas it improves")
+    implementability: Literal["full", "partial", "theory"] = Field(
+        description="full: the core method can be coded and tested on a small dataset; partial: a key component can; theory: neither"
+    )
+    component: str = Field(default="", description="What to implement, e.g. 'RoI pooling layer'")
+    dataset: str = Field(default="", description="The dataset the paper reports results on, as it names it")
+
+
+class ConceptDef(BaseModel):
+    name: str = Field(description="Short noun phrase, e.g. 'RoI pooling'")
+    description: str = Field(description="One plain sentence a newcomer understands")
+
+
+class ConceptBatch(BaseModel):
+    """ConceptAgent: concepts and implementability for a batch of papers (abstracts only)."""
+
+    papers: list[PaperConcepts]
+    concepts: list[ConceptDef] = Field(description="Every concept named above, defined once")
+
+
+class MergeGroup(BaseModel):
+    canonical: str = Field(description="The best name for the group")
+    members: list[str] = Field(min_length=1)
+
+
+class ConceptMerge(BaseModel):
+    """Concept merge pass: which candidate groups name the same idea."""
+
+    groups: list[MergeGroup] = Field(description="Only groups whose members really are the same idea")
+
+
+class StagePlan(BaseModel):
+    stage: int
+    title: str = Field(description="A short stage name, e.g. 'Two-stage detection'")
+    summary: str = Field(default="", description="One sentence on what this stage teaches")
+
+
+class NodePlan(BaseModel):
+    paper: int
+    why: str = Field(
+        description="Why read this paper here, in one or two sentences, linked to the previous papers"
+    )
+    focus: str = Field(default="", description="Sections or ideas to read closely")
+    skip: str = Field(default="", description="What to skim or skip; empty if nothing")
+
+
+class BridgeNote(BaseModel):
+    from_paper: int
+    to_paper: int
+    text: str = Field(description="How the second paper builds on the first, in one sentence")
+
+
+class SwapSuggestion(BaseModel):
+    remove: int = Field(description="Number of a paper on the path")
+    add: int = Field(description="Number of a candidate, without its c (for [c2] write 2)")
+    reason: str
+
+
+class PathPlan(BaseModel):
+    """PedagogyAgent: names, notes and bridges for an ordered path."""
+
+    title: str = Field(description="A short title for the whole path")
+    stages: list[StagePlan]
+    nodes: list[NodePlan]
+    bridges: list[BridgeNote] = []
+    swaps: list[SwapSuggestion] = Field(default=[], max_length=2)

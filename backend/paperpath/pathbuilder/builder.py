@@ -14,14 +14,13 @@ import numpy as np
 
 from paperpath.ingest import resolver
 from paperpath.ingest.arxiv import Arxiv
-from paperpath.ingest.openalex import OpenAlex
-from paperpath.ingest.s2 import S2
 from paperpath.pathbuilder.expand import expand
 from paperpath.pathbuilder.order import Ordered, order
 from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import resolve_seeds
 from paperpath.pathbuilder.select import select
+from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import TopicSpec
 
 
@@ -32,15 +31,16 @@ class BuildResult:
     selected: list[str]
     ordered: Ordered
     timings: dict[str, float] = field(default_factory=dict)
+    source: str = "s2"
     path_id: str | None = None
 
     def summary(self) -> dict[str, Any]:
-        """Stable, comparable shape for golden fixtures."""
+        """Stable, comparable shape for golden fixtures (keys are S2 or OpenAlex ids)."""
         c = self.pool.cands
 
         def item(k: str) -> dict[str, Any]:
             r = c[k].rec
-            return {"s2_id": k, "title": r.title, "year": r.year}
+            return {"id": k, "title": r.title, "year": r.year}
 
         return {
             "topic": self.spec.slug,
@@ -51,33 +51,28 @@ class BuildResult:
         }
 
 
-async def subtopic_vectors(spec: TopicSpec, s2: S2, per: int = 5) -> list[np.ndarray]:
-    """Text has no SPECTER2 vector, so a subtopic is the mean vector of its top S2 hits."""
-    out = []
-    for sub in spec.subtopics:
-        hits = [r.s2_id for r in await s2.search(f"{sub} {spec.core_query}", limit=per) if r.s2_id]
-        vecs = [
-            np.asarray(r.embedding)
-            for r in await s2.batch(hits, references=False, embedding=True)
-            if r.embedding
-        ]
-        if vecs:
-            out.append(np.mean(vecs, axis=0))
-    return out
+async def subtopic_vectors(spec: TopicSpec, scholar: Scholar) -> list[np.ndarray]:
+    texts = [f"{sub} {spec.core_query}" for sub in spec.subtopics]
+    return [np.asarray(v, dtype=float) for v in await scholar.text_vectors(texts) if len(v)]
 
 
 async def build(
     spec: TopicSpec,
-    s2: S2,
-    oa: OpenAlex,
-    arxiv: Arxiv,
+    scholar: Scholar,
+    arxiv: Arxiv | None = None,
     *,
     weights: Weights | None = None,
     today: date | None = None,
     progress: Any = None,
+    frontier_months: int = 24,
+    pool: Pool | None = None,
 ) -> BuildResult:
+    """Steps 2–5 and 7. `pool` may come pre-seeded with the user's papers (papers / folder input)."""
     w = weights or Weights()
-    pool = Pool()
+    if not scholar.has_influence:
+        w = w.without_influence()
+    pool = pool or Pool()
+    pool.calibrate = scholar.name != "s2"  # SPECTER2 cosines are already well spread
     t: dict[str, float] = {}
 
     def step(name: str, t0: float) -> None:
@@ -90,16 +85,18 @@ async def build(
             progress(msg)
 
     t0 = time.perf_counter()
-    announce(f'finding {len(spec.landmarks)} landmark papers and searching "{spec.core_query}"…')
-    await resolve_seeds(spec, s2, arxiv, pool)
+    announce(
+        f'finding {len(spec.landmarks)} landmark papers and searching "{spec.core_query}" ({scholar.name})…'
+    )
+    await resolve_seeds(spec, scholar, arxiv, pool)
     step("seeds", t0)
     t0 = time.perf_counter()
     announce("expanding the citation graph (references and citing papers)…")
-    await expand(spec, s2, oa, pool)
+    await expand(spec, scholar, pool, frontier_months=frontier_months, today=today)
     step("expand", t0)
     t0 = time.perf_counter()
     announce("scoring and selecting papers…")
-    subs = await subtopic_vectors(spec, s2)
+    subs = await subtopic_vectors(spec, scholar)
     score_pool(pool, w, today)
     chosen = select(pool, spec, subs, w, today)
     pool.log.append(f"selected {len(chosen)}")
@@ -110,7 +107,7 @@ async def build(
         f"spine {len(ordered.spine)}, branches {len(ordered.branches)}, stages {len(ordered.stages)}"
     )
     step("order", t0)
-    return BuildResult(spec, pool, chosen, ordered, t)
+    return BuildResult(spec, pool, chosen, ordered, t, source=scholar.name)
 
 
 def persist(c: sqlite3.Connection, res: BuildResult, *, today: date | None = None) -> str:

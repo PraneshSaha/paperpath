@@ -1,7 +1,9 @@
 import { createRootRoute, createRoute, createRouter, Link, redirect } from "@tanstack/react-router";
 import { Shell } from "./app/Shell";
 import { lazyRouteComponent } from "@tanstack/react-router";
-import { NewPath, Paths, Review, Today } from "./routes/placeholders";
+import { Review, Today } from "./routes/placeholders";
+import { NewPath } from "./routes/paths/NewPath";
+import { Paths } from "./routes/paths/Paths";
 import { Library } from "./routes/library/Library";
 import { LibraryPrefs } from "./routes/prefs/LibraryPrefs";
 import { ReaderPrefs } from "./routes/prefs/ReaderPrefs";
@@ -32,6 +34,12 @@ const today = createRoute({ getParentRoute: () => root, path: "/", component: To
 const paths = createRoute({ getParentRoute: () => root, path: "/paths", component: Paths });
 const newPath = createRoute({ getParentRoute: () => root, path: "/paths/new", component: NewPath });
 const spike = createRoute({ getParentRoute: () => root, path: "/paths/spike", component: SpikeB });
+// The path page (dagre + d3-force) is its own chunk.
+const pathPage = createRoute({
+  getParentRoute: () => root,
+  path: "/paths/$pathId",
+  component: lazyRouteComponent(() => import("./routes/paths/Path"), "PathPage"),
+});
 const library = createRoute({ getParentRoute: () => root, path: "/library", component: Library });
 // The reader (pdf.js) is its own chunk: the shell stays small.
 const read = createRoute({
@@ -71,6 +79,7 @@ export const routeTree = root.addChildren([
   paths,
   newPath,
   spike,
+  pathPage,
   library,
   read,
   review,

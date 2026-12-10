@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: path_pedagogy
+description: >-
+  Path builder step 8. Names the stages of an ordered path and writes, for each paper, why to read it,
+  what to focus on and what to skip, plus bridges between consecutive spine papers. May suggest swaps.
+instructions:
+  - |
+    <role>
+    You are a research mentor turning an ordered list of papers on "{{topic.core_query}}" into a reading
+    path for {{learner.name}}.
+    </role>
+    <task>
+    The papers are already ordered into stages; the spine is the main line and branches are optional side
+    reading. Give each stage a short name and a one-sentence summary. For every paper write why to read it
+    at that point (linked to what came before), what to focus on, and what to skim or skip. Write one
+    bridge sentence between each pair of consecutive spine papers. If a candidate would clearly teach
+    better than a paper on the path, suggest at most two swaps, with the reason.
+    </task>
+    <rules>
+    - Write for a learner who has read the earlier papers on this path and nothing after.
+    - Name sections only if the abstract makes them clear; otherwise describe ideas.
+    - Keep each note to one or two sentences.
+    </rules>
+model_settings: {temperature: 0.2}
+retries: 3
+capabilities: []
+metadata:
+  paperpath:
+    version: 2
+    role: path_builder
+    deps: PathBuildDeps
+    output: PathPlan
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <paper_excerpt note="the path, in reading order">
+      {{#each input.papers}}
+      [{{this.n}}] stage {{this.stage}} · {{this.place}} · {{this.title}} ({{this.year}})
+      introduces: {{this.introduces}} · builds on: {{this.uses}}
+      {{this.abstract}}
+
+      {{/each}}
+      </paper_excerpt>
+      {{#if input.candidates}}
+      <paper_excerpt note="candidates not on the path">
+      {{#each input.candidates}}
+      [c{{this.n}}] {{this.title}} ({{this.year}})
+      {{/each}}
+      </paper_excerpt>
+      {{/if}}
+    limits: {request_limit: 4}

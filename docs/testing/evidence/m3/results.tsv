@@ -1,0 +1,56 @@
+N1	PASS	no model: the form says why and links to Preferences; Build is disabled	PaperPath New path Today Paths Library Review Preferences NOW READING Nothing yet No AI provider yet live New learning p · build disabled=true
+N2	PASS	with a model: the line names it, links to role routing, no subscription pill for an API model	Path builder runs on Fake planner (planner) · change Build path
+N3	PASS	tabs Topic / Papers / Folder; depth Quick ~5 / Standard ~12 / Deep 20+	Topic Papers Folder Topic or question The builder turns this into a topic spec (search query, subtopics, landmark papers) and shows it in th
+N4	PASS	side branches on; open problems shown disabled (M6); frontier window 12/24/36, default 24	branches=true openProblems.disabled=true window=24
+N5	PASS	Papers tab: a library picker and PDF upload	Topic Papers Folder Upload PDFs No papers match. Upload PDFs, or add papers in the Library. These become fixed anchors. The builder walks back to the foundation
+N6	PASS	Folder tab: a folder field and a watch option	~/Papers/detection
+B1	PASS	the build log appears right away, with steps arriving live (running, then done)	10 steps; 10 seen running; done in order: true
+B2	PASS	every step done, each with its detail line (intent shows the TopicSpec)	10 ok · TopicSpec{core: 'region-based object detection' · aliases: two-stage detectors ·
+B3	PASS	seeds and expand say what was found (landmarks matched, pool size)	4 of 4 landmarks matched · pool: 20 papers, 48 citation edges
+B4	PASS	the header names the model and source; Review draft path + nothing downloaded yet	done · Fake planner · planner · OpenAlex
+B5	PASS	a draft queues no downloads	0 paper_fetch jobs
+B6	PASS	Review draft path opens the path page as a draft	/paths/path-ef3b87ca6e48 · draft · 12 nodes
+F1	PASS	the failing step is marked, and the reason is a sentence	pedagogy=error · RuntimeError: the dev model dropped the connection (scripted: topic says 'flaky') Retry Steps that already finished with the model are reused, so a retry is quick
+F2	PASS	steps before the failure stay done	intent,seeds,expand,score,select,concepts,order
+F3	PASS	Retry finishes the build without asking the model again for topic or concepts	intent/concepts runs before: path_concepts=2,path_intent=2 · after: path_concepts=2,path_intent=2 · status draft
+V1	PASS	Path view: one node per paper, one band per stage, spine solid and branches dashed	12 nodes, 4 bands, 6 spine + 5 branch edges
+V2	PASS	…the spine reads left to right in path order	218 < 412 < 606 < 800 < 994 < 1188 < 1382
+V3	PASS	Citation graph: a year axis and node size growing with citations	7 year ticks (2005–2026), radius rises with citations: true
+V4	PASS	Concept map: every concept, prerequisite arrows, all "not yet seen"	12 concepts, 11 arrows
+V5	PASS	List: a row per paper in reading order	12 rows; first: Histograms of oriented gradients for human detecti
+D1	PASS	clicking a node opens its card: stage · spine, title, why / focus, source	STAGE 2 · SPINE · ANCHOR draft Fast R-CNN A. Researcher · Dev Proceedings · 2015 doi:10.5555/dev.a3 WHY READ THIS Dev note: Fast R-CNN build
+D2	PASS	score breakdown: five rows with their weights, total = Σ score × weight	Relevance ×0.41 0.89 | Citations ×0.24 0.91 | Influence ×0.00 n/a | Centrality ×0.18 0.35 | Coverage ×0.18 0.00 · total 0.65
+D3	PASS	influence shows n/a on OpenAlex (no counts there)	Influence ×0.00 n/a
+D4	PASS	keyboard: Tab to a node and Enter selects it	focused: Spatial pyramid pooling in deep convolutional networks for v · card: Spatial pyramid pooling in deep convolut
+D5	PASS	a concept chip opens the concept card: description, papers, mastery not yet seen	fast r-cnn Details The core idea introduced by “Fast R-CNN”. not yet seen Mastery arrives with quizzes (M4). INTRODUCED BY Fast R-CNN 2015 U
+D6	PASS	Read/Quiz/Implement: Quiz and Implement wait for M4/M5; Read waits for finalise	Read: Finalise the path to download stage 1 · Quiz: Quizzes arrive in M4
+E1	PASS	Remove: the paper leaves the graph and is listed under Why weren't these included?	nodes 11; why-not reason: You removed it from the path.
+E2	PASS	every why-not entry has a reason sentence	8 reasons; e.g. The depth budget was full: it scored 0.59, below the last paper picked (0.52); it would ad
+E3	PASS	Add as branch puts it back on the path	12 nodes
+E4	PASS	Move to stage: a move the order allows is applied (and pinned)	“Feature pyramid networks for o” → stage 4 · pinned nodes: 1 · a refusal on the way: “Feature pyramid networks for object detection” builds on “You only look once: Unified, real-time object detec
+E5	PASS	a move the DAG forbids is refused with the reason	409 “R-FCN: Object detection via region-based fully convolutional networks” builds on “Fast R-CNN”, which is in stage 2, so it can't come earlier than that.
+E6	PASS	Change implementability	impl=theory override=true
+E7	PASS	Add paper drawer: search finds pool candidates with their reason	1 hits; Selective search for object recognition 2013 candidate · The depth budget was full: it sco
+E8	PASS	…or by DOI (10.5555/dev.i3): resolved, placed, drawer closes	13 nodes
+E9	PASS	Regenerate stage n adds 2–3 papers to that stage, each with a note	stage 4: 7 → 10 papers
+X1	PASS	Finalise: the path is active, stage-1 papers are available, later ones locked	active: 3 available, 13 locked
+X2	PASS	…and queues a download for each stage-1 paper not in the library	3 paper_fetch jobs for 3 stage-1 papers (the synthetic world has no PDFs, so they fail after)
+X3	PASS	a locked paper says what unlocks it	Unlocks when you finish stage 1 (quizzes arrive in M4)
+X4	PASS	draft-only controls are gone (Remove, Add paper, Regenerate)	ok
+C1	PASS	the answer carries a concept chip (histograms oriented), now clickable	histograms oriented <BUTTON>
+C2	PASS	…clicking it opens the concept card	histograms oriented Details The core idea introduced by “Histograms of oriented gradients for human 
+P1	PASS	cards with status, mini spine and counts; filter counts add up	2 cards, 2 mini spines · All · 2 Active · 1 Draft · 1 Archived · 0
+P2	PASS	the active path’s spine shows stage-1 papers as open	2 open of 7
+P3	PASS	Archive moves it to Archived	1 archived: Flaky R-CNN detection archived 0 / 12 Built from t
+P4	PASS	Delete asks inline first	penAlex Delete Keep Deletes the path and its build. Papers stay in your library.
+P5	PASS	…then deletes	1 left
+L390	PASS	390px /paths/new: no sideways page scroll (graphs scroll inside their box)	page 390/390px
+L390	PASS	390px /paths: no sideways page scroll (graphs scroll inside their box)	page 390/390px
+L390	PASS	390px /paths/path-ef3b87ca6e48: no sideways page scroll (graphs scroll inside their box)	page 390/390px
+L1280	PASS	1280px /paths/new: no sideways page scroll (graphs scroll inside their box)	page 1280/1280px
+L1280	PASS	1280px /paths: no sideways page scroll (graphs scroll inside their box)	page 1280/1280px
+L1280	PASS	1280px /paths/path-ef3b87ca6e48: no sideways page scroll (graphs scroll inside their box)	page 1280/1280px
+Z1	PASS	no page errors during the run	0 errors
+O1	PASS	routed to Claude Code (not the default): the form shows it with the subscription pill	Path builder runs on Claude Code (haiku)  · default: Fake planner
+O2	PASS	live build on OpenAlex with Claude Code finishes a draft	Build log done · Claude Code · haiku · OpenAlex · 10/10 ok
+O3	PASS	…the draft has a spine of landmarks, stages named by the model, notes on every paper	Region proposals / R-CNN detector / Removing the fixed-size input / Fast R-CNN / Learned proposals: Faster R-CNN / Multi-scale features / Instance segmentation: Mask R-CNN · spine: Selective Search for O → Rich Feature Hierarchi → Spatial Pyramid Poolin → Fast R-CNN → Faster R-CNN: Towards  → Feature Pyramid Networ → Mask R-CNN

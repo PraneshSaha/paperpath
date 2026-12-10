@@ -9,10 +9,12 @@ import yaml
 from pydantic import BaseModel, Field
 
 Depth = Literal["overview", "standard", "deep"]
-DEPTH_BUDGET: dict[str, tuple[int, int]] = {  # (spine max, total selected)
-    "overview": (6, 10),
-    "standard": (10, 18),
-    "deep": (16, 28),
+DEPTH_BUDGET: dict[
+    str, tuple[int, int]
+] = {  # (spine max, total selected): the UI's Quick ~5 / Standard ~12 / Deep 20+
+    "overview": (5, 6),
+    "standard": (9, 12),
+    "deep": (14, 22),
 }
 
 

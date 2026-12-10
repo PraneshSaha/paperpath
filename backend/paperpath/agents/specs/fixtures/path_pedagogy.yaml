@@ -1,0 +1,9 @@
+default:
+  learner: {name: Sam}
+  topic: {core_query: "region-based object detection", subtopics: [two-stage detectors]}
+  input:
+    papers:
+      - {n: 1, stage: 1, place: spine, title: "Rich feature hierarchies for accurate object detection", year: 2014, introduces: "bounding-box regression", uses: "CNN features; region proposals", abstract: "R-CNN applies CNN features to region proposals."}
+      - {n: 2, stage: 2, place: spine, title: "Fast R-CNN", year: 2015, introduces: "RoI pooling; multi-task loss", uses: "bounding-box regression", abstract: "Fast R-CNN shares features with RoI pooling."}
+    candidates:
+      - {n: 1, title: "Spatial pyramid pooling in deep convolutional networks", year: 2014}

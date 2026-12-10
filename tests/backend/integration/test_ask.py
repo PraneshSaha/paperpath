@@ -238,6 +238,8 @@ def test_injected_text_stays_data_and_tools_are_the_catalogue(
         "get_annotations",
         "get_paper",
         "search_papers_online",
+        "path_context",
+        "get_concept",
         "cite_reading",
     }
     assert seen["tools"] == allowed, seen["tools"]

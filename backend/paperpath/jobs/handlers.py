@@ -16,12 +16,11 @@ async def path_build_spike(ctx: JobContext) -> dict[str, Any]:
     """Spike B from the API: build a golden-topic path (HTTP is cached, so a resumed build is cheap)."""
     from paperpath.ingest.arxiv import Arxiv
     from paperpath.ingest.http import S2_HOST, CacheStore, HttpError, ScholarlyHttp, credentials_from_prefs
-    from paperpath.ingest.openalex import OpenAlex
-    from paperpath.ingest.s2 import S2
     from paperpath.pathbuilder.builder import build, persist
     from paperpath.pathbuilder.checks import run_checks
     from paperpath.pathbuilder.report import render_report
     from paperpath.pathbuilder.score import Weights
+    from paperpath.pathbuilder.source import scholar_for
     from paperpath.pathbuilder.topicspec import load_topicspec
     from paperpath.services import prefs
 
@@ -48,7 +47,9 @@ async def path_build_spike(ctx: JobContext) -> dict[str, Any]:
                 w = Weights.from_pref(prefs.get_pref(c, "ranking_weights"))
             await ctx.progress(next(steps), "building")
             try:
-                res = await build(spec, S2(http), OpenAlex(http), Arxiv(http), weights=w, progress=progress)
+                res = await build(
+                    spec, scholar_for(http, settings.home), Arxiv(http), weights=w, progress=progress
+                )
             except HttpError as e:
                 if e.status == 429 and e.host == S2_HOST:
                     raise RuntimeError(
@@ -76,3 +77,94 @@ async def path_build_spike(ctx: JobContext) -> dict[str, Any]:
     out = await ctx.step("build", run)
     await ctx.log(f"path {out['path_id']} ready (draft)")
     return dict(out)
+
+
+def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
+    """(scholar, embedder, arxiv) for a build: the test override, the dev synthetic world, or the real ones."""
+    from paperpath.ingest.arxiv import Arxiv
+    from paperpath.ingest.embed import FakeEmbedder, FastEmbedder
+    from paperpath.ingest.openalex import OpenAlex
+    from paperpath.pathbuilder import devworld
+    from paperpath.pathbuilder.source import OpenAlexScholar, scholar_for
+
+    if (override := rt.parts.get("scholar_override")) is not None:
+        scholar, emb, arxiv = override()
+        return scholar, emb, arxiv
+    if devworld.enabled():
+        fake = FakeEmbedder()
+        return OpenAlexScholar(OpenAlex(devworld.SyntheticOpenAlex()), fake), fake, devworld.NoArxiv()  # type: ignore[arg-type]
+    emb = FastEmbedder(rt.settings.home / "cache" / "models")
+    return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
+
+
+@job("path_build")
+async def path_build(ctx: JobContext) -> dict[str, Any]:
+    """Build (or re-run) the path in `payload.path_id`: steps 1–8 and 10, each shown live in the build log."""
+    from paperpath.ingest.http import CacheStore, ScholarlyHttp, credentials_from_prefs
+    from paperpath.pathbuilder.pipeline import STEP_IDX, STEPS, PathBuild
+    from paperpath.pathbuilder.score import Weights
+    from paperpath.services import prefs
+
+    path_id = str(ctx.payload["path_id"])
+    rt = ctx.runtime
+    settings = rt.settings
+    with ctx.db.read() as c:
+        w = Weights.from_pref(prefs.get_pref(c, "ranking_weights"))
+
+    def on_retry(msg: str) -> None:
+        ctx.bus.publish("job.log", job_id=ctx.job_id, level="info", message=msg)
+
+    async def on_step(step: str) -> None:
+        await ctx.progress(STEP_IDX[step] / len(STEPS), step)
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        return (await rt.factory.run(agent_id, deps)).output
+
+    http = ScholarlyHttp(
+        credentials_from_prefs(ctx.db),
+        CacheStore(settings.db_path, settings.home / "cache" / "http"),
+        on_retry=on_retry,
+    )
+    scholar, embedder, arxiv = path_sources(rt, http)
+    try:
+        res = await PathBuild(
+            db=ctx.db,
+            bus=ctx.bus,
+            run_agent=run_agent,
+            scholar=scholar,
+            embedder=embedder,
+            path_id=path_id,
+            arxiv=arxiv,
+            weights=w,
+            check_cancelled=ctx.check_cancelled,
+            on_step=on_step,
+        ).run()
+    finally:
+        await http.aclose()
+    await ctx.log(f"path {path_id} ready (draft): {len(res.ordered.order)} papers")
+    return {"path_id": path_id, "papers": len(res.ordered.order), "timings": res.timings, "http": http.stats}
+
+
+@job("path_regenerate_stage")
+async def path_regenerate_stage(ctx: JobContext) -> dict[str, Any]:
+    """Add 2–3 papers from the pool to one stage, tag them, re-order, and re-write that stage's notes."""
+    from paperpath.pathbuilder.draft import EditError
+    from paperpath.services.paths import regenerate_stage
+
+    path_id, stage = str(ctx.payload["path_id"]), int(ctx.payload["stage"])
+    rt = ctx.runtime
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        return (await rt.factory.run(agent_id, deps)).output
+
+    await ctx.progress(0.1, "choosing papers")
+    try:
+        added = await regenerate_stage(ctx.db, path_id, stage, run_agent)
+    except EditError as e:
+        ctx.bus.publish("path.changed", path_id=path_id, error=str(e))
+        raise RuntimeError(str(e)) from None
+    ctx.bus.publish("path.changed", path_id=path_id)
+    await ctx.log(f"stage {stage + 1}: added {', '.join(added)}")
+    return {"path_id": path_id, "stage": stage, "added": added}

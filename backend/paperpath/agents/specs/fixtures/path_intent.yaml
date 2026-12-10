@@ -1,0 +1,10 @@
+default:
+  learner: {name: Sam}
+  input: {question: "R-CNN and how object detection got fast"}
+papers:
+  learner: {name: Sam}
+  input:
+    question: "Build a path around these papers"
+    papers:
+      - {n: 1, title: "Fast R-CNN", year: 2015, abstract: "Fast R-CNN trains a deep detection network end to end with RoI pooling and a multi-task loss."}
+      - {n: 2, title: "Mask R-CNN", year: 2017, abstract: "Mask R-CNN adds a mask branch and RoIAlign to Faster R-CNN."}

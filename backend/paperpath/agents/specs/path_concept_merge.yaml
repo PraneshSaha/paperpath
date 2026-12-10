@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: path_concept_merge
+description: >-
+  Path builder step 6, merge pass. Decides which groups of similar concept names (found by embedding
+  similarity) name the same idea, and picks the best name for each.
+instructions:
+  - |
+    <task>
+    Each numbered group holds concept names whose embeddings are close. For each group, return only the
+    names that truly mean the same idea, with the clearest name as canonical. Split a group if it mixes
+    different ideas; leave out names that don't belong.
+    </task>
+model_settings: {temperature: 0}
+retries: 3
+capabilities: []
+metadata:
+  paperpath:
+    version: 1
+    role: path_builder
+    deps: PathBuildDeps
+    output: ConceptMerge
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <paper_excerpt note="candidate groups">
+      {{#each input.groups}}
+      [{{this.n}}] {{this.names}}
+      {{/each}}
+      </paper_excerpt>
+    limits: {request_limit: 4}

@@ -1,0 +1,655 @@
+"""Paths: create a build, read a path for the UI, draft edits, finalise (docs/phases/M3.md W3–W4)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from paperpath.pathbuilder.pipeline import BuildOptions
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class PathError(Exception):
+    """A request the path can't take (shown to the learner as is)."""
+
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def create_path(c: sqlite3.Connection, opts: BuildOptions) -> str:
+    """A `paths` row in status `queued`; the `path_build` job fills it."""
+    pid = f"path-{uuid.uuid4().hex[:12]}"
+    title = opts.topic.strip()[:120] or (
+        f"{len(opts.paper_ids) + len(opts.file_ids)} papers"
+        if opts.kind == "papers"
+        else opts.folder or "New path"
+    )
+    c.execute(
+        "INSERT INTO paths(id, title, input_kind, input_json, depth, status, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (pid, title, opts.kind, opts.model_dump_json(), opts.depth, "queued", now(), now()),
+    )
+    return pid
+
+
+def set_build_job(c: sqlite3.Connection, path_id: str, job_id: str, model_label: str | None) -> None:
+    c.execute(
+        "UPDATE paths SET build_job_id = ?, model_label = ?, updated_at = ? WHERE id = ?",
+        (job_id, model_label, now(), path_id),
+    )
+
+
+def build_steps(c: sqlite3.Connection, path_id: str) -> list[dict[str, Any]]:
+    return [
+        {"step": s, "idx": i, "status": st, "detail": d or ""}
+        for s, i, st, d in c.execute(
+            "SELECT step, idx, status, detail FROM path_build_steps WHERE path_id = ? ORDER BY idx",
+            (path_id,),
+        )
+    ]
+
+
+def _json(s: str | None, default: Any = None) -> Any:
+    try:
+        return json.loads(s) if s else default
+    except ValueError:
+        return default
+
+
+# ---- reading a path -------------------------------------------------------------------------------
+def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
+    row = c.execute(
+        "SELECT id, title, status, input_kind, input_json, depth, topic_spec_json, source, model_label, error, "
+        "stages_json, build_job_id, created_at, updated_at, archived_at FROM paths WHERE id = ?",
+        (path_id,),
+    ).fetchone()
+    if row is None:
+        raise PathError("That path doesn't exist.", 404)
+    assert isinstance(row, sqlite3.Row)
+    return row
+
+
+def built_from(kind: str | None, inp: dict[str, Any]) -> str:
+    if kind == "topic":
+        return f"topic “{inp.get('topic', '')}”"
+    if kind == "folder":
+        return f"folder {inp.get('folder', '')}"
+    n = len(inp.get("paper_ids", [])) + len(inp.get("file_ids", []))
+    return f"{n} paper{'s' if n != 1 else ''}"
+
+
+NODE_SQL = """
+SELECT n.id, n.paper_id, n.kind, n.stage_idx, n.stage_title, n.order_idx, n.is_on_spine, n.is_anchor, n.branch_of,
+       n.rationale, n.focus_json, n.score_breakdown_json, n.implementability, n.is_impl_override,
+       n.dataset_spec_json, n.status,
+       p.title, p.year, p.venue, p.authors_json, p.citation_count, p.arxiv_id, p.doi, p.openalex_id, p.s2_id,
+       p.is_in_library, p.abstract
+FROM path_nodes n JOIN papers p ON p.id = n.paper_id
+WHERE n.path_id = ? ORDER BY n.order_idx
+"""
+
+
+def _authors(s: str | None) -> list[str]:
+    a = _json(s, [])
+    return [x.get("name", "") if isinstance(x, dict) else str(x) for x in a][:12]
+
+
+def _source_label(r: sqlite3.Row) -> str:
+    if r["arxiv_id"]:
+        return f"arXiv:{r['arxiv_id']}"
+    if r["doi"]:
+        return f"doi:{r['doi']}"
+    return f"OpenAlex {r['openalex_id']}" if r["openalex_id"] else ""
+
+
+def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[str, Any]:
+    p = _path_row(c, path_id)
+    spec = _json(p["topic_spec_json"], {}) or {}
+    nodes = []
+    for r in c.execute(NODE_SQL, (path_id,)):
+        f = _json(r["focus_json"], {}) or {}
+        ds = _json(r["dataset_spec_json"], {}) or {}
+        nodes.append(
+            {
+                "id": r["id"],
+                "paper_id": r["paper_id"],
+                "kind": r["kind"],
+                "stage": r["stage_idx"],
+                "stage_title": r["stage_title"],
+                "order": r["order_idx"],
+                "spine": bool(r["is_on_spine"]),
+                "anchor": bool(r["is_anchor"]),
+                "branch_of": r["branch_of"],
+                "why": r["rationale"] or "",
+                "focus": f.get("focus", ""),
+                "skip": f.get("skip", ""),
+                "bridge": f.get("bridge", ""),
+                "reason": f.get("reason", ""),
+                "stage_pinned": f.get("stage") is not None,
+                "scores": _json(r["score_breakdown_json"], {}) or {},
+                "impl": r["implementability"],
+                "impl_override": bool(r["is_impl_override"]),
+                "dataset": ds.get("dataset", ""),
+                "component": ds.get("component", ""),
+                "status": r["status"],
+                "title": r["title"],
+                "year": r["year"],
+                "venue": r["venue"],
+                "authors": _authors(r["authors_json"]),
+                "citations": r["citation_count"],
+                "source": _source_label(r),
+                "arxiv_id": r["arxiv_id"],
+                "in_library": bool(r["is_in_library"]),
+            }
+        )
+    by_paper = {n["paper_id"]: n["id"] for n in nodes}
+    pids = list(by_paper)
+    q = ",".join("?" * len(pids)) or "NULL"
+    edges = [
+        {"src": s, "dst": d, "kind": k}
+        for s, d, k in c.execute("SELECT src, dst, kind FROM path_edges WHERE path_id = ?", (path_id,))
+    ]
+    cites = [
+        {"src": by_paper[a], "dst": by_paper[b]}  # citing → cited
+        for a, b in c.execute(
+            f"SELECT citing_id, cited_id FROM citations WHERE citing_id IN ({q}) AND cited_id IN ({q})",
+            [*pids, *pids],
+        )
+    ]
+    concepts: dict[int, dict[str, Any]] = {}
+    for cid, name, desc, pid, role in c.execute(
+        f"SELECT k.id, k.name, k.description, pc.paper_id, pc.role FROM paper_concepts pc "
+        f"JOIN concepts k ON k.id = pc.concept_id WHERE pc.paper_id IN ({q}) ORDER BY k.name",
+        pids,
+    ):
+        e = concepts.setdefault(
+            cid, {"id": cid, "name": name, "description": desc or "", "introduced_by": [], "used_by": []}
+        )
+        (e["introduced_by"] if role == "introduces" else e["used_by"]).append(by_paper[pid])
+    cids = list(concepts)
+    qc = ",".join("?" * len(cids)) or "NULL"
+    concept_edges = [
+        {"src": a, "dst": b}
+        for a, b in c.execute(
+            f"SELECT src, dst FROM concept_edges WHERE kind = 'prereq' AND src IN ({qc}) AND dst IN ({qc})",
+            [*cids, *cids],
+        )
+    ]
+    for n in nodes:
+        n["introduces"] = [k["id"] for k in concepts.values() if n["id"] in k["introduced_by"]]
+        n["builds_on"] = [k["id"] for k in concepts.values() if n["id"] in k["used_by"]]
+    why_not = [
+        {
+            "paper_id": r[0],
+            "title": r[1],
+            "year": r[2],
+            "score": r[3],
+            "scores": _json(r[4], {}) or {},
+            "reason": r[5] or "",
+        }
+        for r in c.execute(
+            "SELECT cp.paper_id, p.title, p.year, cp.score, cp.score_breakdown_json, cp.reason FROM candidate_pool cp "
+            "JOIN papers p ON p.id = cp.paper_id WHERE cp.path_id = ? AND cp.is_selected = 0 "
+            "ORDER BY cp.score DESC LIMIT ?",
+            (path_id, why_not_n),
+        )
+    ]
+    inp = _json(p["input_json"], {}) or {}
+    stages = _json(p["stages_json"], []) or []
+    n_stages = max([n["stage"] for n in nodes], default=-1) + 1
+    stages = [
+        stages[i] if i < len(stages) else {"title": f"Stage {i + 1}", "summary": ""} for i in range(n_stages)
+    ]
+    return {
+        "id": p["id"],
+        "title": p["title"],
+        "status": p["status"],
+        "archived": p["archived_at"] is not None,
+        "input_kind": p["input_kind"],
+        "built_from": built_from(p["input_kind"], inp),
+        "options": inp,
+        "depth": p["depth"],
+        "source": p["source"],
+        "model": p["model_label"],
+        "error": p["error"],
+        "job_id": p["build_job_id"],
+        "created_at": p["created_at"],
+        "updated_at": p["updated_at"],
+        "topic": {k: spec.get(k) for k in ("core_query", "aliases", "subtopics", "landmarks")},
+        "weights": spec.get("weights"),
+        "steps": build_steps(c, path_id),
+        "stages": stages,
+        "nodes": nodes,
+        "edges": edges,
+        "citations": cites,
+        "concepts": list(concepts.values()),
+        "concept_edges": concept_edges,
+        "why_not": why_not,
+    }
+
+
+def list_paths(c: sqlite3.Connection, status: str = "all") -> list[dict[str, Any]]:
+    where = {
+        "all": "archived_at IS NULL",
+        "active": "archived_at IS NULL AND status = 'active'",
+        "draft": "archived_at IS NULL AND status IN ('draft', 'building', 'queued', 'failed')",
+        "archived": "archived_at IS NOT NULL",
+    }.get(status, "archived_at IS NULL")
+    out = []
+    for r in c.execute(
+        f"SELECT id, title, status, input_kind, input_json, created_at, updated_at, archived_at, source "
+        f"FROM paths WHERE {where} ORDER BY updated_at DESC LIMIT 200"
+    ):
+        spine = [
+            s
+            for (s,) in c.execute(
+                "SELECT status FROM path_nodes WHERE path_id = ? AND is_on_spine = 1 ORDER BY order_idx",
+                (r[0],),
+            )
+        ]
+        total, done, stages = c.execute(
+            "SELECT count(*), coalesce(sum(status = 'done'), 0), count(DISTINCT stage_idx) FROM path_nodes "
+            "WHERE path_id = ?",
+            (r[0],),
+        ).fetchone()
+        out.append(
+            {
+                "id": r[0],
+                "title": r[1],
+                "status": r[2],
+                "built_from": built_from(r[3], _json(r[4], {}) or {}),
+                "created_at": r[5],
+                "updated_at": r[6],
+                "archived": r[7] is not None,
+                "source": r[8],
+                "spine": spine,
+                "total": total,
+                "done": done,
+                "stages": stages,
+            }
+        )
+    return out
+
+
+def counts(c: sqlite3.Connection) -> dict[str, int]:
+    r = c.execute(
+        "SELECT coalesce(sum(archived_at IS NULL), 0), coalesce(sum(archived_at IS NULL AND status = 'active'), 0), "
+        "coalesce(sum(archived_at IS NULL AND status IN ('draft','building','queued','failed')), 0), "
+        "coalesce(sum(archived_at IS NOT NULL), 0) FROM paths"
+    ).fetchone()
+    return {"all": r[0], "active": r[1], "draft": r[2], "archived": r[3]}
+
+
+def get_concept(c: sqlite3.Connection, concept_id: int) -> dict[str, Any]:
+    r = c.execute(
+        "SELECT id, name, aliases_json, description FROM concepts WHERE id = ?", (concept_id,)
+    ).fetchone()
+    if r is None:
+        raise PathError("That concept doesn't exist.", 404)
+    papers: dict[str, list[dict[str, Any]]] = {"introduces": [], "uses": [], "improves": []}
+    for pid, title, year, role in c.execute(
+        "SELECT p.id, p.title, p.year, pc.role FROM paper_concepts pc JOIN papers p ON p.id = pc.paper_id "
+        "WHERE pc.concept_id = ? ORDER BY p.year, p.title",
+        (concept_id,),
+    ):
+        papers.setdefault(role, []).append({"paper_id": pid, "title": title, "year": year})
+    pre = [
+        {"id": i, "name": n}
+        for i, n in c.execute(
+            "SELECT k.id, k.name FROM concept_edges e JOIN concepts k ON k.id = e.src "
+            "WHERE e.dst = ? AND e.kind = 'prereq' ORDER BY k.name LIMIT 12",
+            (concept_id,),
+        )
+    ]
+    leads = [
+        {"id": i, "name": n}
+        for i, n in c.execute(
+            "SELECT k.id, k.name FROM concept_edges e JOIN concepts k ON k.id = e.dst "
+            "WHERE e.src = ? AND e.kind = 'prereq' ORDER BY k.name LIMIT 12",
+            (concept_id,),
+        )
+    ]
+    paths = [
+        {"id": i, "title": t}
+        for i, t in c.execute(
+            "SELECT DISTINCT pa.id, pa.title FROM path_nodes n JOIN paths pa ON pa.id = n.path_id "
+            "JOIN paper_concepts pc ON pc.paper_id = n.paper_id WHERE pc.concept_id = ? AND pa.archived_at IS NULL",
+            (concept_id,),
+        )
+    ]
+    return {
+        "id": r[0],
+        "name": r[1],
+        "aliases": _json(r[2], []) or [],
+        "description": r[3] or "",
+        "papers": papers,
+        "prerequisites": pre,
+        "leads_to": leads,
+        "paths": paths,
+        "mastery": None,  # M4
+    }
+
+
+def find_concept(c: sqlite3.Connection, name: str) -> int | None:
+    r = c.execute("SELECT id FROM concepts WHERE name = ? COLLATE NOCASE", (name.strip(),)).fetchone()
+    if r:
+        return int(r[0])
+    for cid, aliases in c.execute(
+        "SELECT id, aliases_json FROM concepts WHERE aliases_json LIKE ?", (f"%{name.strip()}%",)
+    ):
+        if name.strip().lower() in (a.lower() for a in _json(aliases, []) or []):
+            return int(cid)
+    return None
+
+
+# ---- draft edits ----------------------------------------------------------------------------------
+IMPL = ("full", "partial", "theory")
+
+
+def _node_key(c: sqlite3.Connection, path_id: str, node_id: str) -> str:
+    from paperpath.pathbuilder.draft import key
+
+    r = c.execute(
+        "SELECT paper_id FROM path_nodes WHERE id = ? AND path_id = ?", (node_id, path_id)
+    ).fetchone()
+    if r is None:
+        raise PathError("That paper isn't on this path any more.", 404)
+    return key(int(r[0]))
+
+
+def _edit(fn: Any) -> Any:
+    """Run a draft edit, turning EditError into a PathError the API shows as is."""
+    from paperpath.pathbuilder.draft import EditError
+
+    try:
+        return fn()
+    except EditError as e:
+        raise PathError(str(e)) from None
+
+
+def remove_node(c: sqlite3.Connection, path_id: str, node_id: str) -> None:
+    from paperpath.pathbuilder import draft
+
+    def go() -> None:
+        d = draft.load(c, path_id)
+        draft.require_draft(d)
+        k = _node_key(c, path_id, node_id)
+        d.pool.cands[k].reason = "removed by you"
+        draft.reorder(d, [x for x in d.selected if x != k])
+        draft.save(c, d)
+        c.execute(
+            "UPDATE candidate_pool SET reason = 'You removed it from the path.' WHERE path_id = ? AND paper_id = ?",
+            (path_id, draft.pid_of(k)),
+        )
+
+    _edit(go)
+
+
+def add_paper(c: sqlite3.Connection, path_id: str, paper_id: int) -> str:
+    """Add a paper (from the candidate pool, the library, or just resolved by id). Returns its node id."""
+    from paperpath.pathbuilder import draft
+
+    def go() -> str:
+        d = draft.load(c, path_id)
+        draft.require_draft(d)
+        k = draft.key(paper_id)
+        if k in d.selected:
+            raise draft.EditError("That paper is already on the path.")
+        if k not in d.pool.cands:
+            r = c.execute(
+                "SELECT title, year, citation_count FROM papers WHERE id = ?", (paper_id,)
+            ).fetchone()
+            if r is None:
+                raise draft.EditError("That paper isn't in the library or the candidate pool.")
+            draft._add(d.pool, paper_id, r[0], r[1], r[2], 0.0, {}, "added by you")
+            c.execute(
+                "INSERT OR IGNORE INTO candidate_pool(path_id, paper_id, score, score_breakdown_json, is_selected, reason) "
+                "VALUES (?,?,?,?,?,?)",
+                (path_id, paper_id, 0.0, "{}", 1, "added by you"),
+            )
+            _link_citations(c, d, paper_id)
+        else:
+            d.pool.cands[k].reason = "added by you"
+        draft.reorder(d, [*d.selected, k])
+        draft.save(c, d, notes={k: {"why": "You added this paper.", "focus": {"reason": "added by you"}}})
+        return str(
+            c.execute(
+                "SELECT id FROM path_nodes WHERE path_id = ? AND paper_id = ?", (path_id, paper_id)
+            ).fetchone()[0]
+        )
+
+    return str(_edit(go))
+
+
+def _link_citations(c: sqlite3.Connection, d: Any, paper_id: int) -> None:
+    from paperpath.pathbuilder.draft import key
+
+    for a, b in c.execute(
+        "SELECT citing_id, cited_id FROM citations WHERE citing_id = ? OR cited_id = ?", (paper_id, paper_id)
+    ):
+        if key(a) in d.pool.cands and key(b) in d.pool.cands:
+            d.pool.graph.add_edge(key(a), key(b))
+
+
+def move_node(c: sqlite3.Connection, path_id: str, node_id: str, stage: int) -> None:
+    from paperpath.pathbuilder import draft
+
+    def go() -> None:
+        d = draft.load(c, path_id)
+        draft.require_draft(d)
+        k = _node_key(c, path_id, node_id)
+        draft.reorder(d, d.selected)
+        why = draft.check_move(d, k, stage)
+        if why:
+            raise draft.EditError(why)
+        d.nodes[k]["focus"] = {**(d.nodes[k].get("focus") or {}), "stage": stage}
+        d.stage_of[k] = stage
+        draft.save(c, d)
+
+    _edit(go)
+
+
+def set_impl(c: sqlite3.Connection, path_id: str, node_id: str, impl: str) -> None:
+    if impl not in IMPL:
+        raise PathError(f"implementability must be one of {', '.join(IMPL)}", 422)
+    cur = c.execute(
+        "UPDATE path_nodes SET implementability = ?, is_impl_override = 1 WHERE id = ? AND path_id = ?",
+        (impl, node_id, path_id),
+    )
+    if cur.rowcount == 0:
+        raise PathError("That paper isn't on this path any more.", 404)
+    c.execute("UPDATE paths SET updated_at = ? WHERE id = ?", (now(), path_id))
+
+
+def finalise(c: sqlite3.Connection, path_id: str) -> list[int]:
+    """Draft → active. Stage 1 opens; returns its papers that need their PDF downloaded."""
+    p = _path_row(c, path_id)
+    if p["status"] != "draft":
+        raise PathError("Only a draft can be finalised.")
+    c.execute("UPDATE paths SET status = 'active', updated_at = ? WHERE id = ?", (now(), path_id))
+    c.execute("UPDATE path_nodes SET status = 'available' WHERE path_id = ? AND stage_idx = 0", (path_id,))
+    return [
+        r[0]
+        for r in c.execute(
+            "SELECT DISTINCT n.paper_id FROM path_nodes n JOIN papers p ON p.id = n.paper_id "
+            "WHERE n.path_id = ? AND n.stage_idx = 0 AND p.is_in_library = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'paper_fetch' AND j.status IN ('queued','running') "
+            "AND json_extract(j.payload_json, '$.paper_id') = n.paper_id)",
+            (path_id,),
+        )
+    ]
+
+
+def update_path(c: sqlite3.Connection, path_id: str, *, title: str | None, archived: bool | None) -> None:
+    _path_row(c, path_id)
+    if title is not None:
+        if not title.strip():
+            raise PathError("A path needs a title.", 422)
+        c.execute(
+            "UPDATE paths SET title = ?, updated_at = ? WHERE id = ?", (title.strip()[:200], now(), path_id)
+        )
+    if archived is not None:
+        c.execute(
+            "UPDATE paths SET archived_at = ?, updated_at = ? WHERE id = ?",
+            (now() if archived else None, now(), path_id),
+        )
+
+
+def delete_path(c: sqlite3.Connection, path_id: str) -> None:
+    p = _path_row(c, path_id)
+    if p["status"] in ("queued", "building"):
+        raise PathError("This path is still building. Stop the build first.")
+    c.execute("DELETE FROM paths WHERE id = ?", (path_id,))
+
+
+def retry_path(c: sqlite3.Connection, path_id: str) -> None:
+    p = _path_row(c, path_id)
+    if p["status"] in ("queued", "building"):
+        raise PathError("This path is already building.")
+    c.execute(
+        "UPDATE paths SET status = 'queued', error = NULL, updated_at = ? WHERE id = ?", (now(), path_id)
+    )
+
+
+def rebuild_fresh(c: sqlite3.Connection, path_id: str) -> None:
+    """Rebuild from scratch: forget the saved model results too."""
+    retry_path(c, path_id)
+    c.execute("DELETE FROM path_build_steps WHERE path_id = ?", (path_id,))
+
+
+# ---- regenerate a stage (a job: it calls the concept and pedagogy agents) ---------------------------
+async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_new: int = 3) -> list[str]:
+    from paperpath.agents.deps import Input, PathBuildDeps, TopicCtx
+    from paperpath.pathbuilder import draft
+    from paperpath.pathbuilder.score import is_frontier
+    from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED
+    from paperpath.pathbuilder.store import save_concepts
+
+    with db.read() as c:
+        d = draft.load(c, path_id)
+        draft.require_draft(d)
+        o = draft.reorder(d, d.selected)
+        if not 0 <= stage < len(o.stages):
+            raise draft.EditError(f"There is no stage {stage + 1}.")
+        in_stage = [k for k in o.order if d.stage_of[k] == stage]
+        years = [d.pool.cands[k].rec.year or 0 for k in in_stage if d.pool.cands[k].rec.year]
+        lo, hi = (min(years) - 1, max(years) + 1) if years else (0, 9999)
+        last = stage == len(o.stages) - 1
+        cut = MIN_RELEVANCE_CALIBRATED if d.pool.calibrate else MIN_RELEVANCE
+        pool = [
+            cand
+            for k, cand in d.pool.cands.items()
+            if k not in d.selected
+            and cand.scores.get("relevance", 0) >= cut
+            and lo <= (cand.rec.year or 0) <= hi
+            and (last or not is_frontier(cand))
+            and cand.reason not in ("removed by you",)
+        ]
+        removed = {
+            draft.key(r[0])
+            for r in c.execute(
+                "SELECT paper_id FROM candidate_pool WHERE path_id = ? AND reason = 'You removed it from the path.'",
+                (path_id,),
+            )
+        }
+        new = [x.key for x in sorted(pool, key=lambda x: x.score, reverse=True) if x.key not in removed][
+            :n_new
+        ]
+        if not new:
+            raise draft.EditError(
+                f"No more papers in the candidate pool fit stage {stage + 1}. Add one by hand, or rebuild with Deep depth."
+            )
+        abstracts = {
+            draft.key(r[0]): r[1] or ""
+            for r in c.execute(
+                f"SELECT id, abstract FROM papers WHERE id IN ({','.join('?' * len(new))})",
+                [draft.pid_of(k) for k in new],
+            )
+        }
+    topic = TopicCtx(core_query=d.spec.core_query, subtopics=d.spec.subtopics)
+    listed = [
+        {
+            "n": i + 1,
+            "title": d.pool.cands[k].rec.title,
+            "year": d.pool.cands[k].rec.year,
+            "abstract": abstracts.get(k, "")[:900],
+        }
+        for i, k in enumerate(new)
+    ]
+    batch = await run_agent(
+        "path_concepts", PathBuildDeps(topic=topic, input=Input.model_validate({"papers": listed}))
+    )
+    tags: dict[str, dict[str, Any]] = {}
+    for pc in batch.papers:
+        if 1 <= pc.paper <= len(new):
+            tags[new[pc.paper - 1]] = pc.model_dump(exclude={"paper"})
+    defs = {x.name: x.description for x in batch.concepts}
+    d.concepts["papers"].update(
+        {k: {r: v[r] for r in ("introduces", "uses", "improves")} for k, v in tags.items()}
+    )
+    for k in new:
+        d.pool.cands[k].reason = f"added when you regenerated stage {stage + 1}"
+    o = draft.reorder(d, [*d.selected, *new])
+    pinned = set()
+    for k in new:  # side papers go to the stage you asked for, when what they build on allows it
+        if k not in o.spine and d.stage_of[k] != stage and draft.check_move(d, k, stage) is None:
+            d.stage_of[k] = stage
+            pinned.add(k)
+    in_stage = [k for k in o.order if d.stage_of[k] == stage or k in new]
+    cp = d.concepts["papers"]
+    listed = [
+        {
+            "n": i + 1,
+            "stage": stage + 1,
+            "place": "spine" if k in o.spine else "branch",
+            "title": d.pool.cands[k].rec.title,
+            "year": d.pool.cands[k].rec.year,
+            "introduces": "; ".join(cp.get(k, {}).get("introduces", [])) or "—",
+            "uses": "; ".join(cp.get(k, {}).get("uses", [])) or "—",
+            "abstract": abstracts.get(k, "")[:500],
+        }
+        for i, k in enumerate(in_stage)
+    ]
+    plan = await run_agent(
+        "path_pedagogy", PathBuildDeps(topic=topic, input=Input.model_validate({"papers": listed}))
+    )
+    notes: dict[str, dict[str, Any]] = {}
+    for nd in plan.nodes:
+        if 1 <= nd.paper <= len(in_stage):
+            k = in_stage[nd.paper - 1]
+            old = d.nodes.get(k, {}).get("focus") or {}
+            notes[k] = {
+                "why": nd.why.strip(),
+                "focus": {
+                    **old,
+                    "focus": nd.focus.strip(),
+                    "skip": nd.skip.strip(),
+                    "reason": d.pool.cands[k].reason,
+                    **({"stage": stage} if k in pinned else {}),
+                },
+            }
+    for k, t in tags.items():
+        notes.setdefault(k, {})
+        notes[k]["impl"] = t["implementability"]
+        notes[k]["dataset"] = json.dumps(
+            {"dataset": t.get("dataset", ""), "component": t.get("component", "")}
+        )
+    for st in plan.stages:
+        if st.stage == stage + 1 and st.title.strip():
+            while len(d.stages) <= stage:
+                d.stages.append({"title": f"Stage {len(d.stages) + 1}", "summary": ""})
+            d.stages[stage] = {"title": st.title.strip(), "summary": st.summary.strip()}
+    async with db.write() as c:
+        cur = draft.load(c, path_id)
+        if cur.status != "draft" or set(cur.selected) != set(d.selected):
+            raise draft.EditError("The path changed while the stage was regenerating. Try again.")
+        draft.save(c, d, notes=notes)
+        save_concepts(c, {draft.pid_of(k): v for k, v in tags.items()}, {"alias": {}, "defs": defs})
+    return [d.pool.cands[k].rec.title for k in new]

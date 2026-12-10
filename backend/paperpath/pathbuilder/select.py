@@ -6,36 +6,47 @@ from datetime import date
 
 import numpy as np
 
-from paperpath.pathbuilder.graph import cos
-from paperpath.pathbuilder.pool import Candidate, Pool
+from paperpath.pathbuilder.graph import calibrator, cos
+from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.score import Weights, base_score, is_frontier
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, TopicSpec
 
 REDUNDANCY = 0.20  # MMR penalty × max cosine to an already-selected paper
-MIN_RELEVANCE = 0.55  # off-topic guard for non-anchor picks
+MIN_RELEVANCE = 0.55  # off-topic guard for non-anchor picks (SPECTER2 cosine)
+MIN_RELEVANCE_CALIBRATED = 0.30  # the same guard on the per-pool 0..1 scale used for local vectors
 
 
-def _coverage_gain(c: Candidate, covered: np.ndarray, subs: list[np.ndarray]) -> float:
-    if c.vec is None or not subs:
+def _coverage_gain(sims: np.ndarray | None, covered: np.ndarray) -> float:
+    if sims is None or not len(sims):
         return 0.0
-    sims = np.array([max(0.0, cos(c.vec, s)) for s in subs])
     return float(np.mean(np.maximum(0.0, sims - covered)))
+
+
+def subtopic_sims(pool: Pool, subs: list[np.ndarray]) -> dict[str, np.ndarray]:
+    """Each candidate's similarity to each subtopic (calibrated per pool for local vectors)."""
+    raw = {k: np.array([cos(c.vec, s) for s in subs]) for k, c in pool.cands.items() if c.vec is not None}
+    if not pool.calibrate or not raw:
+        return {k: np.maximum(0.0, v) for k, v in raw.items()}
+    cal = calibrator([float(x) for v in raw.values() for x in v])
+    return {k: np.array([cal(float(x)) for x in v]) for k, v in raw.items()}
 
 
 def select(
     pool: Pool, spec: TopicSpec, subtopic_vecs: list[np.ndarray], w: Weights, today: date | None = None
 ) -> list[str]:
     _spine_max, total = DEPTH_BUDGET[spec.depth]
+    min_rel = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
     chosen: list[str] = []
     covered = np.zeros(len(subtopic_vecs))
+    sims = subtopic_sims(pool, subtopic_vecs) if subtopic_vecs else {}
 
     def take(k: str, reason: str) -> None:
         nonlocal covered
         c = pool.cands[k]
         c.reason = reason
         chosen.append(k)
-        if c.vec is not None and subtopic_vecs:
-            covered = np.maximum(covered, [max(0.0, cos(c.vec, s)) for s in subtopic_vecs])
+        if k in sims:
+            covered = np.maximum(covered, sims[k])
 
     for a in pool.anchors:
         take(a, "anchor (landmark paper)")
@@ -52,7 +63,7 @@ def select(
         (
             c
             for c in pool.cands.values()
-            if is_frontier(c, today) and c.key not in chosen and c.scores["relevance"] >= MIN_RELEVANCE
+            if is_frontier(c, today) and c.key not in chosen and c.scores["relevance"] >= min_rel
         ),
         key=lambda c: c.scores["frontier"],
         reverse=True,
@@ -63,9 +74,9 @@ def select(
     while len(chosen) < total:
         best, best_val = None, -1e9
         for c in pool.cands.values():
-            if c.key in chosen or c.scores["relevance"] < MIN_RELEVANCE or is_frontier(c, today):
+            if c.key in chosen or c.scores["relevance"] < min_rel or is_frontier(c, today):
                 continue
-            c.scores["coverage"] = round(_coverage_gain(c, covered, subtopic_vecs), 4)
+            c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)
             s = base_score(c, w)
             red = max(
                 (

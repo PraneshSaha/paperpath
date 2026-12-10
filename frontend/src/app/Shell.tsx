@@ -2,6 +2,7 @@ import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Home, Layers, Library, Plus, Settings, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
 import { Pill } from "../components/ui/pill";
 import { get, type Provider } from "../lib/api";
@@ -103,6 +104,7 @@ export function Shell() {
         <Outlet />
       </main>
       <Toaster />
+      <ConceptDrawer />
     </div>
   );
 }

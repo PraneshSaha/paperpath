@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 
 import numpy as np
 
-from paperpath.pathbuilder.graph import cos, minmax, pagerank
+from paperpath.pathbuilder.graph import calibrator, cos, minmax, pagerank
 from paperpath.pathbuilder.pool import Candidate, Pool
 
 FRONTIER_MONTHS = 18
@@ -21,6 +21,14 @@ class Weights:
     influence: float = 0.15
     centrality: float = 0.15
     coverage: float = 0.15
+
+    def without_influence(self) -> Weights:
+        """Sources without influential-citation counts: spread that weight over the others, in proportion."""
+        rest = self.relevance + self.citations + self.centrality + self.coverage
+        if rest <= 0:
+            return self
+        f = (rest + self.influence) / rest
+        return Weights(self.relevance * f, self.citations * f, 0.0, self.centrality * f, self.coverage * f)
 
     @classmethod
     def from_pref(cls, d: dict[str, float] | None) -> Weights:
@@ -68,9 +76,11 @@ def score_pool(pool: Pool, w: Weights, today: date | None = None) -> None:
     central = minmax(pagerank(pool.graph))
     vel = {c.key: (c.rec.citation_count or 0) / months_since(c, today) for c in cands}
     vmax = max(vel.values(), default=0.0) or 1.0
+    raw = {c.key: cos(c.vec, centroid) for c in cands if c.vec is not None and centroid is not None}
+    cal = calibrator(list(raw.values())) if pool.calibrate else (lambda x: max(0.0, x))
     for c in cands:
         b = _bucket(c.rec.year)
-        rel = max(0.0, cos(c.vec, centroid)) if c.vec is not None and centroid is not None else 0.0
+        rel = cal(raw[c.key]) if c.key in raw else 0.0
         cit = min(1.0, math.log1p(c.rec.citation_count or 0) / p90c[b]) if p90c[b] > 0 else 0.0
         inf = min(1.0, math.log1p(c.rec.influential_citation_count or 0) / p90i[b]) if p90i[b] > 0 else 0.0
         c.scores = {

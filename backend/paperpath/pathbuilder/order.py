@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import networkx as nx
@@ -27,13 +28,20 @@ def _year(pool: Pool, k: str) -> int:
     return pool.cands[k].rec.year or 0
 
 
-def prereq_dag(pool: Pool, nodes: list[str]) -> tuple[nx.DiGraph, list[tuple[str, str]]]:
+def prereq_dag(
+    pool: Pool, nodes: list[str], extra: Iterable[tuple[str, str]] = ()
+) -> tuple[nx.DiGraph, list[tuple[str, str]]]:
+    """Prerequisite → dependent. Citations give the edges; `extra` adds (prereq, dependent) pairs from
+    the concept map (a paper that uses a concept comes after the paper that introduces it)."""
     s = set(nodes)
     g = nx.DiGraph()
     g.add_nodes_from(nodes)
     for citing, cited in pool.graph.edges:
         if citing in s and cited in s:
             g.add_edge(cited, citing)  # read the cited paper first
+    for pre, dep in extra:
+        if pre in s and dep in s and pre != dep:
+            g.add_edge(pre, dep)
     removed = []
     while True:
         try:
@@ -73,9 +81,9 @@ def _best_chain(g: nx.DiGraph, pool: Pool, src: str, dst: str, max_inner: int) -
     return max(ends, key=lambda t: t[0])[1] if ends else None
 
 
-def order(pool: Pool, spec: TopicSpec, selected: list[str]) -> Ordered:
+def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tuple[str, str]] = ()) -> Ordered:
     spine_max, _ = DEPTH_BUDGET[spec.depth]
-    dag, removed = prereq_dag(pool, selected)
+    dag, removed = prereq_dag(pool, selected, extra)
     yr = {k: _year(pool, k) for k in selected}
     anchors = [a for a in pool.anchors if a in dag]
     if not anchors:  # no landmarks: the best-scoring non-frontier paper anchors the spine

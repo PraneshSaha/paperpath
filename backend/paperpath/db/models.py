@@ -173,6 +173,22 @@ class Paths(SQLModel, table=True):
     archived_at: str | None = Field(default=None)
     created_at: str | None = Field(default=None)
     updated_at: str | None = Field(default=None)
+    source: str | None = Field(default=None)
+    model_label: str | None = Field(default=None)
+    error: str | None = Field(default=None)
+    stages_json: str | None = Field(default=None)
+
+
+class PathBuildSteps(SQLModel, table=True):
+    __tablename__ = "path_build_steps"
+    path_id: str = Field(primary_key=True)
+    step: str = Field(primary_key=True)
+    idx: int
+    status: str
+    detail: str | None = Field(default=None)
+    result_json: str | None = Field(default=None)
+    started_at: str | None = Field(default=None)
+    updated_at: str | None = Field(default=None)
 
 
 class PathNodes(SQLModel, table=True):

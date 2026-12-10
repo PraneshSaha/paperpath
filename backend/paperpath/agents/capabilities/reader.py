@@ -316,6 +316,72 @@ async def graph_search(ctx: RunContext[Any], query: str) -> str:
 
 
 # ---- reading.cite_reading -----------------------------------------------------------------------
+def path_context(ctx: RunContext[Any]) -> str:
+    """Where the open paper sits on the learner's reading paths: the stage, the papers before and after
+    it on the spine, and the concepts it introduces and builds on."""
+    pid = _paper_id(ctx)
+    with _rt(ctx).db.read() as c:
+        rows = c.execute(
+            "SELECT pa.id, pa.title, pa.status, n.stage_idx, n.stage_title, n.order_idx, n.is_on_spine, n.rationale "
+            "FROM path_nodes n JOIN paths pa ON pa.id = n.path_id WHERE n.paper_id = ? AND pa.archived_at IS NULL "
+            "ORDER BY pa.updated_at DESC LIMIT 3",
+            (pid,),
+        ).fetchall()
+        if not rows:
+            return "This paper isn't on any of the learner's reading paths."
+        out = []
+        for path_id, title, status, stage, stage_title, order_idx, spine, why in rows:
+            seq = c.execute(
+                "SELECT p.title, p.year, n.order_idx FROM path_nodes n JOIN papers p ON p.id = n.paper_id "
+                "WHERE n.path_id = ? AND n.is_on_spine = 1 ORDER BY n.order_idx",
+                (path_id,),
+            ).fetchall()
+            before = [f"{t} ({y})" for t, y, o in seq if o < order_idx][-4:]
+            after = [f"{t} ({y})" for t, y, o in seq if o > order_idx][:2]
+            con = c.execute(
+                "SELECT k.name, pc.role FROM paper_concepts pc JOIN concepts k ON k.id = pc.concept_id "
+                "WHERE pc.paper_id = ? ORDER BY pc.role, k.name",
+                (pid,),
+            ).fetchall()
+            intro = [n for n, r in con if r == "introduces"]
+            uses = [n for n, r in con if r != "introduces"]
+            lines = [
+                f"Path “{title}” ({status}): stage {stage + 1} “{stage_title}”, "
+                + ("on the main line." if spine else "a side paper."),
+                f"Why it's there: {why}" if why else "",
+                "Read before it: " + ("; ".join(before) if before else "nothing (it starts the path)."),
+                "Comes next: " + ("; ".join(after) if after else "nothing (it ends the path)."),
+                "Introduces: " + (", ".join(intro) or "—") + ". Builds on: " + (", ".join(uses) or "—") + ".",
+            ]
+            out.append("\n".join(x for x in lines if x))
+    return "\n\n".join(out)
+
+
+def get_concept(ctx: RunContext[Any], name: str) -> str:
+    """Look up a concept from the learner's paths by name: its description, the papers that introduce
+    and use it, and what it builds on."""
+    from paperpath.services.paths import find_concept
+    from paperpath.services.paths import get_concept as load
+
+    with _rt(ctx).db.read() as c:
+        cid = find_concept(c, name)
+        if cid is None:
+            return f"No concept called {name!r} on the learner's paths. Explain it from general knowledge."
+        k = load(c, cid)
+
+    def titles(xs: list[dict[str, Any]]) -> str:
+        return "; ".join(f"{x['title']} ({x['year']})" for x in xs[:5]) or "—"
+
+    return "\n".join(
+        [
+            f"{k['name']}: {k['description'] or '(no description yet)'}",
+            f"Introduced by: {titles(k['papers'].get('introduces', []))}",
+            f"Used by: {titles(k['papers'].get('uses', []) + k['papers'].get('improves', []))}",
+            "Builds on: " + (", ".join(x["name"] for x in k["prerequisites"]) or "—"),
+        ]
+    )
+
+
 def cite_reading(
     ctx: RunContext[Any], kind: Literal["section", "paper", "concept"], target: str, reason: str = ""
 ) -> str:
@@ -337,7 +403,11 @@ def cite_reading(
     elif kind == "paper":
         ref.update(_paper_ref(ctx, target))
     else:
-        ref.update(label=target.strip()[:80])
+        from paperpath.services.paths import find_concept
+
+        with _rt(ctx).db.read() as c:
+            cid = find_concept(c, target)
+        ref.update(label=target.strip()[:80], **({"concept_id": cid} if cid else {}))
     key = (ref["kind"], ref.get("section_id") or ref.get("paper_id") or ref["label"])
     if key in qa.ref_keys:
         return "Already attached."
@@ -404,6 +474,8 @@ class GraphTools(AbstractCapability[Any]):
         ts: FunctionToolset[Any] = FunctionToolset()
         ts.add_function(get_paper, name="get_paper")
         ts.add_function(graph_search, name="search_papers_online")
+        ts.add_function(path_context, name="path_context")
+        ts.add_function(get_concept, name="get_concept")
         return ts
 
 

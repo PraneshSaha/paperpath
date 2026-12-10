@@ -8,6 +8,15 @@ CREATE TABLE candidate_pool (
 
 CREATE TABLE open_problems (id TEXT PRIMARY KEY, path_id TEXT REFERENCES paths(id) ON DELETE CASCADE, statement TEXT, sources_json TEXT, attacked_by_json TEXT, is_revealed INTEGER);
 
+CREATE TABLE path_build_steps (
+  path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
+  step TEXT NOT NULL,                      -- intent | seeds | expand | score | select | concepts | order | pedagogy | impl | done
+  idx INTEGER NOT NULL,
+  status TEXT NOT NULL,                    -- running | ok | error | skipped
+  detail TEXT, result_json TEXT, started_at TEXT, updated_at TEXT,
+  PRIMARY KEY (path_id, step)
+) WITHOUT ROWID;
+
 CREATE TABLE path_edges (
   path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
   src TEXT NOT NULL REFERENCES path_nodes(id) ON DELETE CASCADE,
@@ -27,7 +36,7 @@ CREATE TABLE paths (
   id TEXT PRIMARY KEY, title TEXT, input_kind TEXT, input_json TEXT, depth TEXT, topic_spec_json TEXT,
   status TEXT, build_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, parent_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   extension_kind TEXT, completed_at TEXT, archived_at TEXT, created_at TEXT, updated_at TEXT
-);
+, source TEXT, model_label TEXT, error TEXT, stages_json TEXT);
 
 CREATE INDEX ix_candidate_pool_paper_id ON candidate_pool(paper_id);
 

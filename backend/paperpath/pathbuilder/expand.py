@@ -1,16 +1,15 @@
-"""Step 3: graph expansion — backward 2 hops, forward by citation count, recent bulk, surveys. Cap ~300."""
+"""Step 3: graph expansion: backward 2 hops, forward by citation count, recent, surveys. Cap ~300."""
 
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import numpy as np
 
-from paperpath.ingest.openalex import OpenAlex
-from paperpath.ingest.s2 import S2
 from paperpath.pathbuilder.graph import cos
 from paperpath.pathbuilder.pool import Pool
+from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import TopicSpec
 
 POOL_CAP = 300
@@ -18,18 +17,22 @@ HOP2_TOP = 40
 
 
 def _keep_refs(ref_lists: list[list[str]], known: set[str], min_count: int) -> list[str]:
-    counts = Counter(r for refs in ref_lists for r in set(refs))
-    return [r for r, n in counts.most_common() if n >= min_count and r not in known]
+    # deterministic across processes (set order isn't): most-cited first, ties by id
+    counts = Counter(r for refs in ref_lists for r in dict.fromkeys(refs))
+    ranked = sorted(counts.items(), key=lambda x: (-x[1], x[0]))
+    return [r for r, n in ranked if n >= min_count and r not in known]
 
 
-async def expand(spec: TopicSpec, s2: S2, oa: OpenAlex, pool: Pool) -> None:
-    seeds = [pool.cands[s] for s in pool.seeds]
+async def expand(
+    spec: TopicSpec, scholar: Scholar, pool: Pool, *, frontier_months: int = 24, today: date | None = None
+) -> None:
+    seeds = [pool.cands[s] for s in pool.seeds if s in pool.cands]
     # backward hop 1: all refs of anchors; refs of other seeds when cited by ≥2 seeds
-    anchor_refs = {r for a in pool.anchors for r in pool.cands[a].rec.references}
-    hop1 = list(anchor_refs - set(pool.cands)) + _keep_refs(
-        [c.rec.references for c in seeds], set(pool.cands), 2
+    anchor_refs = {pool.canon(r) for a in pool.anchors for r in pool.cands[a].rec.references}
+    hop1 = sorted(anchor_refs - set(pool.cands)) + _keep_refs(
+        [[pool.canon(r) for r in c.rec.references] for c in seeds], set(pool.cands), 2
     )
-    for rec in await s2.batch(list(dict.fromkeys(hop1)), references=True, embedding=True):
+    for rec in await scholar.fetch(list(dict.fromkeys(hop1))):
         pool.add(rec, "backward1")
     # backward hop 2: refs of the top-cited hop-1 papers, kept when cited by ≥2 of them
     hop1_c = sorted(
@@ -37,34 +40,34 @@ async def expand(spec: TopicSpec, s2: S2, oa: OpenAlex, pool: Pool) -> None:
         key=lambda c: c.rec.citation_count or 0,
         reverse=True,
     )[:HOP2_TOP]
-    hop2 = _keep_refs([c.rec.references for c in hop1_c], set(pool.cands), 2)[:120]
-    for rec in await s2.batch(hop2, references=True, embedding=True):
+    hop2 = _keep_refs([[pool.canon(r) for r in c.rec.references] for c in hop1_c], set(pool.cands), 2)[:120]
+    for rec in await scholar.fetch(hop2):
         pool.add(rec, "backward2")
-    # forward: OpenAlex `cites:` sorted by cited_by_count, for anchors (or top seeds when no anchors)
-    fwd_from = pool.anchors or sorted(pool.seeds, key=lambda k: pool.cands[k].rec.citation_count or 0)[-5:]
-    fwd_ids: list[str] = []
+    # forward: citing papers, most cited first, for anchors (or the top seeds when there are none)
+    fwd_from = (
+        pool.anchors
+        or sorted(
+            (s for s in pool.seeds if s in pool.cands), key=lambda k: pool.cands[k].rec.citation_count or 0
+        )[-5:]
+    )
     for k in fwd_from:
-        rec = pool.cands[k].rec
-        ident = (
-            f"doi:{rec.doi}" if rec.doi else (f"doi:10.48550/arxiv.{rec.arxiv_id}" if rec.arxiv_id else None)
-        )
-        work = await oa.work(ident) if ident else None
-        if work is None or not work.openalex_id:
-            pool.log.append(f"no OpenAlex id for {rec.title!r}; forward citations skipped")
-            continue
-        for w in await oa.citing(work.openalex_id, limit=25):
-            if w.doi:
-                fwd_ids.append(f"DOI:{w.doi}")
-            elif w.arxiv_id:
-                fwd_ids.append(f"ARXIV:{w.arxiv_id}")
-    # recent: last 24 months, by citation count
-    year = datetime.now(UTC).year
-    recent = await s2.bulk(spec.core_query, year=f"{year - 2}-", limit=40)
-    surveys = await s2.search(f"survey {spec.core_query}", limit=10)
-    extra = list(dict.fromkeys(fwd_ids + [r.s2_id for r in recent + surveys if r.s2_id]))
-    origin_of = {r.s2_id: "recent" for r in recent} | {r.s2_id: "survey" for r in surveys}
-    for rec in await s2.batch(extra, references=True, embedding=True):
-        pool.add(rec, origin_of.get(rec.s2_id, "forward"))
+        got = await scholar.citing(pool.cands[k].rec, 25)
+        if not got:
+            pool.log.append(f"no citing papers found for {pool.cands[k].rec.title!r}")
+        for rec in got:
+            pool.add(rec, "forward")
+    # recent (the frontier window) by citation count, and surveys
+    year = (today or datetime.now(UTC).date()).year  # `today` pins the query for golden replays
+    for rec in await scholar.recent(spec.core_query, year - max(1, frontier_months // 12), 40):
+        pool.add(rec, "recent")
+    for rec in await scholar.surveys(spec.core_query, 10):
+        pool.add(rec, "survey")
+    n = Counter(o for c in pool.cands.values() for o in set(c.origin))
+    pool.log.append(
+        f"backward 2 hops: {len(set(hop1))} refs, {n['backward1'] + n['backward2']} kept "
+        f"(all anchor refs, or cited by ≥2 seeds)"
+    )
+    pool.log.append(f"forward: {n['forward']} citing papers · recent: {n['recent']} · surveys: {n['survey']}")
     cap(pool)
     pool.build_graph()
     pool.log.append(f"pool: {len(pool.cands)} papers, {pool.graph.number_of_edges()} citation edges")

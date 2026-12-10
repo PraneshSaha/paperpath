@@ -1,4 +1,20 @@
 {
+  "path_concept_merge": {
+    "version": 1,
+    "hash": "67e0f472f141aa51"
+  },
+  "path_concepts": {
+    "version": 1,
+    "hash": "5e4fafae5f5fa133"
+  },
+  "path_intent": {
+    "version": 1,
+    "hash": "fd531874ffd12118"
+  },
+  "path_pedagogy": {
+    "version": 2,
+    "hash": "57d2dac5f664d797"
+  },
   "probe_ping": {
     "version": 4,
     "hash": "733e5877a75eb41e"

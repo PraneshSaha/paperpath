@@ -23,6 +23,8 @@ agents_app = typer.Typer(no_args_is_help=True, help="Agent definitions (agents/s
 app.add_typer(agents_app, name="agents")
 spike_app = typer.Typer(no_args_is_help=True, help="Phase 0 spikes (developer tooling).")
 app.add_typer(spike_app, name="spike")
+dev_app = typer.Typer(no_args_is_help=True, help="Developer tooling: golden-path fixtures.")
+app.add_typer(dev_app, name="dev")
 
 
 def _factory() -> AgentFactory:
@@ -213,6 +215,32 @@ if __name__ == "__main__":
     app()
 
 
+@dev_app.command("record-golden")
+def dev_record_golden(
+    topic: Annotated[str, typer.Argument(help="rcnn | diffusion | gnn | rlhf | nerf | all")],
+    out: Annotated[Path, typer.Option("--out")] = Path("tests/backend/fixtures/golden_paths"),
+) -> None:
+    """Run a live build (OpenAlex route, no model steps) and freeze its traffic and vectors as a fixture."""
+    import asyncio
+
+    from paperpath.config import get_settings
+    from paperpath.pathbuilder.golden import TOPICS, record
+
+    topics = list(TOPICS) if topic == "all" else [topic]
+    if any(t not in TOPICS for t in topics):
+        raise typer.BadParameter(f"topic must be one of {', '.join(TOPICS)} or all")
+    models = get_settings().home / "cache" / "models"
+    for t in topics:
+        fx = asyncio.run(record(t, out, models))
+        bad = [c for c in fx["checks"] if not c[1]]
+        typer.echo(
+            f"{t}: {len(fx['responses'])} responses, {len(fx['vectors'])} vectors, "
+            f"spine {len(fx['summary']['spine'])}, {len(fx['checks']) - len(bad)}/{len(fx['checks'])} checks pass"
+        )
+        for name, _, detail in bad:
+            typer.echo(f"  FAIL  {name}  {detail}")
+
+
 @spike_app.command("run")
 def spike_run(
     provider: Annotated[
@@ -248,12 +276,11 @@ def spike_path(
     from paperpath.db.session import Database
     from paperpath.ingest.arxiv import Arxiv
     from paperpath.ingest.http import CacheStore, ScholarlyHttp, credentials_from_prefs
-    from paperpath.ingest.openalex import OpenAlex
-    from paperpath.ingest.s2 import S2
     from paperpath.pathbuilder.builder import build, persist
     from paperpath.pathbuilder.checks import run_checks
     from paperpath.pathbuilder.report import render_report
     from paperpath.pathbuilder.score import Weights
+    from paperpath.pathbuilder.source import scholar_for
     from paperpath.pathbuilder.topicspec import load_topicspec
     from paperpath.services import prefs
 
@@ -272,7 +299,9 @@ def spike_path(
         try:
             with db.read() as c:
                 w = Weights.from_pref(prefs.get_pref(c, "ranking_weights"))
-            res = await build(spec, S2(http), OpenAlex(http), Arxiv(http), weights=w, progress=typer.echo)
+            res = await build(
+                spec, scholar_for(http, settings.home), Arxiv(http), weights=w, progress=typer.echo
+            )
             if save:
                 async with db.write() as c:
                     pid = persist(c, res)

@@ -11,7 +11,7 @@ type Listener = (e: BusEvent) => void;
 type StatusListener = (s: SseStatus) => void;
 export type SseStatus = "connecting" | "open" | "reconnecting";
 
-export const EVENT_TYPES = ["job.status", "job.progress", "job.log", "agent.delta", "library.changed", "annotations.changed", "qa.delta", "qa.ref", "qa.done", "qa.error", "overflow"] as const;
+export const EVENT_TYPES = ["job.status", "job.progress", "job.log", "agent.delta", "library.changed", "annotations.changed", "qa.delta", "qa.ref", "qa.done", "qa.error", "path.step", "path.status", "path.changed", "overflow"] as const;
 
 export class EventStream {
   private es: EventSource | null = null;

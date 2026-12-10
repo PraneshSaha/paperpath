@@ -1,0 +1,5 @@
+default:
+  input:
+    groups:
+      - {n: 1, names: "RoI pooling; region of interest pooling; RoI pool layer"}
+      - {n: 2, names: "multi-task loss; joint loss; feature pyramid"}

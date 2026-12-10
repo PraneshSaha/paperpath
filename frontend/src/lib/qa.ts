@@ -19,6 +19,7 @@ export interface Ref {
   section_id?: string;
   page?: number;
   paper_id?: number;
+  concept_id?: number;
   year?: number | null;
   arxiv_id?: string | null;
   in_library?: boolean;
