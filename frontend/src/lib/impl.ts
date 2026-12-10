@@ -61,11 +61,24 @@ export interface Run {
   id: string;
   workspace_id: string;
   level: number;
-  status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
+  status: "queued" | "provisioning" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
   kind: "tests" | "train" | "validate";
+  runner_id?: string;
+  cost_actual?: number | null;
+  cost_estimate?: number | null;
+  price_per_hr?: number | null;
+  deadman_deadline?: string | null;
+  remote?: { kind: "ssh" | "runpod"; host: string | null; pod_id: string | null; gpu: string | null; terminated: boolean } | null;
   result: { returncode?: number | null; seconds?: number; timed_out?: boolean; tests: TestResult[]; passed?: number; total?: number; error?: string } | null;
   created_at: string;
   log?: string[];
+}
+export interface RunpodConfirm {
+  gpu_id: string;
+  count: number;
+  cloud: "SECURE" | "COMMUNITY";
+  budget: number;
+  total: number;
 }
 export interface DatasetEntry {
   name: string;
@@ -113,6 +126,7 @@ export interface Level {
   hints: Hint[];
   hints_left: number;
   solution: ImplFile[] | null;
+  runner: { id: string; kind: "local" | "ssh" | "runpod"; name: string; host: string | null };
   last_run: Run | null;
   running: boolean;
 }
@@ -147,7 +161,7 @@ export const impl = {
   retry: (id: string) => post<{ job_id: string }>(`/impl/levels/${enc(id)}/retry`),
   save: (id: string, path: string, content: string) => put<{ saved: string }>(`/impl/levels/${enc(id)}/files`, { path, content }),
   reset: (id: string, path: string) => post<{ path: string; content: string }>(`/impl/levels/${enc(id)}/files/reset`, { path }),
-  run: (id: string, kind: "tests" | "train") => post<{ run_id: string }>(`/impl/levels/${enc(id)}/run`, { kind }),
+  run: (id: string, kind: "tests" | "train", confirm?: RunpodConfirm) => post<{ run_id: string }>(`/impl/levels/${enc(id)}/run`, { kind, confirm }),
   getRun: (runId: string) => get<Run>(`/impl/runs/${enc(runId)}`),
   stop: (runId: string) => post<{ stopped: boolean }>(`/impl/runs/${enc(runId)}/stop`),
   hint: (id: string) => post<{ n: number; text: string }>(`/impl/levels/${enc(id)}/hint`),
@@ -242,6 +256,7 @@ export function summariseRun(r: Run | null): RunSummary | null {
   const tests = r.result?.tests ?? [];
   const passed = tests.filter((t) => t.outcome === "passed").length;
   const secs = r.result?.seconds != null ? ` · ${r.result.seconds.toFixed(1)} s` : "";
+  if (r.status === "provisioning") return { passed, total: tests.length, tone: "neutral", text: "Starting the pod…" };
   if (r.status === "queued" || r.status === "running") return { passed, total: tests.length, tone: "neutral", text: r.kind === "train" ? "Training…" : "Running…" };
   if (r.status === "cancelled") return { passed, total: tests.length, tone: "warn", text: "Stopped" };
   if (r.status === "timed_out") return { passed, total: tests.length, tone: "bad", text: `Stopped at the time limit${secs}` };

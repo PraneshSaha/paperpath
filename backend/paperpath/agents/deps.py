@@ -159,3 +159,26 @@ class ImplDeps(BaseDeps):
     input.output for ImplHint. Level, hint number and test name are trusted and live under `exercise`."""
 
     exercise: ExerciseCtx = ExerciseCtx()
+
+
+# ---- open problems and the Socratic stage (M6) ----------------------------------------------------
+class DebateCtx(BaseModel):
+    """Trusted facts of a Socratic session set by PaperPath: the turn number and the turn limits."""
+
+    turn: int = 1
+    min_turns: int = 4
+    max_turns: int = 8
+    closing: bool = False  # the last turn: wrap up instead of challenging again
+
+
+class OpenProblemsDeps(BaseDeps):
+    """The open-problems miner. Paper titles and text are UNTRUSTED and live under `input`: input.papers
+    [{key, title, year, kind, text}]."""
+
+
+class SocraticDeps(BaseDeps):
+    """The Socratic opponent and its assessor. The learner's words, paper titles and abstracts and the
+    sourced problems are UNTRUSTED and live under `input`: input.answer (first turn), input.reply (later
+    turns), input.papers, input.problems, input.transcript (assessor)."""
+
+    debate: DebateCtx = DebateCtx()

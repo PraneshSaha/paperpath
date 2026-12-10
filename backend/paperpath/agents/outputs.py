@@ -210,3 +210,43 @@ class ImplHintOut(BaseModel):
     snippet: str = Field(
         default="", description="Level 3 only: a partial snippet with the key line(s), not the whole solution"
     )
+
+
+# ---- open problems and the Socratic stage (M6) ----------------------------------------------------
+class OpenProblemOut(BaseModel):
+    statement: str = Field(description="One sentence: the open problem, as a limitation or an open question")
+    why_hard: str = Field(description="One or two sentences: why it is still open")
+    sources: list[str] = Field(min_length=1, description="Keys of the papers that state it (P1, P2, …)")
+    attacked_by: list[str] = Field(default=[], description="Keys of recent papers that try to solve it")
+
+
+class OpenProblemsOut(BaseModel):
+    """OpenProblemsMiner: the sourced open problems of a path's topic."""
+
+    problems: list[OpenProblemOut] = Field(min_length=2, max_length=8)
+
+
+class RubricScore(BaseModel):
+    score: int = Field(ge=1, le=5)
+    why: str = Field(description="One sentence")
+
+
+class SocraticAssessment(BaseModel):
+    """SocraticAssess: the end of the open-problems stage."""
+
+    coverage: RubricScore = Field(description="How many of the sourced problems the learner found")
+    depth: RubricScore = Field(description="Causes and mechanisms, not just names")
+    evidence: RubricScore = Field(description="Uses the path's papers as evidence")
+    calibration: RubricScore = Field(
+        description="Knows what they don't know; confidence matches the evidence"
+    )
+    originality: RubricScore = Field(description="Problems or angles beyond the obvious")
+    verdict: str = Field(
+        description="Two or three sentences to the learner: where they stand and what to read next"
+    )
+    misconceptions: list[str] = Field(
+        default=[], description="Wrong beliefs the learner held, one sentence each"
+    )
+    missed: list[int] = Field(
+        default=[], description="Numbers of the sourced problems the learner never touched"
+    )

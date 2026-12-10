@@ -6,7 +6,21 @@ from fastapi import FastAPI
 
 
 def register_routers(app: FastAPI) -> None:
-    from paperpath.api import agents, habit, impl, jobs, library, paths, providers, qa, quiz, reader, review
+    from paperpath.api import (
+        agents,
+        habit,
+        impl,
+        jobs,
+        library,
+        paths,
+        providers,
+        qa,
+        quiz,
+        reader,
+        review,
+        runners,
+    )
+    from paperpath.api import open_problems as open_problems_api
     from paperpath.api import settings as settings_api
 
     for module in (
@@ -22,5 +36,7 @@ def register_routers(app: FastAPI) -> None:
         review,
         habit,
         impl,
+        runners,
+        open_problems_api,
     ):
         app.include_router(module.router, prefix="/api")

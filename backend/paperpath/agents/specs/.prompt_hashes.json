@@ -7,6 +7,10 @@
     "version": 1,
     "hash": "51e51f30d5c43bab"
   },
+  "open_problems": {
+    "version": 1,
+    "hash": "352c92cc0843e8cb"
+  },
   "path_concept_merge": {
     "version": 1,
     "hash": "67e0f472f141aa51"
@@ -54,5 +58,13 @@
   "review_grade": {
     "version": 1,
     "hash": "b6f746a4e454ac8d"
+  },
+  "socratic": {
+    "version": 1,
+    "hash": "63abf1a5d91e869f"
+  },
+  "socratic_assess": {
+    "version": 1,
+    "hash": "19f5f59717e586fd"
   }
 }

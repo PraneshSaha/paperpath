@@ -1,0 +1,7 @@
+default:
+  learner: {name: Sam}
+  path: {title: "R-CNN and fast object detection"}
+  input:
+    papers:
+      - {key: P1, kind: frontier, year: 2025, title: "Open-vocabulary detection at scale", text: "Limitations: small objects and long-tail classes remain hard; our detector misses rare categories."}
+      - {key: P2, kind: survey, year: 2024, title: "Object detection in 20 years: a survey", text: "Future work: real-time detection on edge devices, robustness to domain shift, small-object detection."}

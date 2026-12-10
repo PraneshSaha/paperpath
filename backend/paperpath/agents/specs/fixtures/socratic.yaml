@@ -1,0 +1,22 @@
+default:
+  learner: {name: Sam}
+  path: {title: "R-CNN and fast object detection"}
+  debate: {turn: 1, min_turns: 4, max_turns: 8}
+  input:
+    answer: "Small objects are still hard because features are downsampled. Real-time detection on phones is unsolved."
+    papers:
+      - {title: "Feature pyramid networks", year: 2017, summary: "Top-down pathway with lateral connections for multi-scale features."}
+    problems:
+      - {n: 1, statement: "Small-object detection remains weak.", why_hard: "Downsampling destroys detail."}
+reply:
+  learner: {name: Sam}
+  path: {title: "R-CNN and fast object detection"}
+  debate: {turn: 3, min_turns: 4, max_turns: 8}
+  input:
+    reply: "FPN helps but the highest-resolution level is still coarse for tiny objects."
+closing:
+  learner: {name: Sam}
+  path: {title: "R-CNN and fast object detection"}
+  debate: {turn: 8, min_turns: 4, max_turns: 8, closing: true}
+  input:
+    reply: "I'm done."

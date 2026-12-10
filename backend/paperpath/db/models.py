@@ -188,6 +188,9 @@ class Paths(SQLModel, table=True):
     error: str | None = Field(default=None)
     stages_json: str | None = Field(default=None)
     require_pass: int | None = Field(default=None)
+    op_status: str | None = Field(default=None)
+    op_job_id: str | None = Field(default=None)
+    op_error: str | None = Field(default=None)
 
 
 class PathBuildSteps(SQLModel, table=True):
@@ -239,6 +242,10 @@ class OpenProblems(SQLModel, table=True):
     sources_json: str | None = Field(default=None)
     attacked_by_json: str | None = Field(default=None)
     is_revealed: int | None = Field(default=None)
+    order_idx: int | None = Field(default=None)
+    why_hard: str | None = Field(default=None)
+    created_at: str | None = Field(default=None)
+    child_path_id: str | None = Field(default=None)
 
 
 class CandidatePool(SQLModel, table=True):
@@ -393,6 +400,11 @@ class SocraticSessions(SQLModel, table=True):
     conversation_id: str | None = Field(default=None)
     assessment_json: str | None = Field(default=None)
     status: str | None = Field(default=None)
+    turns: int
+    transcript_json: str | None = Field(default=None)
+    points_awarded: float
+    created_at: str | None = Field(default=None)
+    completed_at: str | None = Field(default=None)
 
 
 class ReviewCards(SQLModel, table=True):
@@ -500,6 +512,7 @@ class ImplWorkspaces(SQLModel, table=True):
     dir_path: str
     level_status_json: str | None = Field(default=None)
     updated_at: str
+    runner_id: str | None = Field(default=None)
 
 
 class Datasets(SQLModel, table=True):
@@ -558,6 +571,7 @@ class ImplRuns(SQLModel, table=True):
     ended_at: str | None = Field(default=None)
     level_id: str | None = Field(default=None)
     kind: str | None = Field(default=None)
+    price_per_hr: float | None = Field(default=None)
 
 
 class SpendLedger(SQLModel, table=True):

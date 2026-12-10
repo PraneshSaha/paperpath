@@ -67,7 +67,8 @@ def _json(s: str | None, default: Any = None) -> Any:
 def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
     row = c.execute(
         "SELECT id, title, status, input_kind, input_json, depth, topic_spec_json, source, model_label, error, "
-        "stages_json, build_job_id, created_at, updated_at, archived_at, require_pass FROM paths WHERE id = ?",
+        "stages_json, build_job_id, created_at, updated_at, archived_at, require_pass, parent_path_id, extension_kind, op_status "
+        "FROM paths WHERE id = ?",
         (path_id,),
     ).fetchone()
     if row is None:
@@ -253,7 +254,25 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         "concepts": list(concepts.values()),
         "concept_edges": concept_edges,
         "why_not": why_not,
+        # Extend (M6): where this path came from and the paths built from it
+        "parent": _link(c, p["parent_path_id"]),
+        "extension_kind": p["extension_kind"],
+        "children": [
+            {"id": r[0], "title": r[1], "status": r[2], "extension_kind": r[3]}
+            for r in c.execute(
+                "SELECT id, title, status, extension_kind FROM paths WHERE parent_path_id = ? ORDER BY created_at",
+                (path_id,),
+            )
+        ],
+        "op_status": p["op_status"],
     }
+
+
+def _link(c: sqlite3.Connection, pid: str | None) -> dict[str, Any] | None:
+    if not pid:
+        return None
+    r = c.execute("SELECT id, title, status FROM paths WHERE id = ?", (pid,)).fetchone()
+    return {"id": r[0], "title": r[1], "status": r[2]} if r else None
 
 
 def list_paths(c: sqlite3.Connection, status: str = "all") -> list[dict[str, Any]]:

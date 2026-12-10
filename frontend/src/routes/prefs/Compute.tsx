@@ -1,4 +1,4 @@
-/** Preferences → Compute: the local runner (device, environments, disk use, clean up). SSH and RunPod: M6. */
+/** Preferences → Compute: the local runner (device, environments, disk use, clean up). SSH hosts and RunPod (M6). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -9,11 +9,21 @@ import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { bytes, impl } from "../../lib/impl";
+import { runners, useRunners } from "../../lib/runners";
+import { RunpodRunner, SshRunners } from "./RemoteRunners";
 
 export function ComputePrefs() {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const q = useQuery({ queryKey: ["compute"], queryFn: impl.compute });
+  const rq = useRunners();
+  const makeLocal = useMutation({
+    mutationFn: () => runners.makeDefault("local"),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["runners"] });
+      toast("Local is the default runner");
+    },
+  });
   const test = useMutation({ mutationFn: impl.testLocal, onSuccess: () => void qc.invalidateQueries({ queryKey: ["compute"] }) });
   const clean = useMutation({
     mutationFn: () => impl.clean(30),
@@ -33,7 +43,7 @@ export function ComputePrefs() {
               title={<span id="local-h">Local runner</span>}
               badges={
                 <>
-                  <Pill tone="good">default</Pill>
+                  {!rq.data?.runners.some((r) => r.is_default && r.kind !== "local") && <Pill tone="good">default</Pill>}
                   {(test.data?.device ?? d.device) && <Pill tone="acc">device: {test.data?.device ?? d.device}</Pill>}
                 </>
               }
@@ -68,6 +78,11 @@ export function ComputePrefs() {
               </ul>
             )}
             <Toolbar>
+              {rq.data?.runners.some((r) => r.is_default && r.kind !== "local") && (
+                <Button size="sm" variant="ghost" onClick={() => makeLocal.mutate()} disabled={makeLocal.isPending} data-testid="local-default">
+                  Make default
+                </Button>
+              )}
               <Button size="sm" onClick={() => test.mutate()} disabled={test.isPending} data-testid="compute-test">
                 {test.isPending ? "Testing…" : "Test"}
               </Button>
@@ -82,15 +97,9 @@ export function ComputePrefs() {
             </Toolbar>
             <ErrorText error={test.error ?? clean.error} />
           </Card>
-          {["SSH", "RunPod"].map((k) => (
-            <Card key={k} dashed className="gap-1.5">
-              <CardHeader title={`${k} runner`} badges={<Pill>M6</Pill>} />
-              <p className="text-[13px] text-muted">
-                {k === "SSH" ? "Run exercises on your own GPU box over SSH." : "Rent a GPU for level-3 training, with a cost estimate, a budget cap and a dead-man switch."} Arrives
-                in M6.
-              </p>
-            </Card>
-          ))}
+          {rq.data && <SshRunners list={rq.data.runners} />}
+          {rq.data && <RunpodRunner s={rq.data.runpod} row={rq.data.runners.find((r) => r.kind === "runpod")} />}
+          <ErrorText error={rq.error} />
         </div>
       )}
     </QueryState>

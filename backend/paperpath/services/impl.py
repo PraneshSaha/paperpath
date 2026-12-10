@@ -542,7 +542,8 @@ def make_subset_sync(c: sqlite3.Connection, home: Path, e: ds.Entry, p: ds.Subse
 
 # ---- runs -------------------------------------------------------------------------------------------
 RUN_COLS = ("id", "workspace_id", "level", "status", "cmd_json", "log_path", "tb_logdir", "result_json", "created_at",
-            "started_at", "ended_at", "level_id", "kind")  # fmt: skip
+            "started_at", "ended_at", "level_id", "kind", "runner_id", "cost_estimate", "cost_actual", "budget_cap",
+            "price_per_hr", "deadman_deadline", "remote_ref_json")  # fmt: skip
 
 
 def run_row(c: sqlite3.Connection, run_id: str) -> dict[str, Any]:
@@ -552,6 +553,11 @@ def run_row(c: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     d: dict[str, Any] = dict(zip(RUN_COLS, r, strict=True))
     d["result"] = _j(d.pop("result_json"), None)
     d["cmd"] = _j(d.pop("cmd_json"), None)
+    ref = _j(d.pop("remote_ref_json"), {}) or {}
+    t = ref.get("target") or {}
+    # where it runs, without paths or keys
+    d["remote"] = {"kind": ref.get("kind"), "host": t.get("host"), "pod_id": ref.get("pod_id"), "gpu": ref.get("gpu"),
+                   "terminated": bool(ref.get("terminated"))} if ref else None  # fmt: skip
     return d
 
 
@@ -716,6 +722,10 @@ class Manager:
         self.devices: dict[str, str] = {}
         self._buf: dict[str, list[str]] = {}
         self._flusher: asyncio.Task[None] | None = None
+        from paperpath.services.remote_runs import Remote
+
+        self.remote = Remote(self)
+        self.closing = False  # set at shutdown: remote runs keep going and are reattached next time
 
     @property
     def home(self) -> Path:
@@ -870,13 +880,15 @@ class Manager:
             return True
         return (
             c.execute(
-                "SELECT 1 FROM impl_runs WHERE workspace_id = ? AND status IN ('queued','running') LIMIT 1",
+                "SELECT 1 FROM impl_runs WHERE workspace_id = ? AND status IN ('queued','provisioning','running') LIMIT 1",
                 (ws_id,),
             ).fetchone()
             is not None
         )
 
-    async def start_run(self, level_id: str, kind: str) -> str:
+    async def start_run(self, level_id: str, kind: str, confirm: dict[str, Any] | None = None) -> str:
+        from paperpath.services import remote_runs
+
         db = self.rt.db
         async with db.write() as c:
             lv = _ctx(c, level_id)
@@ -889,15 +901,24 @@ class Manager:
                 raise ImplError("Install the Python environment for this level first.", 409)
             if kind == "train" and lv["level"] != 3:
                 raise ImplError("Only level 3 trains.", 409)
+            runner = remote_runs.runner_for(c, lv["workspace_id"])
+            if runner["kind"] == "runpod" and not confirm:
+                raise ImplError("A RunPod run needs your confirmation of its cost first.", 409)
             rid = _id("run")
             c.execute(
                 "INSERT INTO impl_runs(id, workspace_id, runner_id, level, status, log_path, tb_logdir, created_at, level_id, kind) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (rid, lv["workspace_id"], "local", lv["level"], "queued", str(self.home / "runs" / rid / "log.txt"),
+                (rid, lv["workspace_id"], runner["id"], lv["level"], "queued", str(self.home / "runs" / rid / "log.txt"),
                  str(tb_root(self.home, lv["workspace_id"]) / rid) if kind == "train" else None, _now(), level_id, kind),
             )  # fmt: skip
             c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), lv["env_hash"]))
-        self.tasks[f"ws:{lv['workspace_id']}"] = asyncio.create_task(self._run(rid, level_id, kind))
+        if runner["kind"] == "local":
+            self.tasks[f"ws:{lv['workspace_id']}"] = asyncio.create_task(self._run(rid, level_id, kind))
+        else:
+            self.remote.stops[rid] = asyncio.Event()
+            self.tasks[f"ws:{lv['workspace_id']}"] = asyncio.create_task(
+                self.remote.run(rid, level_id, kind, runner, confirm)
+            )
         self.rt.bus.publish("impl.changed", level_id=level_id, run_id=rid, status="queued")
         return rid
 
@@ -928,18 +949,7 @@ class Manager:
                                           mgr=self, run_id=rid, on_line=on_line)  # fmt: skip
                 assert r is not None
                 status = await finish_run(db, rid, r, rep)
-                ok = (
-                    r.returncode == 0
-                    and rep
-                    and rep.get("tests")
-                    and all(t["outcome"] == "passed" for t in rep["tests"])
-                )
-                if ok:
-                    async with db.write() as c:
-                        lv = _ctx(c, level_id)
-                        got = award(c, lv, node_info(c, lv["node_id"])["path_id"])
-                    if got:
-                        bus.publish("habit.changed", kind="impl", points=got)
+                await self.award_if_passed(level_id, r, rep)
             else:
                 status = await self._train(rid, lv, files, spec, timeout, on_line)
         except Exception as e:
@@ -990,7 +1000,25 @@ class Manager:
             self.procs.pop(rid, None)
         return await finish_run(self.rt.db, rid, r, None)
 
+    async def award_if_passed(self, level_id: str, r: proc.ProcResult, rep: dict[str, Any] | None) -> float:
+        ok = (
+            r.returncode == 0
+            and rep
+            and rep.get("tests")
+            and all(t["outcome"] == "passed" for t in rep["tests"])
+        )
+        if not ok:
+            return 0.0
+        async with self.rt.db.write() as c:
+            lv = _ctx(c, level_id)
+            got = award(c, lv, node_info(c, lv["node_id"])["path_id"])
+        if got:
+            self.rt.bus.publish("habit.changed", kind="impl", points=got)
+        return got
+
     def stop(self, run_id: str) -> bool:
+        if self.remote.stop(run_id):
+            return True
         p = self.procs.get(run_id)
         if p is None:
             return False
@@ -998,6 +1026,7 @@ class Manager:
         return True
 
     async def shutdown(self) -> None:
+        self.closing = True
         for p in list(self.procs.values()):
             p.cancel()
         for t in list(self.tasks.values()):
@@ -1201,7 +1230,16 @@ def level_view(
         "solution": [{"path": k, "content": v} for k, v in _j(lv["solution_json"], {}).items()] if lv["solution_seen"] else None,
         "last_run": run_row(c, last[0]) if last else None,
         "running": bool(mgr and mgr.busy(lv["workspace_id"], c)),
+        "runner": _runner_brief(c, lv["workspace_id"]),
     }  # fmt: skip
+
+
+def _runner_brief(c: sqlite3.Connection, workspace_id: str) -> dict[str, Any]:
+    from paperpath.services import remote_runs
+
+    r = remote_runs.runner_for(c, workspace_id)
+    host = r["config"].get("host") if r["kind"] == "ssh" else None
+    return {"id": r["id"], "kind": r["kind"], "name": r["name"], "host": host}
 
 
 def run_log(home: Path, run: dict[str, Any], tail: int = 400) -> list[str]:

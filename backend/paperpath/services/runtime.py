@@ -5,6 +5,7 @@ Workstreams plug in here as they land (W3 database, W4 agents, W8 jobs).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
@@ -61,6 +62,8 @@ class Runtime:
             if impl.sweep_interrupted(c):
                 log.info("marked exercise runs interrupted by the last shutdown")
         rt.parts["impl"] = impl.Manager(rt)
+        # remote runs still going are followed again; leftover paperpath-* pods are terminated (M6 §1.3)
+        rt.parts["impl_boot"] = asyncio.create_task(_remote_boot(rt.parts["impl"]))
         # PAPERPATH_TB_IDLE_S shortens the idle shutdown for scenario runs
         rt.parts["tensorboard"] = TensorBoards(idle_s=float(os.environ.get("PAPERPATH_TB_IDLE_S", "600")))
 
@@ -95,3 +98,15 @@ class Runtime:
         if self.db is not None:
             self.db.close()
         log.info("PaperPath runtime stopped")
+
+
+async def _remote_boot(mgr: Any) -> None:
+    try:
+        n = await mgr.remote.reattach()
+        if n:
+            log.info("reattached to %d remote run(s)", n)
+        res = await mgr.remote.sweep_orphans()
+        if res.get("terminated"):
+            log.warning("terminated %d leftover RunPod pod(s)", len(res["terminated"]))
+    except Exception:
+        log.warning("remote runs: start-up checks failed", exc_info=True)

@@ -6,7 +6,7 @@ CREATE TABLE candidate_pool (
   PRIMARY KEY (path_id, paper_id)
 ) WITHOUT ROWID;
 
-CREATE TABLE open_problems (id TEXT PRIMARY KEY, path_id TEXT REFERENCES paths(id) ON DELETE CASCADE, statement TEXT, sources_json TEXT, attacked_by_json TEXT, is_revealed INTEGER);
+CREATE TABLE open_problems (id TEXT PRIMARY KEY, path_id TEXT REFERENCES paths(id) ON DELETE CASCADE, statement TEXT, sources_json TEXT, attacked_by_json TEXT, is_revealed INTEGER, order_idx INTEGER, why_hard TEXT, created_at TEXT, child_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL);
 
 CREATE TABLE path_build_steps (
   path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
@@ -36,11 +36,13 @@ CREATE TABLE paths (
   id TEXT PRIMARY KEY, title TEXT, input_kind TEXT, input_json TEXT, depth TEXT, topic_spec_json TEXT,
   status TEXT, build_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, parent_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   extension_kind TEXT, completed_at TEXT, archived_at TEXT, created_at TEXT, updated_at TEXT
-, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER);
+, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER, op_status TEXT, op_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, op_error TEXT);
 
 CREATE INDEX ix_candidate_pool_paper_id ON candidate_pool(paper_id);
 
 CREATE INDEX ix_candidate_pool_path_sel_score ON candidate_pool(path_id, is_selected, score DESC);
+
+CREATE INDEX ix_open_problems_child_path_id ON open_problems(child_path_id);
 
 CREATE INDEX ix_open_problems_path_id ON open_problems(path_id);
 
@@ -55,6 +57,8 @@ CREATE INDEX ix_path_nodes_paper_id ON path_nodes(paper_id);
 CREATE INDEX ix_path_nodes_path_id_order_idx ON path_nodes(path_id, order_idx);
 
 CREATE INDEX ix_paths_build_job_id ON paths(build_job_id);
+
+CREATE INDEX ix_paths_op_job_id ON paths(op_job_id);
 
 CREATE INDEX ix_paths_parent_path_id ON paths(parent_path_id);
 

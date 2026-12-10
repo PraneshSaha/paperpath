@@ -123,6 +123,17 @@ export function DataSources() {
         </Toolbar>
       </Card>
       <ErrorText error={save.error} />
+      <p className="text-xs text-muted" data-testid="attribution">
+        Paper data from{" "}
+        <a href="https://www.semanticscholar.org/" target="_blank" rel="noreferrer" className="text-accent hover:underline">
+          Semantic Scholar
+        </a>{" "}
+        (Allen Institute for AI, used under its API licence) and{" "}
+        <a href="https://openalex.org/" target="_blank" rel="noreferrer" className="text-accent hover:underline">
+          OpenAlex
+        </a>{" "}
+        (CC0). Thank you to arXiv for use of its open access interoperability. PaperPath isn't affiliated with any of them.
+      </p>
       <p className="text-xs text-muted">
         Terminal equivalents: <code className="font-mono">paperpath config set s2-key</code> (prompts, never echoed) and{" "}
         <code className="font-mono">paperpath config set openalex-email you@example.org</code>.

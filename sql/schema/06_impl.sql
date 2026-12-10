@@ -55,12 +55,12 @@ CREATE TABLE impl_runs (
   cost_estimate REAL, cost_actual REAL, budget_cap REAL,
   remote_ref_json TEXT,                    -- pod id + name tag, written BEFORE provisioning (orphan sweep)
   deadman_deadline TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT
-, level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE, kind TEXT);
+, level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE, kind TEXT, price_per_hr REAL);
 
 CREATE TABLE impl_workspaces (            -- user code lives ON DISK only (workspaces/<id>/)
   id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL REFERENCES impl_exercises(id) ON DELETE CASCADE,
   dir_path TEXT NOT NULL, level_status_json TEXT, updated_at TEXT NOT NULL
-);
+, runner_id TEXT REFERENCES runners(id) ON DELETE SET NULL);
 
 CREATE TABLE runners (                    -- kind: local | ssh | runpod; secrets via secret_ref (OS keyring)
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, config_json TEXT, secret_ref TEXT,
@@ -92,6 +92,8 @@ CREATE INDEX ix_impl_runs_runner_id ON impl_runs(runner_id);
 CREATE INDEX ix_impl_runs_workspace_id_created_at ON impl_runs(workspace_id, created_at);
 
 CREATE INDEX ix_impl_workspaces_exercise_id ON impl_workspaces(exercise_id);
+
+CREATE INDEX ix_impl_workspaces_runner_id ON impl_workspaces(runner_id);
 
 CREATE UNIQUE INDEX uq_datasets_name_version ON datasets(name, version);
 

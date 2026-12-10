@@ -1,0 +1,11 @@
+default:
+  learner: {name: Sam}
+  path: {title: "R-CNN and fast object detection"}
+  input:
+    problems:
+      - {n: 1, statement: "Small-object detection remains weak."}
+      - {n: 2, statement: "Detectors degrade under domain shift."}
+    transcript:
+      - {who: Learner, text: "Small objects are hard because of downsampling."}
+      - {who: Opponent, text: "FPN claims to fix that. What does it not fix?"}
+      - {who: Learner, text: "The finest level is still coarse."}

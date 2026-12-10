@@ -1,0 +1,43 @@
+S1	PASS	setup: an active path, level 1 ready locally, open problems mined in the background	path path-3c42554ccb2c, level ready, open problems ready (4 hidden)
+H1	PASS	Compute lists Local (default), SSH hosts and RunPod; no M6 placeholders left	ssh card, runpod card, no placeholder
+H2	PASS	Test on a host with an unknown host key says so, with the ssh command to run, and accepts nothing	pp-unknown's host key isn't known to this Mac yet. Connect once in a terminal to check and accept it: ssh pp-unknown
+H3	PASS	the unknown host was removed; Test on gpu-box (pp-test) reports reachable with OS, Python and uv	1 host(s) · Connected: Darwin arm64 · Python 3.14.8 · uv 0.11.10 · 122 GB free. No NVIDIA GPU (CPU runs only).
+R1	PASS	choosing gpu-box first says exactly what will be uploaded there	Each run uploads to pp-test: this exercise's files and its hidden tests, the Python packages it needs (installed there once per environment), Nothing else: no API keys, n
+R2	PASS	the skeleton runs on the host: 0 / 6 passing, and the run says where it ran	0 / 6 passing · 2.5 s · on pp-test
+R3	PASS	the answer passes on the host: 6 / 6 and the level is passed (+4)	6 / 6 passing · 1.0 s · points 4
+R4	PASS	Stop ends a run on the host within 15 s	cancelled after 2 s; no process left: yes
+R5	PASS	after a restart mid-run the app reattaches: the run finishes on the host and its result comes back	succeeded · 6 passed
+P1	PASS	the key is saved write-only (only a hint shows) and the live GPU list loads with prices	RTX A4000 · 16 GB · $0.17/h | RTX 4090 · 24 GB · $0.69/h
+P2	PASS	Run tests on RunPod opens the cost confirmation first: price, longest run, the most it can cost, the month	Price $0.17 per hour · 1 × RTX A4000 · secure cloud Longest run 16 min, including about 15 min to start the pod and install packages Most it can cost $0.05 — the pod is stopped and terminated before it costs more This mo · runpod runs before confirm: 0
+P3	PASS	while starting, the run says it is starting a pod and shows its cost ceiling	RunPod · RTX A4000 · $0.00 so far · stops by 20:17 · Level 1 · Componentspassed · +4 Runner: RunPod RunPod · RTX A4000 · $0.00 so far · stops by 20:17 Stop
+P4	PASS	the run passes on the pod (6 / 6), records its cost, and the pod is terminated	6 / 6 passing · 2.5 s · RunPod · RTX A4000 · $0.00 · pod terminated
+P5	PASS	RunPod saw: a pod named paperpath-run-…, stopAt set, never restarted, terminate on exit, no volume; now terminated	1 pod(s): paperpath-run-4df6a86c4176 TERMINATED
+P6	PASS	a run that could take the month over its cap is refused before anything is rented	Can't start this run This run could cost up to $0.05, and $0.00 of this month's $0.01 cap is spent. Raise the monthly cap in Preferences → Compute, or lower this run's budget. If PaperPath s
+P7	PASS	dead-man switch: a pod past its deadline, and one nobody checked on, both end themselves	deadline pod TERMINATED · idle pod TERMINATED (paperpath dead-man switch: exiting (idle), which terminates this pod)
+P8	PASS	Check for leftover pods terminates the orphaned paperpath pod, says so, and leaves my-notebook alone	RunPod key saved 2026-12: $0.00 of $10.00 Rent a GPU for a level-3 training run. Every run shows its price and the most it can cost before anything starts. The pod is terminated when the run ends, and it switches itself off at the budget's 
+P9	PASS	the pod PaperPath didn't create is still running	my-notebook: RUNNING
+N1	PASS	Runs lists the local, SSH and RunPod runs with result, runner, time and cost, plus the month's RunPod spend	5 rows · 10/12/2026, 20:01 Rich feature hierarchies for accurate object detection and semantic segmentation · level 1 Tests RunPo
+N2	PASS	Stop on the runs page ends a live run	10/12/2026, 20:02 Rich feature hierarchies for accurate object detection and semantic segmentation · level 1 Tests gpu-box stopped 5.5 s —
+Q1	PASS	the path ends with an Open problems stage that is waiting for the spine	Stage 5: Open problems 5 spine papers to go Say what is still unsolved and why, defend it against a Socratic opponent, then see the problems
+Q2	PASS	the stage is locked until every spine paper is done, and nothing about the problems shows	Opens when the spine is done 5 of 5 spine papers still need their quiz — next: “Rich feature hierarchies for accurate object detection and semantic segmentation”. The open proble
+Q3	PASS	unlocked: one question to answer from what you read; Start stays off until you write a few sentences	Based on everything you've read, what are the main open problems in R-CNN and fast object detection, and why are they hard?
+Q4	PASS	the opponent answers with one pointed challenge (streamed in), and the sourced list stays hidden	OPPONENT Turn 1. You say small objects are hard. Feature pyramid networks add high-resolution features with semantics from above. What does that not fix?
+Q5	PASS	three turns each way, in order, with the turn count	me,op,me,op,me,op
+Q6	PASS	I am done: an assessment on five 1–5 scales with a reason each, a verdict, and +15 points	Assessment 17 / 25 A solid map of what is open. Read the sourced list next, starting with the ones you missed. Coverage You found 3 of the 4 sourced problems. Depth You explained causes. Evidence You used the path's pape
+Q7	PASS	the reveal: the sourced open problems, each with why it is hard and the papers that name it; the ones I missed are marked	4 problems · 1. Small objects are still detected far less reliably than large ones. Why it's hard: Each downsampling step throws away the fine detail a s
+Q8	PASS	Today: the open-problems points are in the legend	Open problems 15
+X1	PASS	Build a path for this problem starts a child path with the problem as its topic, linked back	Extended from R-CNN and fast object detection · an open problem
+X2	PASS	the child path builds through the usual builder into a draft	draft · Small objects are still detected far less reliably than large ones.
+X3	PASS	the parent lists its extension, and Extend offers fresh papers, a deeper stage, a weak concept and an open problem	Fresh papers on this topic last 12 months | Go deeper on a stage… | A concept you're weak on… | From an open problem after the debate
+X4	PASS	Go deeper on stage 1 builds another child path from that stage	Extended from R-CNN and fast object detection · a deeper stage
+L390-open-problems	PASS	open-problems page at 390px: no horizontal page overflow	overflow 0px
+L390-runs	PASS	runs page at 390px: no horizontal page overflow	overflow 0px
+L390-compute	PASS	compute page at 390px: no horizontal page overflow	overflow 0px
+L1280-open-problems	PASS	open-problems page at 1280px: no horizontal page overflow	overflow 0px
+L1280-runs	PASS	runs page at 1280px: no horizontal page overflow	overflow 0px
+L1280-compute	PASS	compute page at 1280px: no horizontal page overflow	overflow 0px
+Z1	PASS	no page errors during the run	0 errors
+Z2	PASS	the RunPod key is in the keyring only: not in the database or the server log	0 occurrences
+O1	PASS	Claude Code (haiku) challenges the answer with a question grounded in the path's papers	OPPONENT You doubt that phone-class real-time is a real open problem. YOLO ("You only look once," 2016) already removed the separate proposal stage to get one-pass detection. Which cost remains in that single pass that a phone can't afford? Does "Real-time det
+O2	PASS	a second live turn follows up on the reply instead of repeating itself	OPPONENT You're right that the finest pyramid level can't recover detail the backbone already discarded. "Mask R-CNN" (2017) fixes the quantization error in RoI pooling with RoIAlign, but it still pools from those same coarse features. For a 10-pixel object, i
+O3	PASS	the assessment comes back after a live debate (grader stays on the default model); no second payout	Assessment 17 / 25 A solid map of what is open. Read the sourced list next, starting with the ones you missed. Coverage You found 3 of the 4 sourced problems. Depth You explained causes. Evidence You 

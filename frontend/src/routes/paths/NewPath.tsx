@@ -144,9 +144,7 @@ export function NewPath() {
           </Field>
           <Toolbar>
             <CheckboxField label="Include side branches" checked={branches} onChange={setBranches} />
-            <label className="inline-flex items-center gap-2 text-[13px] text-muted" title="Open-problems stages arrive in M6">
-              <input type="checkbox" disabled /> End with open problems <Pill>M6</Pill>
-            </label>
+            <span className="text-[12.5px] text-muted">Every path ends with an open-problems stage.</span>
             <label className="inline-flex items-center gap-2 text-[13px]">
               <span className="text-muted">Frontier window</span>
               <select value={months} onChange={(e) => setMonths(Number(e.target.value) as 12 | 24 | 36)} aria-label="Frontier window">

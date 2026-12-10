@@ -225,3 +225,31 @@ async def impl_author(ctx: JobContext) -> dict[str, Any]:
         ctx.bus.publish("impl.changed", level_id=level_id, status="failed")
         raise
     return {"level_id": level_id, "status": status}
+
+
+@job("open_problems")
+async def open_problems(ctx: JobContext) -> dict[str, Any]:
+    """Build step 9 (M6): the sourced open problems of a finalised path, hidden until the Socratic stage."""
+    from paperpath.services import open_problems as op
+    from paperpath.services.qa import error_message
+
+    path_id = str(ctx.payload["path_id"])
+    rt = ctx.runtime
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        await ctx.progress(0.3, "reading limitations and future work")
+        return (await rt.factory.run(agent_id, deps)).output
+
+    try:
+        n = await op.mine(ctx.db, path_id, run_agent)
+    except Exception as e:
+        msg = str(e) if isinstance(e, op.OPError) else error_message(e)
+        async with ctx.db.write() as c:
+            c.execute(
+                "UPDATE paths SET op_status = 'failed', op_error = ? WHERE id = ?", (msg[:1000], path_id)
+            )
+        ctx.bus.publish("socratic.changed", path_id=path_id, status="mining_failed")
+        raise
+    ctx.bus.publish("socratic.changed", path_id=path_id, status="mined")
+    return {"path_id": path_id, "problems": n}

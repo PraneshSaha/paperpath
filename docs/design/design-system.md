@@ -98,6 +98,10 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `CodeEditor` | `impl/CodeEditor.tsx` | Monaco, bundled locally (lazy chunk, no CDN): Python highlighting, one model per file path (undo survives tab switches), follows the app theme, `readOnly` with a message for locked files. Only the Implement page loads it |
 | `EnvConfirm` | `impl/EnvConfirm.tsx` | the one confirmation before code runs: pinned packages (off-list ones flagged), download estimate, the env folder, the "isn't a security sandbox" sentence, Install → live uv log → Stop |
 | `DatasetPicker` | `impl/DatasetPicker.tsx` | inline (a level waiting for data) or in a `Drawer`: dataset, split, samples, seed, classes; the estimate says download size, subset size and that a subset is an index, not a copy; gated sets show their terms and Attach folder |
+| `RunnerPicker`, `RunpodConfirmDrawer`, `RemoteStatus` | `impl/RunnerPicker.tsx` | where an exercise runs: a ghost `Menu` in the run bar (Local, SSH hosts, RunPod; "Manage runners" link); a first-use `Drawer` listing exactly what is uploaded; the RunPod confirmation (live price, longest run, the most it can cost, the month, refusal reason); a one-line status for a remote run (host, or GPU · cost so far · stops by) |
+| `SshRunners`, `RunpodRunner` | `routes/prefs/RemoteRunners.tsx` | Compute's SSH hosts (add/edit form, Test with what was found, Make default, Remove with an inline confirm) and RunPod (write-only key with a hint, prices, budget, monthly cap, leftover-pod check and notice) |
+| debate (`.debate`, `.turn`, `.turn.me`) | `routes/paths/OpenProblems.tsx` | a two-party exchange: the learner right-aligned on `--surface-2` (plain text), the other party left on `--surface` (Markdown), each under a small uppercase "You" / "Opponent" |
+| rubric (`.rubric`, `.dots`) | `routes/paths/OpenProblems.tsx` | an assessment row per criterion: label, five dots (accent = earned), one-line reason; reasons wrap under the dots on phones |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -164,8 +168,22 @@ Rules:
   Hints on the right. The run bar (Dataset, Runner, save state, Train, Run tests ↔ Stop) sits above. A
   level that isn't ready shows one card in place of the grid (writing, confirm env, pick data, failed +
   Retry). Under 1180px the right column moves below; under 760px it all stacks.
-- **Preferences → Compute**: the default runner as a card with its device, environments and disk use,
-  Test and Clean; later runners as dashed cards naming their milestone.
+- **Preferences → Compute**: Local (device, environments, disk use, Test, Clean, Make default when
+  another runner is the default), then SSH hosts (one bordered row per host with its last Test), then
+  RunPod (settings form; the month's spend against the cap as a pill).
+- **Open problems** (`/paths/:id/open-problems`, 960px): breadcrumb to the path, h1, one sentence on
+  the stage. Locked → an info `Callout` naming how many spine papers are left and the next one. Then
+  the answer card (the question in 15px, a textarea, Start off until a few sentences are written), the
+  debate with a reply card (Reply, I'm done, "Turn n of at most 8"), the assessment card, and the
+  sourced list ("What the papers say is open", one card per problem: statement, why it's hard, named
+  in / attacked by, "you didn't raise this", Build a path for this problem).
+- **Runs** (`/runs`): `Page` with the month's RunPod spend as a badge; one table (when, exercise link,
+  tests/train, runner, result pill, time, cost; Stop on live rows), scrolling sideways inside its card
+  on phones.
+- **Path lineage**: under the path header, "Extended from <parent> · <kind>" and "Extensions: …" as
+  muted text with accent links. Extend… is a `Menu` (fresh papers, a deeper stage…, a weak concept…,
+  from an open problem); the two "…" items pick in a `Drawer`. The last stage is a card after the
+  graph: "Stage n: Open problems", spine papers to go or "open".
 
 ## 5. Product rules expressed in UI
 - **AI providers:**
@@ -199,7 +217,7 @@ Rules:
     removed it from the path."
   - The model the builder runs on is named under the form with a link to role routing; a subscription
     provider shows its `SubscriptionPill` there too.
-  - Exercises and Extend are visible but disabled, labelled M5 / M6.
+  - Extend… shows only on an active path; each child path links back to its parent.
   - A locked paper says what unlocks it ("Unlocks when you finish the quiz on X."). Node colours: done
     green, reading/available accent, needs review / retake amber, locked grey.
   - Concepts are coloured by mastery (weak < 40% red, learning amber, mastered ≥ 70% green, unseen
@@ -228,8 +246,31 @@ Rules:
   - Tests are visible and read-only; failing tests show their docstring and assertion, with Explain.
   - A paper tagged theory (or untagged) disables Implement with the reason, never a dead button.
   - Local folders and ports are shown to the user but never in committed screenshots.
+- **Runners and cost:**
+  - Choosing a remote runner first lists what each run uploads (files, hidden tests, packages, the
+    subset) and what never does (keys, notes, papers).
+  - No RunPod pod is created without the confirmation; the button shows the most the run can cost, and
+    a refusal (budget, monthly cap) says which limit and how to change it.
+  - The RunPod key is write-only: an empty field with a masked hint, never the value.
+  - SSH errors are sentences with the command to run (unknown host key, refused key, no route); host
+    keys are never accepted for the user.
+- **Open problems:**
+  - The sourced problems never reach the page before the assessment; the stage is locked, with the
+    count of spine papers left, until every spine paper is done.
+  - The opponent asks one question per turn; the learner can end at any point after the first answer.
+  - Points are paid once per path; a second session says so instead of showing +0.
 
 ## 6. Change log
+- **2026-12-10 (M6)**
+  - Added `RunnerPicker`, `RunpodConfirmDrawer`, `RemoteStatus`, `SshRunners`, `RunpodRunner`, the
+    debate and rubric patterns; the Open problems, Runs, Compute and path-lineage patterns; the runner,
+    cost and open-problems rules.
+  - The run bar's runner chip became a menu; `.runner-chip` is gone. A run can be "provisioning"
+    (Starting the pod…), and live states everywhere include it.
+  - Nav gains Runs. New Paths can't opt out of the open-problems stage (the M6 checkbox is gone).
+  - Effects with an expression body must not return a value: Chrome's `scrollIntoView` now returns a
+    promise, which React then calls as the cleanup (the debate crashed until it had a block body).
+  - Data sources ends with the S2 / OpenAlex / arXiv attribution line.
 - **2026-12-10 (M5)**
   - Added `CodeEditor`, `EnvConfirm`, `DatasetPicker`; the Implement and Compute patterns; the
     implementation rules.

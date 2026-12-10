@@ -101,6 +101,10 @@ export interface Path {
   concepts: Concept[];
   concept_edges: { src: number; dst: number }[];
   why_not: WhyNot[];
+  parent: { id: string; title: string; status: PathStatus } | null;
+  extension_kind: "frontier" | "deeper" | "weak_concept" | "open_problem" | null;
+  children: { id: string; title: string; status: PathStatus; extension_kind: string | null }[];
+  op_status: "mining" | "ready" | "failed" | null;
 }
 
 export interface PathItem {

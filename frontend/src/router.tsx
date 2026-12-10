@@ -71,6 +71,17 @@ const implementPage = createRoute({
   component: lazyRouteComponent(() => import("./routes/impl/Implement"), "ImplementPage"),
   validateSearch: (s: Record<string, unknown>): { level?: number } => ([1, 2, 3].includes(Number(s.level)) ? { level: Number(s.level) } : {}),
 });
+// The last stage of a path (M6): the Socratic open-problems session.
+const openProblemsPage = createRoute({
+  getParentRoute: () => root,
+  path: "/paths/$pathId/open-problems",
+  component: lazyRouteComponent(() => import("./routes/paths/OpenProblems"), "OpenProblemsPage"),
+});
+const runsPage = createRoute({
+  getParentRoute: () => root,
+  path: "/runs",
+  component: lazyRouteComponent(() => import("./routes/runs/Runs"), "RunsPage"),
+});
 const review = createRoute({
   getParentRoute: () => root,
   path: "/review",
@@ -112,6 +123,8 @@ export const routeTree = root.addChildren([
   read,
   quizPage,
   implementPage,
+  openProblemsPage,
+  runsPage,
   review,
   prefs.addChildren([prefsIndex, providers, roles, dataSources, agents, libraryPrefs, readerPrefs, compute, habit]),
 ]);

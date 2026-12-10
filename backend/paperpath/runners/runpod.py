@@ -1,0 +1,328 @@
+"""RunPod pods over REST v2 (docs/phases/M6.md §1.3), plain httpx.
+
+A run on RunPod is: create a pod (after your confirmation of the cost) → wait for SSH → the SSH runner's
+flow (upload, env, detached run, log, results back) → terminate. Guards that don't need the laptop:
+
+- the pod is named `paperpath-<run_id>`, and that name is saved before the create call;
+- `stopAt` (RunPod stops the pod at that time) and `restarts = {policy: NEVER, terminateOnExit: true}`;
+- the pod's main process is DEADMAN below: it exits at the deadline, when nothing has run for the idle
+  limit, or when a finished run wasn't collected within the grace period; its exit terminates the pod;
+- no persistent volume, so even a stopped pod bills nothing.
+
+The app's own SSH key (`<home>/runpod/id_ed25519`) goes in as the pod's PUBLIC_KEY: your account's SSH keys
+are never read or changed.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+API = "https://api.runpod.io/v2"
+IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
+NAME_PREFIX = "paperpath-"
+DEFAULT_BUDGET = 5.0
+DEFAULT_MONTHLY_CAP = 20.0
+IDLE_S = 15 * 60
+GRACE_S = 10 * 60
+SETUP_S = 15 * 60  # pull, boot, env install before the run's own time limit starts
+_RUN_NAME = re.compile(r"^paperpath-(run|val)-[0-9a-f]{12}$")
+
+# The pod's main process. Its exit terminates the pod (terminateOnExit).
+DEADMAN = r"""
+import glob, os, subprocess, time
+deadline = float(os.environ["PP_DEADLINE"])
+idle = float(os.environ.get("PP_IDLE_S", "900"))
+grace = float(os.environ.get("PP_GRACE_S", "600"))
+base = os.path.expanduser(os.environ.get("PP_BASE", "~/pp"))
+boot = time.time()
+last_busy = boot
+
+
+def wrappers_alive():
+    alive = False
+    for pidf in glob.glob(os.path.join(base, "runs", "*", "wrapper.pid")):
+        d = os.path.dirname(pidf)
+        if os.path.exists(os.path.join(d, "state.json")):
+            continue
+        try:
+            os.kill(int(open(pidf).read().strip()), 0)
+            alive = True
+        except (OSError, ValueError):
+            pass
+    return alive
+
+
+def newest_state_age():
+    states = glob.glob(os.path.join(base, "runs", "*", "state.json"))
+    return min((time.time() - os.path.getmtime(s) for s in states), default=None)
+
+
+def heartbeat_age():
+    try:
+        return time.time() - os.path.getmtime(os.path.join(base, ".heartbeat"))
+    except OSError:
+        return None
+
+
+def why():
+    global last_busy
+    now = time.time()
+    if now >= deadline:
+        return "deadline"
+    busy = wrappers_alive()
+    hb = heartbeat_age()  # the server touches it while it's connected (setup, polling)
+    if busy or (hb is not None and hb < 120):
+        last_busy = now
+    age = newest_state_age()
+    if not busy and age is not None and age > grace:
+        return "not collected"
+    if not busy and now - last_busy > idle:
+        return "idle"
+    return None
+
+
+while True:
+    r = why()
+    if r:
+        print("paperpath dead-man switch: exiting (" + r + "), which terminates this pod", flush=True)
+        subprocess.call(["pkill", "-TERM", "-f", "_pp_remote.py"])
+        break
+    time.sleep(5)
+"""
+
+
+class RunPodError(Exception):
+    """Shown to you as-is."""
+
+
+def api_base() -> str:
+    # dev and tests point this at `paperpath dev fake-runpod`; never honoured outside dev mode
+    if os.environ.get("PAPERPATH_DEV") == "1" and os.environ.get("PAPERPATH_RUNPOD_API"):
+        return os.environ["PAPERPATH_RUNPOD_API"].rstrip("/")
+    return API
+
+
+def remote_dir(pod_id: str) -> str:
+    """The runner folder on the pod (relative to root's home). Dev: a template with {pod} (the fake)."""
+    if os.environ.get("PAPERPATH_DEV") == "1" and os.environ.get("PAPERPATH_RUNPOD_REMOTE_DIR"):
+        return os.environ["PAPERPATH_RUNPOD_REMOTE_DIR"].format(pod=pod_id)
+    return "pp"
+
+
+def pod_name(run_id: str) -> str:
+    n = NAME_PREFIX + run_id
+    if not _RUN_NAME.match(n):
+        raise RunPodError("Bad run id.")
+    return n
+
+
+def is_ours(name: str | None) -> bool:
+    return bool(name and _RUN_NAME.match(name))
+
+
+@dataclass
+class Estimate:
+    gpu_id: str
+    count: int
+    cloud: str
+    price_per_hr: float
+    max_hours: float
+    total: float
+    budget: float
+    month_spent: float
+    monthly_cap: float
+    ok: bool
+    reason: str | None
+
+
+def plan_run(
+    *,
+    price_per_gpu: float,
+    count: int,
+    run_timeout_s: float,
+    budget: float,
+    month_spent: float,
+    monthly_cap: float,
+) -> tuple[float, float, float, str | None]:
+    """→ (price/hr, max hours, worst-case total, refusal reason or None)."""
+    price = round(price_per_gpu * count, 4)
+    if price <= 0:
+        return price, 0, 0, "This GPU has no price for that cloud."
+    want_h = (run_timeout_s + SETUP_S) / 3600
+    max_h = min(want_h, budget / price)
+    total = round(price * max_h, 2)
+    if budget <= 0:
+        return price, 0, 0, "Set a budget above $0 for this run."
+    if max_h * 3600 < SETUP_S + 60:
+        return (
+            price,
+            max_h,
+            total,
+            (
+                f"${budget:.2f} buys {max_h * 60:.0f} minutes of this GPU: not enough to set up and run. Raise the budget or pick a cheaper GPU."
+            ),
+        )
+    if month_spent + total > monthly_cap + 1e-9:
+        return (
+            price,
+            max_h,
+            total,
+            (
+                f"This run could cost up to ${total:.2f}, and ${month_spent:.2f} of this month's ${monthly_cap:.2f} cap is spent. "
+                "Raise the monthly cap in Preferences → Compute, or lower this run's budget."
+            ),
+        )
+    return price, max_h, total, None
+
+
+def deadline_for(max_hours: float, now: datetime | None = None) -> datetime:
+    return (now or datetime.now(UTC)) + timedelta(seconds=math.floor(max_hours * 3600))
+
+
+def cost_of(price_per_hr: float, started: datetime, ended: datetime) -> float:
+    return round(price_per_hr * max(0.0, (ended - started).total_seconds()) / 3600, 4)
+
+
+def month_key(now: datetime | None = None) -> str:
+    return (now or datetime.now(UTC)).strftime("%Y-%m")
+
+
+# ---- the app's own SSH key ---------------------------------------------------------------------------
+def app_key(home: Path) -> Path:
+    d = home / "runpod"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    k = d / "id_ed25519"
+    if not k.exists():
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "paperpath-runpod", "-f", str(k)],
+            check=True,
+        )
+    return k
+
+
+def public_key(home: Path) -> str:
+    return (app_key(home).with_suffix(".pub")).read_text().strip()
+
+
+def known_hosts(home: Path, pod_id: str) -> Path:
+    if not re.match(r"^[A-Za-z0-9_-]{1,64}$", pod_id):
+        raise RunPodError("Bad pod id.")
+    return home / "runpod" / f"known_hosts_{pod_id}"
+
+
+# ---- the API -----------------------------------------------------------------------------------------
+class Client:
+    def __init__(self, key: str, *, base: str | None = None, timeout: float = 30) -> None:
+        if not key:
+            raise RunPodError("Add your RunPod API key in Preferences → Compute first.")
+        self.base = base or api_base()
+        self.http = httpx.AsyncClient(
+            base_url=self.base,
+            timeout=timeout,
+            headers={"Authorization": f"Bearer {key}", "User-Agent": "paperpath"},
+        )
+
+    async def __aenter__(self) -> Client:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        await self.http.aclose()
+
+    async def _req(self, method: str, path: str, **kw: Any) -> Any:
+        try:
+            r = await self.http.request(method, path, **kw)
+        except httpx.HTTPError as e:
+            raise RunPodError(f"Couldn't reach RunPod ({type(e).__name__}). Check your connection.") from None
+        if r.status_code in (401, 403):
+            raise RunPodError(
+                "RunPod refused the API key. Check it in Preferences → Compute (it needs pod and catalog access)."
+            )
+        if r.status_code == 404:
+            return None
+        if r.status_code == 429:
+            raise RunPodError(
+                f"RunPod is limiting requests. Try again in {r.headers.get('Retry-After', 'a few')} seconds."
+            )
+        if r.status_code == 409:
+            raise RunPodError(f"RunPod couldn't do that right now: {_msg(r)}")
+        if r.status_code >= 400:
+            raise RunPodError(f"RunPod answered {r.status_code}: {_msg(r)}")
+        if r.status_code == 204 or not r.content:
+            return {}
+        return r.json()
+
+    async def gpus(self) -> list[dict[str, Any]]:
+        d = await self._req("GET", "/catalog/gpus", params={"product": "POD", "include": "AVAILABILITY"})
+        out = []
+        for g in (d or {}).get("gpus", []):
+            price = g.get("price") or {}
+            out.append({
+                "id": g.get("id"), "name": g.get("name") or g.get("id"), "memory": g.get("memory"),
+                "secure": price.get("secure"), "community": price.get("community"),
+                "max_secure": (g.get("maxCount") or {}).get("secure"),
+                "max_community": (g.get("maxCount") or {}).get("community"),
+                "availability": g.get("availability"),
+            })  # fmt: skip
+        return sorted(out, key=lambda g: g["secure"] or g["community"] or 1e9)
+
+    async def create(
+        self, *, name: str, gpu_id: str, count: int, cloud: str, stop_at: datetime, env: dict[str, str], args: str,
+        image: str = IMAGE, disk_gb: int = 40,
+    ) -> dict[str, Any]:  # fmt: skip
+        body = {
+            "name": name, "image": image, "gpu": {"id": gpu_id, "count": count}, "cloud": cloud, "disk": disk_gb,
+            "env": env, "ports": ["22/tcp"], "startSsh": True, "args": args,
+            "stopAt": stop_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "restarts": {"policy": "NEVER", "terminateOnExit": True},
+        }  # fmt: skip
+        d = await self._req("POST", "/pods", json=body)
+        if not d or not d.get("id"):
+            raise RunPodError("RunPod didn't return a pod.")
+        return dict(d)
+
+    async def get(self, pod_id: str) -> dict[str, Any] | None:
+        d = await self._req("GET", f"/pods/{pod_id}")
+        return dict(d) if d else None
+
+    async def list(self) -> list[dict[str, Any]]:
+        d = await self._req("GET", "/pods")
+        items = d.get("pods", d) if isinstance(d, dict) else d
+        return list(items or [])
+
+    async def terminate(self, pod_id: str) -> None:
+        await self._req("DELETE", f"/pods/{pod_id}")
+
+
+def _msg(r: httpx.Response) -> str:
+    try:
+        j = r.json()
+        return str(j.get("message") or j.get("error") or j)[:300]
+    except ValueError:
+        return r.text[:300]
+
+
+def ssh_of(pod: dict[str, Any]) -> tuple[str, int, str] | None:
+    """(host, port, user) of the pod's direct SSH, once it's up."""
+    d = (pod.get("ssh") or {}).get("direct") or {}
+    if d.get("host") and d.get("port"):
+        return str(d["host"]), int(d["port"]), str(d.get("username") or "root")
+    for p in (pod.get("runtime") or {}).get("ports") or []:
+        if int(p.get("private", 0)) == 22 and p.get("ip") and p.get("public"):
+            return str(p["ip"]), int(p["public"]), "root"
+    return None
+
+
+def pod_args() -> str:
+    """The pod's main command: RunPod's start script (sshd with PUBLIC_KEY) in the background, then DEADMAN."""
+    return (
+        "bash -c '( [ -x /start.sh ] && /start.sh ) >/tmp/start.log 2>&1 & exec python3 -c \"$PP_DEADMAN\"'"
+    )

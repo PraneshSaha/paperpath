@@ -329,9 +329,26 @@ def _dev_fake_model(name: str) -> Model:
             if kind == "tool":
                 return ModelResponse(parts=[ToolCallPart("cite_reading", val)])
             return ModelResponse(parts=[TextPart(val)])
+        if (s := socratic(messages)) is not None:
+            return ModelResponse(parts=[TextPart(s)])
         return ModelResponse(parts=[TextPart("pineapple")])
 
+    def socratic(messages: list[ModelMessage]) -> str | None:
+        """The Socratic opponent (its instructions name the role)."""
+        from paperpath.llm.dev_fakes import socratic_turn
+
+        reqs = [m for m in messages if isinstance(m, ModelRequest)]
+        ins = str(reqs[-1].instructions or "") if reqs else ""
+        if "Socratic opponent" not in ins:
+            return None
+        return socratic_turn(ins, last_user_text(messages))
+
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> Any:
+        if (sv := socratic(messages)) is not None:
+            for word in re.split(r"(?<= )", sv):
+                await asyncio.sleep(0.02)
+                yield word
+            return
         if any(t.name == "cite_reading" for t in info.function_tools):
             kind, val = qa_plan(messages, info)
             if kind == "tool":

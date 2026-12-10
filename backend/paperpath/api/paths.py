@@ -337,6 +337,11 @@ async def finalise(path_id: str, db: DB, rt: RT) -> dict[str, Any]:
         async with db.write() as c:
             fetch = svc.finalise(c, path_id)
             jobs = [queue.enqueue(c, "paper_fetch", {"paper_id": pid}) for pid in fetch]
+            # build step 9, deferred until now (M6): the open problems, hidden until the Socratic stage
+            from paperpath.services import open_problems
+
+            if op_job := open_problems.queue_mining(c, path_id):
+                jobs.append(op_job)
             streak.record(
                 c, "path", streak.POINTS["path_finalised"], f"path:{path_id}:finalised", path_id=path_id
             )
@@ -348,7 +353,7 @@ async def finalise(path_id: str, db: DB, rt: RT) -> dict[str, Any]:
         rt.worker.notify()
     rt.bus.publish("path.status", path_id=path_id, status="active")
     _changed(rt, path_id)
-    return {"status": "active", "downloads": len(jobs), "jobs": jobs}
+    return {"status": "active", "downloads": len(fetch), "jobs": jobs}
 
 
 class PathPatch(BaseModel):

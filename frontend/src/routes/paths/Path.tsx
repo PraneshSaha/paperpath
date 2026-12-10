@@ -16,6 +16,7 @@ import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode } from "../../lib/paths";
 import { NODE_STATUS_LABEL, quiz as quizApi } from "../../lib/learn";
+import { openProblems, type ExtendKind } from "../../lib/openProblems";
 import { cn } from "../../lib/utils";
 import { BuildProgress } from "./NewPath";
 import { CitationGraph, ConceptMap, SpineGraph } from "./graphs/Graphs";
@@ -90,9 +91,7 @@ function PathView({ p }: { p: Path }) {
         </div>
         {built && (
           <Toolbar>
-            <Button disabled title="Extensions (fresh papers, deeper stages, open problems) arrive in M6">
-              Extend…
-            </Button>
+            {p.status === "active" && <ExtendMenu p={p} />}
             <Button onClick={() => setRebuild(true)}>Rebuild</Button>
             {draft && <Button onClick={() => setAdding(true)}>Add paper</Button>}
             {p.status === "active" && (
@@ -123,6 +122,7 @@ function PathView({ p }: { p: Path }) {
 
       {!built && <BuildProgress id={p.id} onOpen={() => undefined} />}
 
+      {(p.parent || p.children.length > 0) && <Lineage p={p} />}
       {built && draft && <DraftBanner p={p} sel={node} />}
       {built && p.status === "active" && <RequirePass p={p} />}
 
@@ -153,6 +153,7 @@ function PathView({ p }: { p: Path }) {
                   {view === "concept" && <ConceptMap path={p} sel={sel} onConcept={(id) => openConcept({ id })} />}
                 </div>
               )}
+              {p.status === "active" && <LastStage p={p} />}
               <WhyNot p={p} />
             </div>
             {node && <Detail p={p} n={node} />}
@@ -490,5 +491,116 @@ function AddPaper({ p, open, onOpenChange }: { p: Path; open: boolean; onOpenCha
         </ul>
       </div>
     </Drawer>
+  );
+}
+
+const EXT_LABEL: Record<string, string> = { frontier: "newer papers", deeper: "a deeper stage", weak_concept: "a weak concept", open_problem: "an open problem" };
+
+function Lineage({ p }: { p: Path }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted" data-testid="lineage">
+      {p.parent && (
+        <span>
+          Extended from{" "}
+          <Link to="/paths/$pathId" params={{ pathId: p.parent.id }} className="text-accent hover:underline">
+            {p.parent.title}
+          </Link>
+          {p.extension_kind ? ` · ${EXT_LABEL[p.extension_kind] ?? p.extension_kind}` : ""}
+        </span>
+      )}
+      {p.children.length > 0 && (
+        <span>
+          Extensions:{" "}
+          {p.children.map((c, i) => (
+            <span key={c.id}>
+              {i > 0 && " · "}
+              <Link to="/paths/$pathId" params={{ pathId: c.id }} className="text-accent hover:underline" data-testid="child-path">
+                {c.title || "Building…"}
+              </Link>
+            </span>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Extend…: a child path through the usual builder (docs/phases/M6.md §1.6). */
+function ExtendMenu({ p }: { p: Path }) {
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const qc = useQueryClient();
+  const [pick, setPick] = useState<null | "deeper" | "weak_concept">(null);
+  const go = useMutation({
+    mutationFn: ({ kind, ref }: { kind: ExtendKind; ref?: string }) => openProblems.extend(p.id, kind, ref),
+    onSuccess: (r) => {
+      setPick(null);
+      void qc.invalidateQueries({ queryKey: ["paths"] });
+      void qc.invalidateQueries({ queryKey: ["path", p.id] });
+      toast(`Building “${r.topic}”`);
+      void navigate({ to: "/paths/$pathId", params: { pathId: r.id } });
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : String(e)),
+  });
+  const weak = [...p.concepts].filter((c) => c.mastery != null).sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1));
+  const concepts = weak.length ? weak : p.concepts;
+  return (
+    <>
+      <Menu label="Extend" trigger="Extend…" width={280} buttonProps={{ disabled: go.isPending, "data-testid": "extend" } as never}>
+        {(close) => (
+          <>
+            <MenuItem hint="last 12 months" onSelect={() => (close(), go.mutate({ kind: "frontier" }))}>
+              Fresh papers on this topic
+            </MenuItem>
+            <MenuItem onSelect={() => (close(), setPick("deeper"))}>Go deeper on a stage…</MenuItem>
+            <MenuItem onSelect={() => (close(), setPick("weak_concept"))} disabled={!p.concepts.length}>
+              A concept you're weak on…
+            </MenuItem>
+            <MenuItem onSelect={() => (close(), void navigate({ to: "/paths/$pathId/open-problems", params: { pathId: p.id } }))} hint="after the debate">
+              From an open problem
+            </MenuItem>
+          </>
+        )}
+      </Menu>
+      <Drawer open={pick !== null} onOpenChange={(v) => !v && setPick(null)} title={pick === "deeper" ? "Go deeper on which stage?" : "Which concept?"}>
+        <div className="flex flex-col gap-1.5" data-testid="extend-pick">
+          {pick === "deeper" &&
+            p.stages.map((s, i) => (
+              <Button key={i} variant="ghost" className="justify-start" onClick={() => go.mutate({ kind: "deeper", ref: String(i) })} disabled={go.isPending}>
+                Stage {i + 1}: {s.title}
+              </Button>
+            ))}
+          {pick === "weak_concept" &&
+            concepts.slice(0, 12).map((c) => (
+              <Button key={c.id} variant="ghost" className="justify-start" onClick={() => go.mutate({ kind: "weak_concept", ref: String(c.id) })} disabled={go.isPending}>
+                {c.name}
+                {c.mastery != null && <span className="ml-auto text-[12px] tabular-nums text-muted">{Math.round(c.mastery * 100)}%</span>}
+              </Button>
+            ))}
+        </div>
+      </Drawer>
+    </>
+  );
+}
+
+/** The path's last stage: the open-problems debate (unlocks when every spine paper is done). */
+function LastStage({ p }: { p: Path }) {
+  const spine = p.nodes.filter((n) => n.spine);
+  const left = spine.filter((n) => n.status !== "done" && n.status !== "needs_review").length;
+  return (
+    <Card data-testid="last-stage">
+      <CardHeader
+        title={`Stage ${p.stages.length + 1}: Open problems`}
+        badges={left ? <Pill>{left} spine paper{left === 1 ? "" : "s"} to go</Pill> : <Pill tone="acc">open</Pill>}
+      />
+      <p className="text-[13.5px] text-muted">
+        Say what is still unsolved and why, defend it against a Socratic opponent, then see the problems the papers themselves name. 15 points.
+      </p>
+      <Toolbar>
+        <Link to="/paths/$pathId/open-problems" params={{ pathId: p.id }} className="text-[13px] text-accent hover:underline" data-testid="last-stage-link">
+          {left ? "See what's waiting" : "Start the open-problems stage →"}
+        </Link>
+      </Toolbar>
+    </Card>
   );
 }

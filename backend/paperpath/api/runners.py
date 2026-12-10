@@ -1,0 +1,176 @@
+"""Runners (docs/phases/M6.md §1.1–1.3, §1.7): SSH hosts, RunPod settings and spend, the runner an exercise
+uses, the RunPod cost confirmation, the orphan sweep, and the list of every run.
+
+The RunPod API key is write-only: it goes to the OS keyring and only a masked hint comes back.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from paperpath.api.deps import RT
+from paperpath.services import impl, remote_runs
+
+router = APIRouter(tags=["runners"])
+
+
+class _Err:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
+        if isinstance(e, impl.ImplError):
+            raise HTTPException(e.status, str(e)) from None
+
+
+@router.get("/runners")
+async def runners(rt: RT) -> dict[str, Any]:
+    with rt.db.read() as c:
+        return {"runners": remote_runs.runner_list(c), "runpod": remote_runs.runpod_settings(c)}
+
+
+class SshIn(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    host: str = Field(min_length=1, max_length=253)
+    user: str | None = Field(default=None, max_length=64)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    key_path: str | None = Field(default=None, max_length=500)
+    remote_dir: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/runners/ssh", status_code=201)
+async def add_ssh(body: SshIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            rid = remote_runs.add_ssh(c, body.model_dump())
+            return remote_runs.runner_row(c, rid) | {"secret_ref": None}
+
+
+class SshPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    host: str | None = Field(default=None, max_length=253)
+    user: str | None = Field(default=None, max_length=64)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    key_path: str | None = Field(default=None, max_length=500)
+    remote_dir: str | None = Field(default=None, max_length=200)
+
+
+@router.patch("/runners/{runner_id}")
+async def update(runner_id: str, body: SshPatch, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.update_ssh(c, runner_id, body.model_dump(exclude_unset=True))
+            return remote_runs.runner_row(c, runner_id) | {"secret_ref": None}
+
+
+@router.delete("/runners/{runner_id}")
+async def remove(runner_id: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            return {"result": remote_runs.remove_runner(c, runner_id)}
+
+
+@router.post("/runners/{runner_id}/default")
+async def make_default(runner_id: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.set_default(c, runner_id)
+    return {"ok": True}
+
+
+@router.post("/runners/{runner_id}/test")
+async def test(runner_id: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        return await remote_runs.test_runner(rt.db, rt.settings.home, runner_id)
+
+
+class RunpodIn(BaseModel):
+    api_key: str | None = Field(default=None, max_length=300)
+    gpu_id: str | None = Field(default=None, max_length=120)
+    count: int | None = Field(default=None, ge=1, le=8)
+    cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
+    budget: float | None = None
+    monthly_cap: float | None = None
+
+
+@router.put("/runners/runpod")
+async def save_runpod(body: RunpodIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.save_runpod(c, body.model_dump())
+            return remote_runs.runpod_settings(c)
+
+
+@router.get("/runners/runpod/gpus")
+async def gpus(rt: RT) -> dict[str, Any]:
+    from paperpath.runners import runpod
+    from paperpath.services import secrets
+
+    try:
+        async with runpod.Client(secrets.get_secret(remote_runs.SECRET_RUNPOD) or "") as cl:
+            return {"gpus": await cl.gpus()}
+    except runpod.RunPodError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@router.post("/runners/runpod/sweep")
+async def sweep(rt: RT) -> dict[str, Any]:
+    mgr: impl.Manager = rt.parts["impl"]
+    return await mgr.remote.sweep_orphans()
+
+
+class RunnerChoice(BaseModel):
+    runner_id: str | None = Field(default=None, max_length=40)
+
+
+@router.put("/impl/levels/{level_id}/runner")
+async def choose(level_id: str, body: RunnerChoice, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.set_workspace_runner(c, level_id, body.runner_id)
+            lv = impl._ctx(c, level_id)
+            return impl._runner_brief(c, lv["workspace_id"])
+
+
+class EstimateIn(BaseModel):
+    gpu_id: str | None = Field(default=None, max_length=120)
+    count: int | None = Field(default=None, ge=1, le=8)
+    cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
+    budget: float | None = Field(default=None, gt=0, le=500)
+
+
+@router.post("/impl/levels/{level_id}/runpod-estimate")
+async def runpod_estimate(level_id: str, body: EstimateIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        return await remote_runs.estimate(rt.db, level_id, body.model_dump(exclude_none=True))
+
+
+@router.get("/runs")
+async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
+    """Every run on every runner, newest first, with the paper and level it belongs to."""
+    limit = max(1, min(500, limit))
+    with rt.db.read() as c:
+        rows = c.execute(
+            "SELECT r.id, l.level, l.title, p.title, n.id, n.path_id, rn.name, rn.kind FROM impl_runs r "
+            "JOIN impl_levels l ON l.id = r.level_id JOIN impl_exercises e ON e.id = l.exercise_id "
+            "JOIN path_nodes n ON n.id = e.path_node_id LEFT JOIN papers p ON p.id = n.paper_id "
+            "LEFT JOIN runners rn ON rn.id = r.runner_id WHERE r.kind IN ('tests','train') "
+            "ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        out = []
+        for rid, level, ltitle, ptitle, node_id, path_id, rname, rkind in rows:
+            run = impl.run_row(c, rid)
+            res = run.get("result") or {}
+            out.append({
+                "id": rid, "kind": run["kind"], "status": run["status"], "level": level, "level_title": ltitle,
+                "paper_title": ptitle, "node_id": node_id, "path_id": path_id, "runner": rname, "runner_kind": rkind,
+                "created_at": run["created_at"], "started_at": run["started_at"], "ended_at": run["ended_at"],
+                "seconds": res.get("seconds"), "passed": res.get("passed"), "total": res.get("total"),
+                "cost_actual": run["cost_actual"], "cost_estimate": run["cost_estimate"], "remote": run["remote"],
+            })  # fmt: skip
+        spent = remote_runs.month_spent(c)
+    return {"runs": out, "month_spent": spent}

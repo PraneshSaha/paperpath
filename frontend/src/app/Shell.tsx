@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Home, Layers, Library, Plus, Settings, Waypoints } from "lucide-react";
+import { BookOpen, Cpu, Home, Layers, Library, Plus, Settings, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
@@ -15,6 +15,7 @@ const NAV = [
   { to: "/paths", label: "Paths", icon: Waypoints },
   { to: "/library", label: "Library", icon: Library },
   { to: "/review", label: "Review", icon: Layers },
+  { to: "/runs", label: "Runs", icon: Cpu },
   { to: "/preferences", label: "Preferences", icon: Settings },
 ] as const;
 

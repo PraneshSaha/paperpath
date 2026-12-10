@@ -9,6 +9,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { DatasetPicker } from "../../components/impl/DatasetPicker";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
+import { RemoteStatus, RunnerPicker, RunpodConfirmDrawer } from "../../components/impl/RunnerPicker";
 import { PaperSteps } from "../../components/path/PaperSteps";
 import { BusyPill, Pill } from "../../components/ui/pill";
 import { Button } from "../../components/ui/button";
@@ -30,6 +31,7 @@ import {
   type ImplNode,
   type Level,
   type Run,
+  type RunpodConfirm,
   type TestResult,
 } from "../../lib/impl";
 import { cn } from "../../lib/utils";
@@ -254,7 +256,8 @@ function Workspace({ lv }: { lv: Level }) {
   const [runId, setRunId] = useState<string | null>(lv.last_run?.id ?? null);
   const [run, setRun] = useState<Run | null>(lv.last_run);
   const [log, setLog] = useLiveLog({ run_id: runId });
-  const running = run?.status === "running" || run?.status === "queued";
+  const running = run?.status === "running" || run?.status === "queued" || run?.status === "provisioning";
+  const [confirmKind, setConfirmKind] = useState<"tests" | "train" | null>(null);
 
   useEffect(() => setFile((f) => pickFile(lv.files, f)), [lv.files]);
   // a finished run (from SSE) refreshes the run, its log and the level (points, passed)
@@ -262,11 +265,14 @@ function Workspace({ lv }: { lv: Level }) {
     if (!runId) return;
     let live = true;
     const load = () =>
-      impl.getRun(runId).then((r) => {
-        if (!live) return;
-        setRun(r);
-        if (r.log && r.status !== "running" && r.status !== "queued") setLog(r.log);
-      });
+      impl
+        .getRun(runId)
+        .then((r) => {
+          if (!live) return;
+          setRun(r);
+          if (r.log && !["running", "queued", "provisioning"].includes(r.status)) setLog(r.log);
+        })
+        .catch(() => undefined); // the server is restarting: the next tick (or the SSE reconnect) tries again
     void load();
     const t = setInterval(() => void load(), running ? 3000 : 60000);
     return () => {
@@ -276,11 +282,12 @@ function Workspace({ lv }: { lv: Level }) {
   }, [runId, running, lv.last_run?.id, lv.last_run?.status]);
 
   const start = useMutation({
-    mutationFn: async (kind: "tests" | "train") => {
+    mutationFn: async ({ kind, confirm }: { kind: "tests" | "train"; confirm?: RunpodConfirm }) => {
       await save.flushAll();
-      return impl.run(lv.id, kind);
+      return impl.run(lv.id, kind, confirm);
     },
-    onSuccess: (r, kind) => {
+    onSuccess: (r, { kind }) => {
+      setConfirmKind(null);
       setLog([]);
       setRunId(r.run_id);
       setRun({ id: r.run_id, workspace_id: lv.workspace_id, level: lv.level, status: "queued", kind, result: null, created_at: "" });
@@ -289,6 +296,8 @@ function Workspace({ lv }: { lv: Level }) {
     onError: (e) => toast(e instanceof Error ? e.message : String(e)),
   });
   const stop = useMutation({ mutationFn: () => impl.stop(runId!) });
+  // a RunPod run always goes through the cost confirmation first
+  const go = (kind: "tests" | "train") => (lv.runner.kind === "runpod" ? setConfirmKind(kind) : start.mutate({ kind }));
   const reset = useMutation({
     mutationFn: (p: string) => impl.reset(lv.id, p),
     onSuccess: (r) => {
@@ -324,9 +333,8 @@ function Workspace({ lv }: { lv: Level }) {
             {lv.subset ? `${lv.dataset?.name ?? "Dataset"} · ${lv.subset.n_samples} samples` : "Pick a dataset subset"}
           </Button>
         )}
-        <span className="runner-chip" title="SSH and RunPod runners arrive in M6" data-testid="runner">
-          Runner: Local{lv.env?.status === "ready" ? "" : " (no env)"}
-        </span>
+        <RunnerPicker lv={lv} disabled={running} />
+        <RemoteStatus run={run} />
         {save.state !== "idle" && (
           <span className={cn("text-[12px]", save.state === "error" ? "text-bad" : "text-muted")} data-testid="save-state" title={save.error ?? undefined}>
             {save.state === "saving" ? "Saving…" : save.state === "saved" ? "Saved" : "Not saved"}
@@ -339,16 +347,19 @@ function Workspace({ lv }: { lv: Level }) {
         ) : (
           <>
             {lv.level === 3 && (
-              <Button size="sm" variant="default" onClick={() => start.mutate("train")} disabled={start.isPending || needsSubset} data-testid="train">
+              <Button size="sm" variant="default" onClick={() => go("train")} disabled={start.isPending || needsSubset} data-testid="train">
                 Train
               </Button>
             )}
-            <Button size="sm" onClick={() => start.mutate("tests")} disabled={start.isPending || needsSubset} data-testid="run-tests">
+            <Button size="sm" onClick={() => go("tests")} disabled={start.isPending || needsSubset} data-testid="run-tests">
               <Play size={13} aria-hidden /> Run tests
             </Button>
           </>
         )}
       </div>
+      {confirmKind && (
+        <RunpodConfirmDrawer lv={lv} kind={confirmKind} busy={start.isPending} onClose={() => setConfirmKind(null)} onConfirm={(c) => start.mutate({ kind: confirmKind, confirm: c })} />
+      )}
       <div className="impl">
         <Spec lv={lv} />
         <div className="editor">
@@ -458,7 +469,8 @@ function Spec({ lv }: { lv: Level }) {
         Points: {lv.points}
         {lv.passed ? ` · earned ${lv.points_awarded}` : lv.solution_seen ? " · half (solution shown)" : ""}
         <br />
-        Runs on your machine in a fresh folder with no API keys in its environment. It isn't a security sandbox: read code before you run it.
+        Runs {lv.runner.kind === "local" ? "on your machine" : lv.runner.kind === "runpod" ? "on a rented RunPod machine" : `on ${lv.runner.name}`} in a fresh folder with no API
+        keys in its environment. It isn't a security sandbox: read code before you run it.
       </div>
     </div>
   );
@@ -490,11 +502,12 @@ function TestsPanel({
     );
   return (
     <div className="flex flex-col" data-testid="tests-panel">
+      {run.status === "provisioning" && <BusyPill>Starting the pod…</BusyPill>}
       {(run.status === "running" || run.status === "queued") && !tests.length && <BusyPill>Running pytest…</BusyPill>}
       {tests.map((t) => (
         <TestRow key={t.id} t={t} lv={lv} onExplained={onExplained} />
       ))}
-      {summary && run.status !== "running" && run.status !== "queued" && (
+      {summary && !["running", "queued", "provisioning"].includes(run.status) && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px]">
           <span data-testid="run-summary" data-tone={summary.tone}>
             <Pill tone={summary.tone}>{summary.text}</Pill>

@@ -635,6 +635,91 @@ def impl_hint(text: str) -> dict[str, Any]:
     }
 
 
+# ---- open problems and the Socratic stage (M6) ------------------------------------------------------
+_OP_BANK = [
+    (
+        "small",
+        "Small objects are still detected far less reliably than large ones.",
+        "Each downsampling step throws away the fine detail a small object is made of, and feature pyramids only partly restore it.",
+    ),
+    (
+        "domain",
+        "Detectors lose much of their accuracy under domain shift (new cameras, weather, styles).",
+        "Training sets cover few conditions, and boxes for a new domain are costly to label.",
+    ),
+    (
+        "real-time",
+        "Accurate detection in real time on small devices is unsolved.",
+        "The best detectors spend most of their compute on dense features and many proposals.",
+    ),
+    (
+        "rare",
+        "Rare (long-tail) classes are missed or confused with common ones.",
+        "A handful of examples per class can't shape good features, and the loss is dominated by frequent classes.",
+    ),
+    (
+        "open-vocabulary",
+        "Detecting classes never labelled in training (open vocabulary) is still weak.",
+        "Region features and language embeddings are aligned only loosely, so new classes are recalled poorly.",
+    ),
+]
+
+
+def open_problems(text: str) -> dict[str, Any]:
+    """Four sourced problems, citing the given keys: frontier papers attack them, surveys state them."""
+    keys = re.findall(r'note="(P\d+): (\w+) paper', text)
+    srcs = [k for k, kind in keys if kind != "frontier"] or [k for k, _ in keys] or ["P1"]
+    front = [k for k, kind in keys if kind == "frontier"]
+    out = []
+    for i, (_tag, st, why) in enumerate(_OP_BANK[:4]):
+        out.append({"statement": st, "why_hard": why, "sources": [srcs[i % len(srcs)]],
+                    "attacked_by": front[i % len(front): i % len(front) + 1] if front else []})  # fmt: skip
+    return {"problems": out}
+
+
+_TOUCH = {1: ("small", "tiny", "resolution"), 2: ("domain", "shift", "weather", "camera"),
+          3: ("real-time", "real time", "phone", "edge", "fast", "speed"), 4: ("rare", "long-tail", "long tail", "few examples")}  # fmt: skip
+
+
+def socratic_assessment(text: str) -> dict[str, Any]:
+    learner = " ".join(re.findall(r"^Learner: (.*)$", text, re.M)).lower()
+    touched = [n for n, words in _TOUCH.items() if any(w in learner for w in words)]
+    cov = min(5, 1 + len(touched))
+    depth = 4 if "because" in learner else 2
+    ev = 3 if any(w in learner for w in ("fpn", "pyramid", "paper", "faster r-cnn", "yolo")) else 2
+    cal = 4 if any(w in learner for w in ("not sure", "don't know", "i think", "probably")) else 3
+    mis = ["Treats small-object detection as solved by feature pyramids."] if "solved" in learner else []
+    return {
+        "coverage": {"score": cov, "why": f"You found {len(touched)} of the 4 sourced problems."},
+        "depth": {"score": depth, "why": "You explained causes." if depth > 2 else "You named problems more than you explained them."},
+        "evidence": {"score": ev, "why": "You used the path's papers." if ev > 2 else "Few claims leaned on the papers you read."},
+        "calibration": {"score": cal, "why": "You said where you were unsure." if cal > 3 else "Confident throughout, even on thin evidence."},
+        "originality": {"score": 2, "why": "Mostly the expected problems."},
+        "verdict": f"A {'solid' if cov >= 3 else 'partial'} map of what is open. Read the sourced list next, starting with the ones you missed.",
+        "misconceptions": mis, "missed": [n for n in _TOUCH if n not in touched],
+    }  # fmt: skip
+
+
+def socratic_turn(instructions: str, user: str) -> str:
+    """The dev opponent: one challenge per turn, a wrap-up on the closing turn."""
+    m = re.search(r"This is (?:the last turn \()?turn (\d+)|\((\d+) of at most", instructions)
+    n = int(next(g for g in (m.groups() if m else ()) if g) if m else 1)
+    if "This is the last turn" in instructions:
+        return ("**Wrapping up.** You argued the small-object problem well and tied it to downsampling. "
+                "Think more about what changes when the test data looks nothing like the training data. "
+                "The assessment and the sourced list come next.")  # fmt: skip
+    qs = [
+        "You say small objects are hard. *Feature pyramid networks* add high-resolution features with semantics from above. What does that **not** fix?",
+        "Suppose the detector is retrained on a new camera with only 50 labelled images. Which of your problems gets worse, and why?",
+        "*Faster R-CNN* made proposals nearly free. So where does the time still go on a phone, and is that an open problem or an engineering one?",
+        "Which of the problems you named would you bet is solved in five years, and which not? What evidence from the path decides it?",
+        "If a class has three training examples, what exactly goes wrong in the classifier head? Is more data the only fix?",
+        "You haven't said anything about classes never seen in training. Is that a different problem from rare classes?",
+        "Pick your weakest claim so far. What would convince you it's wrong?",
+    ]  # fmt: skip
+    return f"**Turn {n}.** " + qs[(n - 1) % len(qs)]
+
+
 HANDLERS = {
     "TopicSpecOut": topic,
     "ConceptBatch": concepts,
@@ -645,4 +730,6 @@ HANDLERS = {
     "ReviewGrade": review_grade,
     "ImplLevelOut": impl_level,
     "ImplHintOut": impl_hint,
+    "OpenProblemsOut": open_problems,
+    "SocraticAssessment": socratic_assessment,
 }

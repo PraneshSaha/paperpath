@@ -258,6 +258,22 @@ def dev_seed_habit(days: Annotated[int, typer.Option("--days", min=7, max=400)] 
     typer.echo(f"seeded {days} days: streak {out['streak']['current']}, today's goal {out['goal']}")
 
 
+@dev_app.command("fake-runpod")
+def dev_fake_runpod(
+    sshd_dir: Annotated[
+        Path, typer.Argument(help="Folder of a running test sshd (tests/backend/fixtures/sshd.py)")
+    ],
+    pods_dir: Annotated[Path, typer.Argument(help="Where the fake pods' folders go")],
+    port: Annotated[int, typer.Option("--port")] = 7990,
+) -> None:
+    """A local stand-in for RunPod's REST v2 API (pods are the test sshd). Never talks to RunPod."""
+    from paperpath.runners import fake_runpod
+
+    pods_dir.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"fake RunPod on http://127.0.0.1:{port}/v2 (key {fake_runpod.KEY})")
+    fake_runpod.serve(port, sshd_dir.resolve(), str(pods_dir.resolve() / "{pod}"))
+
+
 remind_app = typer.Typer(no_args_is_help=True, help="Daily reminder outside the browser (launchd / cron).")
 app.add_typer(remind_app, name="remind")
 LAUNCHD_LABEL = "dev.paperpath.remind"

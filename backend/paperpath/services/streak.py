@@ -30,7 +30,7 @@ PLATEAU_NEAR = 0.9  # … and the goal is within 10% of the ceiling: hold
 FREEZE_EVERY = 7
 FREEZE_MAX = 2
 
-POINTS = {"read_minute": 1.0, "review": 0.5, "path_finalised": 2.0, "note": 1.0}
+POINTS = {"read_minute": 1.0, "review": 0.5, "path_finalised": 2.0, "note": 1.0, "open_problems": 15.0}
 DAILY_CAPS = {"review": 15.0, "note": 5.0}
 KIND_LABEL = {
     "read": "Reading",
@@ -39,6 +39,7 @@ KIND_LABEL = {
     "note": "Notes",
     "path": "Paths",
     "impl": "Implementation",
+    "open_problems": "Open problems",
 }
 IMPL_POINTS = {1: 4.0, 2: 6.0, 3: 10.0}  # a level's tests all passing, once; half when assisted
 
@@ -355,6 +356,13 @@ def summary(c: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
                 if "impl" in by_kind
                 else "Implementation",
                 "points": round(by_kind["impl"]["points"], 1) if "impl" in by_kind else None,
+            },
+            {
+                "kind": "open_problems",
+                "label": "Open problems",
+                "points": round(by_kind["open_problems"]["points"], 1)
+                if "open_problems" in by_kind
+                else None,
             },
             {
                 "kind": "path",
