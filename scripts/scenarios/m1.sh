@@ -5,6 +5,7 @@
 #        SERVE (script that starts the server on :7911, for the restart check).
 set -u
 source "${0:A:h}/lib.sh"
+REPO=${0:A:h:h:h}
 SEC=${1:?section}
 : ${FIX:?} ${PDFS:?}
 
@@ -58,7 +59,7 @@ S)  # scenario files (outside the repo)
   printf 'just some text\n' > $FIX/folder/readme.txt
   printf 'not a pdf at all\n' > $FIX/bad/notes.pdf
   { printf '%%PDF-1.7\n'; head -c 4000 /dev/urandom; } > $FIX/bad/corrupt.pdf
-  cd /Users/praneshsaha/paper_reading_habit && uv run python - $FIX/new-paper.pdf <<'PY'
+  cd "$REPO" && uv run python - $FIX/new-paper.pdf <<'PY'
 import sys
 from reportlab.pdfgen import canvas
 c = canvas.Canvas(sys.argv[1]); c.setFont("Helvetica-Bold", 18); c.drawString(72, 740, "A Watched Folder Paper About Anchor Boxes")
@@ -378,7 +379,7 @@ E)
   fid=$(curl -s -H "x-paperpath-token: $TOK" http://127.0.0.1:7911/api/papers/$pid/reader | python3 -c 'import json,sys; print(json.load(sys.stdin)["file"]["id"])')
   curl -s "http://127.0.0.1:7911/api/files/$fid/annotated.pdf?t=$TOK" -o $FIX/exported.pdf
   n_live=$(curl -s -H "x-paperpath-token: $TOK" http://127.0.0.1:7911/api/papers/$pid/annotations | python3 -c 'import json,sys; a=json.load(sys.stdin); print(len([x for x in a if not x["is_orphaned"]]))')
-  out=$(cd /Users/praneshsaha/paper_reading_habit && uv run python -c "
+  out=$(cd "$REPO" && uv run python -c "
 from pathlib import Path; from paperpath.services.export import read_back
 r = read_back(Path('$FIX/exported.pdf')); print(r)")
   head4=$(head -c 4 $FIX/exported.pdf)
