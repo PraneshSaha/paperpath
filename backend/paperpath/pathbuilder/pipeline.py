@@ -94,7 +94,8 @@ class WebScout:
 
     run: Callable[[PathBuildDeps], Awaitable[WebScoutOut]] | None = None
     reason: str = "web search is off"
-    provider: str = ""
+    provider: str = ""  # "name (model)" of the provider that searches
+    for_routed: str = ""  # set when it searches for the path builder's provider, which can't
 
 
 class PathBuild:
@@ -351,7 +352,12 @@ class PathBuild:
                 None,
             )
         papers = [p.model_dump() for p in out.papers if p.title.strip()][:15]
-        r = {"papers": papers, "note": out.note.strip()[:300], "provider": self.web.provider}
+        r = {
+            "papers": papers,
+            "note": out.note.strip()[:300],
+            "provider": self.web.provider,
+            "for": self.web.for_routed,
+        }
         return _web_detail(r), r
 
     # ---- 2. seeds -------------------------------------------------------------------------------
@@ -725,7 +731,12 @@ def _src(s: Scholar) -> str:
 
 def _web_detail(r: dict[str, Any]) -> str:
     papers = r.get("papers") or []
-    head = f"{r.get('provider') or 'The model'} searched the web: {len(papers)} papers recommended"
+    who = r.get("provider") or "The model"
+    if r.get("for"):
+        who += f" searched the web for {r['for']}, which can't"
+    else:
+        who += " searched the web"
+    head = f"{who}: {len(papers)} paper{'' if len(papers) == 1 else 's'} recommended"
     lines = [head + (f". {r['note']}" if r.get("note") else "")]
     lines += [f"· {p['title'][:70]}" + (f" ({p['year']})" if p.get("year") else "") for p in papers[:5]]
     if len(papers) > 5:

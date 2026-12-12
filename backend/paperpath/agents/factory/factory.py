@@ -246,6 +246,10 @@ class AgentFactory:
         fn = getattr(self.router, "web_search", None)
         return fn(self.definition(agent_id).meta.role) if fn is not None else None
 
+    def model_for(self, provider_id: str) -> Model:
+        """A specific provider's model (the web step's fallback provider), from the router."""
+        return self.router.model_for(provider_id)  # type: ignore[attr-defined, no-any-return]
+
     @asynccontextmanager
     async def run_stream(
         self, agent_id: str, deps: BaseDeps, *, model: Model | None = None, provider_id: str | None = None

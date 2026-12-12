@@ -34,9 +34,11 @@ async def write_settings(body: dict[str, Any], db: DB) -> dict[str, Any]:
 
 
 class WebSearchOut(BaseModel):
-    available: bool  # the path builder's provider has its own web search
-    provider: str = ""
+    available: bool  # some provider you added can run the path builder's web search
+    provider: str = ""  # the provider that searches (or the routed one, when none can)
     model: str = ""
+    fallback: bool = False  # the routed provider can't search, so `provider` searches for it
+    routed: str = ""  # "name (model)" routed to the path builder
 
 
 class DataSourcesOut(BaseModel):
@@ -63,7 +65,13 @@ async def read_data_sources(db: DB, rt: RT) -> DataSourcesOut:
         s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)),
         openalex_email=email,
         path_web_search=web_on,
-        web_search=WebSearchOut(available=info.available, provider=info.provider, model=info.model)
+        web_search=WebSearchOut(
+            available=info.available,
+            provider=info.provider,
+            model=info.model,
+            fallback=info.fallback,
+            routed=info.routed,
+        )
         if info is not None
         else WebSearchOut(available=False),
     )

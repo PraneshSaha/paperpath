@@ -106,17 +106,29 @@ W)  # the fake planner reports a web search, like DeepSeek's deepseek-flash or a
   OL=$(apiSh POST /providers "{\"kind\":\"ollama\",\"model\":\"$OLLAMA_MODEL\",\"name\":\"Ollama\"}" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
   apiSh PUT /routing "{\"path_builder\": \"$OL\"}" >/dev/null
   go /preferences/data-sources; sleep 1.5
-  check W9 "routed to Ollama: the card says this provider has no web search, so the step is skipped" '
+  check W9 "routed to Ollama (no web search): the card says the Fake planner you also added runs the search for it" '
     const t = norm((await waitFor(()=>webCard())).innerText);
-    return [/on · provider can.t search/.test(t) && /Ollama \('"$OLLAMA_MODEL"'\) has no web search, so this step is skipped/.test(t), t.slice(0,240)];'
-  $AB scrollintoview '[aria-labelledby="web-h"]' >/dev/null 2>&1; shot W5-data-sources-ollama
+    return [/on · Fake planner/.test(t) && /Ollama \('"$OLLAMA_MODEL"'\) builds the path but has no web search, so Fake planner \(planner\) runs the search/.test(t), t.slice(0,260)];'
+  $AB scrollintoview '[aria-labelledby="web-h"]' >/dev/null 2>&1; shot W5-data-sources-fallback
+  # a fake provider without web search builds the path; the Fake planner searches for it
+  NW=$(apiSh POST /providers '{"kind":"api","provider":"test","model":"planner-no-web","name":"Fake no-web"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+  apiSh PUT /routing "{\"path_builder\": \"$NW\"}" >/dev/null
+  buildTopic "R-CNN detectors" 90
+  check W10 "a build on a provider without web search: the Fake planner searched the web for it, and the log says so" '
+    const t = stepTxt("web"); return [/Fake planner \(planner\) searched the web for Fake no-web \(planner-no-web\), which can.t: 4 papers recommended/.test(t), t.slice(0,200)];'
+  FP=$(sql "select id from providers where name='Fake planner'")
+  WS=$(sql "select provider_id from agent_runs where agent='path_web_scout' order by created_at desc, rowid desc limit 1")
+  OTHER=$(sql "select group_concat(distinct provider_id) from (select provider_id from agent_runs where agent in ('path_intent','path_concepts','path_pedagogy') order by created_at desc, rowid desc limit 3)")
+  shcheck W11 "the search ran on the Fake planner; the topic, concept and pedagogy steps on the routed provider" \
+    $([ "$WS" = "$FP" -a "$OTHER" = "$NW" ] && echo 1 || echo 0) "web scout on $WS (Fake planner $FP); others on $OTHER (routed $NW)"
+  $AB scrollintoview '[aria-label="Build log"]' >/dev/null 2>&1; shot W6-build-log-fallback
   ;;
 O)  # live: a real local model (Ollama) on the topic step, with the search tools; its web step is skipped
   buildTopic "diffusion models for image generation" 600
   check O1 "live (Ollama): the topic step ran on the real model and the log lists the searches it chose" '
     const t = stepTxt("intent"); return [/TopicSpec\{/.test(t), t.slice(0,320)];'
-  check O2 "live (Ollama): the web step is skipped because Ollama has no web search" '
-    const t = stepTxt("web"); return [/Skipped: Ollama \('"$OLLAMA_MODEL"'\) can.t search the web/.test(t), t.slice(0,160)];'
+  check O2 "live (Ollama): Ollama has no web search, so the Fake planner (also added) searched for it" '
+    const t = stepTxt("web"); return [/searched the web for Ollama \('"$OLLAMA_MODEL"'\), which can.t/.test(t), t.slice(0,160)];'
   shot O1-build-log-ollama
   echo "  agent runs: $(sql "select agent||' '||status||' '||coalesce(input_tokens,'-')||'/'||coalesce(output_tokens,'-')||' '||duration_ms||'ms' from agent_runs where provider_id like 'pv-%' and agent='path_intent' order by created_at desc limit 1")"
   echo "  intent searches: $(sql "select result_json from path_build_steps where step='intent' order by updated_at desc limit 1" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("searches"))')"

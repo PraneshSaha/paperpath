@@ -25,9 +25,11 @@ Run by Claude in a **headed** browser (agent-browser) on a throwaway home throug
 | W6 | The switch turns it off, and that survives a reload |
 | W7 | With it off, the web step says "Skipped:" and why, and the build still completes from OpenAlex and arXiv |
 | W8 | The topic step still searches with web search off |
-| W9 | With the path builder routed to Ollama, the card says that provider has no web search, so the step is skipped |
+| W9 | With the path builder routed to Ollama (no web search), the card says the Fake planner you also added runs the search for it |
+| W10 | A build on a fake provider without web search: the log says the Fake planner searched the web for it |
+| W11 | The search ran on the Fake planner; the topic, concept and pedagogy steps ran on the routed provider (agent runs table) |
 | O1 | Live (Ollama): the topic step runs on a real model, which chooses its own searches |
-| O2 | Live (Ollama): the web step is skipped because Ollama has no web search |
+| O2 | Live (Ollama): Ollama has no web search. The first run, before the fallback existed, logged "Skipped". The script now expects the Fake planner to search for it |
 | Z1 | No page errors |
 | Z2 | No key-like strings in the server log |
 

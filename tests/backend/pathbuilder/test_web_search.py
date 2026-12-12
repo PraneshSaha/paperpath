@@ -155,12 +155,118 @@ class _F:
 
 
 def test_web_step_is_skipped_with_a_reason():
-    off = web_scout(_F(WebSearchInfo(True, "DeepSeek", "deepseek-flash")), lambda: None, enabled=False)
+    flash = WebSearchInfo(True, "DeepSeek", "deepseek-flash", "pv-flash", False, "DeepSeek (deepseek-flash)")
+    off = web_scout(_F(flash), lambda: None, enabled=False)
     assert off.run is None and "off in Preferences" in off.reason
-    cant = web_scout(_F(WebSearchInfo(False, "Ollama", "qwen3:1.7b")), lambda: None, enabled=True)
-    assert cant.run is None and cant.reason == "Ollama (qwen3:1.7b) can't search the web"
-    on = web_scout(_F(WebSearchInfo(True, "DeepSeek", "deepseek-flash")), lambda: None, enabled=True)
+    none = WebSearchInfo(False, "Ollama", "qwen3:1.7b", "", False, "Ollama (qwen3:1.7b)")
+    cant = web_scout(_F(none), lambda: None, enabled=True)
+    assert cant.run is None
+    assert cant.reason == "Ollama (qwen3:1.7b) can't search the web, and no other provider you added can"
+    on = web_scout(_F(flash), lambda: None, enabled=True)
     assert on.run is not None and on.provider == "DeepSeek (deepseek-flash)"
+    via = WebSearchInfo(
+        True, "deepseek", "deepseek-flash", "pv-flash", True, "deepseek-pro (deepseek-v4-pro)"
+    )
+    fb = web_scout(_F(via), lambda: None, enabled=True)
+    assert fb.provider == "deepseek (deepseek-flash)" and fb.for_routed == "deepseek-pro (deepseek-v4-pro)"
+
+
+# ---- the router: which provider searches -------------------------------------------------------------
+@pytest.fixture()
+def router(tmp_path, memory_keyring):
+    from paperpath.db import Database
+    from paperpath.llm.registry import DbModelRouter
+
+    d = Database.open(tmp_path / "r.db", strict=True)
+    yield d, DbModelRouter(d)
+    d.close()
+
+
+async def _add(d, **kw):
+    from paperpath.llm import registry
+    from paperpath.services import secrets
+
+    cfg = ProviderConfig(**kw)
+    if cfg.kind == "api":
+        cfg.secret_ref = f"provider:{cfg.id}"
+        secrets.set_secret(cfg.secret_ref, "sk-fake-test")
+    async with d.write() as c:
+        return registry.upsert_provider(c, cfg)
+
+
+async def _route(d, pid):
+    from paperpath.llm import registry
+
+    async with d.write() as c:
+        registry.set_routing(c, {"path_builder": pid})
+
+
+async def test_a_provider_that_cant_search_borrows_one_that_can(router):
+    """The user's setup: deepseek-v4-pro writes the path, deepseek-flash (the default) searches for it."""
+    d, r = router
+    flash = await _add(d, kind="api", provider="deepseek", name="deepseek", model="deepseek-flash")
+    pro = await _add(d, kind="api", provider="deepseek", name="deepseek-pro", model="deepseek-v4-pro")
+    await _route(d, pro.id)
+    info = r.web_search("path_builder")
+    assert info.available and info.fallback and info.provider_id == flash.id
+    assert (info.provider, info.model, info.routed) == (
+        "deepseek",
+        "deepseek-flash",
+        "deepseek-pro (deepseek-v4-pro)",
+    )
+    assert isinstance(r.model_for(info.provider_id), DeepSeekChatModel)
+    # routed to flash itself: no fallback
+    await _route(d, flash.id)
+    info = r.web_search("path_builder")
+    assert info.available and not info.fallback and info.provider_id == flash.id
+
+
+async def test_no_provider_that_can_search_means_skip(router):
+    d, r = router
+    pro = await _add(d, kind="api", provider="deepseek", name="deepseek-pro", model="deepseek-v4-pro")
+    await _add(d, kind="ollama", name="Ollama", model="qwen3.5:4b")
+    await _route(d, pro.id)
+    info = r.web_search("path_builder")
+    assert not info.available and info.routed == "deepseek-pro (deepseek-v4-pro)"
+
+
+async def test_the_default_provider_is_preferred_as_the_fallback(router):
+    d, r = router
+    pro = await _add(d, kind="api", provider="deepseek", name="deepseek-pro", model="deepseek-v4-pro")
+    await _add(d, kind="api", provider="anthropic", name="Claude", model="claude-sonnet-5-5")
+    flash = await _add(d, kind="api", provider="deepseek", name="deepseek", model="deepseek-flash")
+    async with d.write() as c:
+        c.execute("UPDATE providers SET is_default = (id = ?)", (flash.id,))
+    await _route(d, pro.id)
+    assert r.web_search("path_builder").provider_id == flash.id  # default first, not the first added
+
+
+async def test_the_fallback_run_goes_to_the_searching_provider():
+    """The web step runs on the borrowed provider's model; the rest of the build stays on the routed one."""
+    calls = []
+
+    class F:
+        def web_search_for(self, agent_id):
+            return WebSearchInfo(
+                True, "deepseek", "deepseek-flash", "pv-flash", True, "deepseek-pro (deepseek-v4-pro)"
+            )
+
+        def model_for(self, pid):
+            return f"model:{pid}"
+
+        async def run(self, agent_id, deps, **kw):
+            calls.append((agent_id, kw))
+
+            class R:
+                output = WebScoutOut()
+
+            return R()
+
+    w = web_scout(F(), lambda: None, enabled=True)
+    await w.run(PathBuildDeps())
+    assert calls == [
+        ("path_web_scout", {"web_search": True, "model": "model:pv-flash", "provider_id": "pv-flash"})
+    ]
 
 
 # ---- the build ------------------------------------------------------------------------------------
@@ -253,3 +359,16 @@ async def test_untitled_web_finds_are_dropped(db, factory, bad):  # noqa: F811
     with db.read() as c:
         web = next(s for s in build_steps(c, pid) if s["step"] == "web")
     assert "0 papers recommended" in web["detail"]
+
+
+def test_the_log_says_who_searched_for_whom():
+    from paperpath.pathbuilder.pipeline import _web_detail
+
+    r = {
+        "papers": [{"title": "Fast R-CNN", "year": 2015}],
+        "provider": "deepseek (deepseek-flash)",
+        "for": "deepseek-pro (deepseek-v4-pro)",
+    }
+    assert _web_detail(r).startswith(
+        "deepseek (deepseek-flash) searched the web for deepseek-pro (deepseek-v4-pro), which can't: 1 paper recommended"
+    )

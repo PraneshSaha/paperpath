@@ -136,7 +136,7 @@ export interface DataSources {
   /** The learner's switch for the path builder's web step. */
   path_web_search: boolean;
   /** Whether the provider routed to the path builder has its own web search. */
-  web_search: { available: boolean; provider: string; model: string };
+  web_search: { available: boolean; provider: string; model: string; fallback: boolean; routed: string };
 }
 export interface AgentInfo {
   id: string;

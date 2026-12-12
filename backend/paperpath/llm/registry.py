@@ -374,6 +374,15 @@ def _dev_fake_model(name: str) -> Model:
             if isinstance(part, TextPart):
                 yield part.content
 
+    if name.endswith("no-web"):  # dev hook: a fake provider without a web search (scenario runs)
+        from pydantic_ai.profiles import ModelProfile
+
+        return FunctionModel(
+            respond,
+            stream_function=stream,
+            model_name=name,
+            profile=ModelProfile(supported_native_tools=frozenset()),
+        )
     return FunctionModel(respond, stream_function=stream, model_name=name)
 
 
@@ -546,9 +555,18 @@ def supports_web_search(cfg: ProviderConfig, model: Model) -> bool:
 
 @dataclass(frozen=True)
 class WebSearchInfo:
+    """Who runs the path builder's web search, if anyone.
+
+    `provider`/`model`/`provider_id` name the provider that searches. It is the routed one when that can
+    search, else (`fallback`) another provider you added that can. `routed` names the routed provider.
+    """
+
     available: bool
-    provider: str  # the provider's display name
+    provider: str  # display name of the provider that searches (or the routed one, when none can)
     model: str
+    provider_id: str = ""
+    fallback: bool = False
+    routed: str = ""  # "name (model)" of the provider routed to the role
 
 
 class DbModelRouter:
@@ -573,19 +591,50 @@ class DbModelRouter:
 
     def for_role(self, role: str) -> tuple[str, Model]:
         cfg = self.resolve(role)
+        return cfg.id, self._model(cfg)
+
+    def _model(self, cfg: ProviderConfig) -> Model:
         key = (cfg.id, cfg.model_dump_json())
         if key not in self._cache:
             self._cache[key] = build_model(cfg)
-        return cfg.id, self._cache[key]
+        return self._cache[key]
+
+    def model_for(self, provider_id: str) -> Model:
+        with self.db.read() as c:
+            cfg = get_provider(c, provider_id)
+        if cfg is None:
+            raise ProviderError(f"provider {provider_id} no longer exists")
+        return self._model(cfg)
 
     def web_search(self, role: str) -> WebSearchInfo:
-        """Whether the provider routed to `role` can search the web (no network call)."""
+        """Who can run a web search for `role` (no network call).
+
+        The routed provider when it has its own web search; otherwise the first other provider you added
+        that has one, default first, then in the order added. API-key providers only (see
+        supports_web_search).
+        """
         try:
-            cfg = self.resolve(role)
-            _pid, model = self.for_role(role)
+            routed = self.resolve(role)
+            routed_model = self._model(routed)
         except ProviderError:
             return WebSearchInfo(False, "", "")
-        return WebSearchInfo(supports_web_search(cfg, model), cfg.name, cfg.model or "")
+        label = f"{routed.name} ({routed.model})" if routed.model else routed.name
+        if supports_web_search(routed, routed_model):
+            return WebSearchInfo(True, routed.name, routed.model or "", routed.id, False, label)
+        with self.db.read() as c:
+            rows = c.execute(
+                "SELECT * FROM providers WHERE kind = 'api' AND id != ? ORDER BY is_default DESC, created_at",
+                (routed.id,),
+            ).fetchall()
+        for r in rows:
+            cfg = _row_to_cfg(r)
+            try:
+                m = self._model(cfg)
+            except ProviderError:  # no key stored, SDK missing: not a candidate
+                continue
+            if supports_web_search(cfg, m):
+                return WebSearchInfo(True, cfg.name, cfg.model or "", cfg.id, True, label)
+        return WebSearchInfo(False, routed.name, routed.model or "", "", False, label)
 
     def invalidate(self) -> None:
         self._cache.clear()

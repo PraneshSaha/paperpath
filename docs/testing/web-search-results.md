@@ -24,7 +24,13 @@ Screenshots and the raw results file are in `docs/testing/evidence/web/`.
    - When the step is skipped, the log says why.
 3. **DeepSeek runs on pydantic-ai's `DeepSeekChatModel`.** The generic lookup gave it a plain
    OpenAI-compatible model that can't send DeepSeek's web tools.
-4. **Prompted output for the web step.** DeepSeek rejects its web tools beside any other tool,
+4. **A provider without web search borrows one that has it** (added on 2026-12-12, after the first run).
+   The web step uses the path builder's provider if it can search. Otherwise it uses the first other API
+   provider you added that can, default first. Only the web step moves; every other step stays on the
+   routed provider. Example: `deepseek-v4-pro` writes the path and `deepseek-flash` searches for it. The
+   log reads "deepseek (deepseek-flash) searched the web for deepseek-pro (deepseek-v4-pro), which
+   can't: …", and the card says the same.
+5. **Prompted output for the web step.** DeepSeek rejects its web tools beside any other tool,
    including pydantic-ai's output tool. A new agent field, `output_mode: prompted`, puts the schema in
    the instructions instead.
 
@@ -32,10 +38,10 @@ Screenshots and the raw results file are in `docs/testing/evidence/web/`.
 
 | | Result |
 |---|---|
-| Scenario checks | **13 pass, 0 fail** in the final clean run (11 on the Fake planner, 2 live on local Ollama) |
-| pytest | 389 passed with `-m ""`, perf included (377 before). 12 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
+| Scenario checks | **13 pass, 0 fail** in the final clean run of `up W Z down`, with the fallback checks W9–W11. The 2 live Ollama checks (O1, O2) pass from the first run; O wasn't repeated, because the topic step didn't change |
+| pytest | 394 passed with `-m ""`, perf included (377 before). 17 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: the router choosing a searching provider (your exact setup: pro routed, flash searches; none can → skip; default preferred), the fallback run going to that provider's model, the log naming who searched for whom; which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
 | Path API tests | The build log asserts the topic step's search, the web step's 4 finds, "3 of 4 matched" and the ✗ line; the settings switch is saved |
-| vitest | 61 passed |
+| vitest | 65 passed (4 new: the card's status sentence in each case) |
 | Playwright | 10 passed (the paths spec checks the three new log lines) |
 | ruff, mypy, tsc, agent definitions | clean; 18 agents valid (new: `path_web_scout`; `path_intent` is version 2) |
 
@@ -53,6 +59,13 @@ No call left the machine.
 
 ## What the run showed
 
+- **Fallback.**
+  - With Ollama routed, the card read "Ollama (qwen3.5:4b) builds the path but has no web search, so Fake
+    planner (planner) runs the search".
+  - Routed to a fake provider without web search, the build log read "Fake planner (planner) searched the
+    web for Fake no-web (planner-no-web), which can't: 4 papers recommended".
+  - The agent runs table showed the web scout on the Fake planner, and the topic, concept and pedagogy
+    steps on the routed provider.
 - **Data sources.** The card read "on · Fake planner" with "Fake planner (planner) can search the web",
   and the box was ticked. Turned off, it read "off" after a reload. Routed to Ollama, it read "on ·
   provider can't search" with "Ollama (qwen3.5:4b) has no web search, so this step is skipped".
@@ -79,7 +92,7 @@ No call left the machine.
 |---|---|
 | A rebuild failed with "Incorrect number of bindings" | The step clean-up query had three placeholders written in by hand. It now has one per model step, so adding the web step can't break it again |
 | A skipped web step would have been saved, so turning web search on later wouldn't take effect on Retry | Skipped and failed web steps aren't saved; only real finds are |
-| The card's last sentence had no subject ("Searches arXiv and OpenAlex either way.") | Now "The path builder searches arXiv and OpenAlex either way." This changed after the screenshots were taken |
+| The card's last sentence had no subject ("Searches arXiv and OpenAlex either way.") | Now "The path builder searches arXiv and OpenAlex either way." This changed after the first run's screenshots, and the intro sentence changed for the fallback after the second |
 
 ## Reruns (script problems, not app problems)
 - The first W pass read the path id from the URL, but the build page stays on `/paths/new`, so W5
@@ -92,7 +105,7 @@ No call left the machine.
   call) are untested. To try it: route the path builder to a DeepSeek provider with model
   `deepseek-flash`, build a path, and read the "Search the web" step.
 - **Only `deepseek-flash` searches on DeepSeek.** `deepseek-v4-pro` has no web tools in DeepSeek's
-  API, and the card says so.
+  API. With both added, flash searches for pro.
 - **The live Ollama build failed later, at the pedagogy step,** which this change doesn't touch. The
   4B thinking model hit Ollama's default output-token limit before answering. The offline world is
   object detection, so none of the diffusion landmarks matched either. Local models this small are

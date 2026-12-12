@@ -105,14 +105,23 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
         return WebScout(reason="web search is off in Preferences → Data sources")
     info = factory.web_search_for("path_web_scout")
     if info is None or not info.available:
-        who = f"{info.provider} ({info.model})" if info and info.provider else "the path builder's provider"
-        return WebScout(reason=f"{who} can't search the web")
+        if info is None or not info.routed:
+            return WebScout(reason="the path builder's provider can't search the web")
+        return WebScout(reason=f"{info.routed} can't search the web, and no other provider you added can")
+    who = f"{info.provider} ({info.model})" if info.model else info.provider
 
     async def run(deps: Any) -> Any:
         check_cancelled()
-        return (await factory.run("path_web_scout", deps, web_search=True)).output
+        if info.fallback:  # the routed provider can't search: another one you added does the search only
+            model = factory.model_for(info.provider_id)
+            res = await factory.run(
+                "path_web_scout", deps, web_search=True, model=model, provider_id=info.provider_id
+            )
+        else:
+            res = await factory.run("path_web_scout", deps, web_search=True)
+        return res.output
 
-    return WebScout(run=run, provider=f"{info.provider} ({info.model})" if info.model else info.provider)
+    return WebScout(run=run, provider=who, for_routed=info.routed if info.fallback else "")
 
 
 @job("path_build")

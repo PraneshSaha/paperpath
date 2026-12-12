@@ -8,6 +8,7 @@ import { BusyPill, Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { get, post, put, type DataSources as DS } from "../../lib/api";
+import { webStatus } from "../../lib/dataSources";
 
 interface S2Test {
   ok: boolean;
@@ -136,16 +137,12 @@ export function DataSources() {
           }
         />
         <p className="text-[13px] text-muted">
-          Before the citation graph is built, the path builder's AI provider searches the web for the papers people recommend
+          Before the citation graph is built, an AI provider with a web search (the path builder's, or another one you added) looks for the papers people recommend
           for your topic: reading lists, syllabi, surveys and recent work. Every paper it finds is matched to a real record in
           OpenAlex or Semantic Scholar, and the ones that don't match are left out. The path builder searches arXiv and OpenAlex either way.
         </p>
         <p className="text-[13px] text-muted" data-testid="web-search-status">
-          {ds.data.web_search.available
-            ? `${ds.data.web_search.provider} (${ds.data.web_search.model}) can search the web. Your topic goes to its search; nothing else does.`
-            : ds.data.web_search.provider
-              ? `${ds.data.web_search.provider} (${ds.data.web_search.model}) has no web search, so this step is skipped. Providers with one: DeepSeek (deepseek-flash), Anthropic and OpenAI API keys.`
-              : "No provider is set for the path builder yet."}
+          {webStatus(ds.data.web_search)}
         </p>
         <CheckboxField
           label="Let the provider search the web"
