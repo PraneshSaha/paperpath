@@ -49,10 +49,10 @@ class JobContext:
     async def step(self, name: str, fn: Any) -> Any:
         """Checkpoint: run `await fn()` once; on resume, return the saved output instead."""
         with self.db.read() as c:
-            done = queue.step_output(c, self.job_id, name)
-        if done is not None:
+            done, saved = queue.step_output(c, self.job_id, name)
+        if done:
             await self.log(f"step {name}: resumed from checkpoint")
-            return done
+            return saved
         self.check_cancelled()
         out = await fn()
         async with self.db.write() as c:

@@ -6,7 +6,7 @@ Rule: no `dict[...]` anywhere (strict JSON-schema output rejects free-form objec
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -287,10 +287,18 @@ def parse_web_scout(text: str) -> WebScoutOut:
     import re
 
     t = re.sub(r"```(?:json)?", "", text or "")
-    start, end = t.find("{"), t.rfind("}")
-    if start < 0 or end <= start:
+    dec = json.JSONDecoder()
+    data: Any = None
+    for m in re.finditer(r"\{", t):  # the first complete object that parses; prose around it is ignored
+        try:
+            obj, _ = dec.raw_decode(t, m.start())
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "papers" in obj:
+            data = obj
+            break
+    if data is None:
         raise ValueError("the web search answer had no JSON object in it")
-    data = json.loads(t[start : end + 1])
     papers = data.get("papers") if isinstance(data, dict) else None
     if isinstance(papers, list):  # keep the good rows: one malformed row shouldn't lose the rest
         ok = []

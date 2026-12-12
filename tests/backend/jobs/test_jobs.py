@@ -38,6 +38,21 @@ async def two_steps(ctx):
     return {"sum": a["n"] + b["n"]}
 
 
+@job("test_side_effect_then_crash")
+async def side_effect_then_crash(ctx):
+    async def download():  # a side effect that returns nothing, like writing a file
+        CALLS.append("download")
+
+    async def finish():
+        CALLS.append("finish")
+        if CALLS.count("finish") == 1:
+            raise Crash
+        return "ok"
+
+    await ctx.step("download", download)
+    return await ctx.step("finish", finish)
+
+
 @job("test_slow")
 async def slow(ctx):
     for i in range(100):
@@ -207,3 +222,21 @@ def test_jobs_api(app_client):
     assert app_client.get("/api/agent-runs").json() == []
     assert app_client.post(f"/api/jobs/{jid}/cancel").status_code == 409
     assert "test_two_steps" in HANDLERS
+
+
+async def test_a_step_that_returned_nothing_is_not_repeated_on_resume(env):
+    db, bus = env
+    CALLS.clear()
+    async with db.write() as c:
+        jid = queue.enqueue(c, "test_side_effect_then_crash", {})
+    w = Worker(db, bus)
+    with db.read() as c:
+        j = queue.next_queued(c)
+    with pytest.raises(Crash):
+        await w.run_one(j)
+    w2 = Worker(db, bus, poll_s=0.05)
+    await w2.start()
+    j = await _wait(db, jid, ("succeeded", "failed"))
+    await w2.stop()
+    assert j["status"] == "succeeded" and j["result"] == "ok"
+    assert CALLS.count("download") == 1  # the side effect ran once, though it returned None

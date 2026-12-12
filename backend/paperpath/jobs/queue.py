@@ -84,11 +84,14 @@ def add_event(
     return eid
 
 
-def step_output(c: sqlite3.Connection, jid: str, step: str) -> Any | None:
+def step_output(c: sqlite3.Connection, jid: str, step: str) -> tuple[bool, Any]:
+    """(done, output). A finished step that returned None is still done: it must not run again."""
     r = c.execute(
         "SELECT output_json FROM job_steps WHERE job_id = ? AND step = ? AND status = 'done'", (jid, step)
     ).fetchone()
-    return json.loads(r[0]) if r and r[0] is not None else None
+    if r is None:
+        return False, None
+    return True, json.loads(r[0]) if r[0] is not None else None
 
 
 def save_step(c: sqlite3.Connection, jid: str, step: str, output: Any) -> None:

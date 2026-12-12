@@ -460,3 +460,24 @@ def test_parse_web_scout_keeps_good_rows_and_explains_a_bad_answer():
     assert [p.title for p in out.papers] == ["Fast R-CNN"] and out.note == "n"
     with pytest.raises(ValueError, match="no JSON object"):
         parse_web_scout("I couldn't find anything.")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"papers": [{"title": "PPO"}], "note": "n"}\nI skipped {blog posts} and {videos}.',  # braces after
+        'I looked at {syllabi}. {"papers": [{"title": "PPO"}], "note": "n"}',  # braces before
+        '{"papers": [{"title": "PPO"}, {"year": "bad"}], "note": "a {nested} note"}',  # braces inside strings
+    ],
+)
+def test_parse_web_scout_finds_the_object_among_other_braces(answer):
+    assert [p.title for p in parse_web_scout(answer).papers] == ["PPO"]
+
+
+def test_parse_web_scout_rejects_broken_json_and_caps_rows():
+    with pytest.raises(ValueError):
+        parse_web_scout('{"papers": [{"title": "PPO"}')  # cut off mid-answer
+    many = {"papers": [{"title": f"P{i}"} for i in range(30)], "note": ""}
+    import json as _json
+
+    assert len(parse_web_scout(_json.dumps(many)).papers) == 15
