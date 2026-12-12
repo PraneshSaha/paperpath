@@ -64,7 +64,26 @@ def select(
     if not any((pool.cands[k].rec.year or 9999) <= q1 for k in chosen) and old:
         f = max(old, key=lambda c: c.scores["centrality"])
         take(f.key, "foundational quota (most central of the oldest quartile)")
-    # frontier quota: last 18 months, by relevance + citation velocity
+    # web finds count: papers reading lists and syllabi recommend, that the database also finds relevant,
+    # go in before the greedy fill (up to a third of the path)
+    web = sorted(
+        (
+            c
+            for c in pool.cands.values()
+            if "web" in c.origin
+            and c.key not in chosen
+            and c.scores["relevance"] >= min_rel
+            and not survey(c)
+            and not is_frontier(c, today)
+        ),
+        key=lambda c: c.score,
+        reverse=True,
+    )
+    for c in web[: max(2, total // 3)]:
+        take(c.key, "recommended on the web (reading lists, syllabi) and relevant here")
+    # frontier quota: last 18 months, by relevance + citation velocity, only with evidence (recent.py)
+    from paperpath.pathbuilder.recent import recent_evidence
+
     quota = max(1, total // 6)
     frontier = sorted(
         (
@@ -74,12 +93,13 @@ def select(
             and c.key not in chosen
             and c.scores["relevance"] >= min_rel
             and not survey(c)
+            and recent_evidence(c, today)
         ),
         key=lambda c: c.scores["frontier"],
         reverse=True,
     )
     for c in frontier[:quota]:
-        take(c.key, "frontier quota (recent: relevance + citation velocity)")
+        take(c.key, f"recent paper ({recent_evidence(c, today)})")
     # greedy MMR for the rest
     while len(chosen) < total:
         best, best_val = None, -1e9

@@ -10,7 +10,7 @@ from paperpath.ingest.records import PaperRecord, norm_doi
 BASE = "https://api.openalex.org"
 SELECT = (
     "id,doi,title,publication_year,cited_by_count,ids,primary_location,authorships,abstract_inverted_index,"
-    "type,biblio"
+    "type,biblio,locations"
 )
 
 
@@ -60,6 +60,13 @@ def to_record(w: dict[str, Any]) -> PaperRecord:
         source="openalex",
         work_type=w.get("type") or None,
         pages=_pages(w.get("biblio")),
+        venues=list(
+            dict.fromkeys(
+                n
+                for loc_ in [loc, *(w.get("locations") or [])]
+                if (n := ((loc_ or {}).get("source") or {}).get("display_name"))
+            )
+        ),
     )
 
 

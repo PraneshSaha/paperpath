@@ -1050,3 +1050,15 @@ catalogue wording, and whether the web step recommended it. Verdicts are saved w
 Retry doesn't repeat the check. A failed check keeps no survey and never fails the build. Surveys left out
 stay in the pool for the open-problems step. The pedagogy prompt marks a companion as optional; the web
 step asks for primary papers and at most one in-depth survey.
+
+### Picking papers: web finds, recent papers, citations (2026-12-12)
+- **Web finds count.** Papers the web step recommends that the database also finds relevant go in right
+  after anchors and the foundational pick, up to a third of the path (at least 2). Before, they joined
+  as seeds and competed like any other paper, so a real build dropped PPO and TD3 though both were found.
+- **Recent papers need evidence** (`pathbuilder/recent.py`): accepted at a top venue (list in
+  `TOP_VENUES`, matched against every venue a paper appeared in), recommended by the web step, or cited at
+  24+ a year for its age. If none qualifies, the slot stays empty. The invariant is now "≥1 frontier paper
+  when one qualifies".
+- **Surveys are also recognised from the abstract's opening** ("this paper reviews…", "in this survey…"),
+  and from titles ending "– the state of the art".
+- **Citation count and citations per year** go to the survey check as signals.

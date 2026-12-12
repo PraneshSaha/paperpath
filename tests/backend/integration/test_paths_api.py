@@ -321,3 +321,13 @@ def test_surveys_stay_off_the_path_unless_one_teaches_in_depth(client, ai):
     assert not any(n["spine"] for t, n in nodes.items() if "survey" in t.lower())
     assert "Object detection in 20 years: A survey" not in nodes  # lists papers: left out
     assert "Deep learning for generic object detection: A survey" in nodes  # teaches: optional overview
+
+
+def test_papers_the_web_recommends_make_it_into_the_path(client, ai):
+    p = build(client, depth="standard")
+    titles = {n["title"] for n in p["nodes"]}
+    web_finds = {
+        "Focal loss for dense object detection",
+        "Cascade R-CNN: Delving into high quality object detection",
+    }
+    assert web_finds <= titles

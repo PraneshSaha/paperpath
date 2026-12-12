@@ -56,6 +56,7 @@ class PaperRecord:
     source: str = ""
     work_type: str | None = None  # "review" for surveys (OpenAlex type, S2 publicationTypes)
     pages: int | None = None  # page count, when the source gives a page range
+    venues: list[str] = field(default_factory=list)  # every venue it appeared in (preprint + proceedings)
 
     @property
     def title_norm(self) -> str:

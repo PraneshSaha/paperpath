@@ -21,9 +21,6 @@ KNOWN_GAPS = {
         "OpenAlex stores GIN (arXiv 1810.00826, W2894175828) under a wrong title, so no title search finds "
         "“How Powerful are Graph Neural Networks?”; the S2 route finds it"
     ),
-    ("rcnn", "≥1 frontier paper (last 18 months)"): (
-        "the only recent papers relevant enough are 2025 review articles, and surveys no longer take path slots"
-    ),
 }
 
 

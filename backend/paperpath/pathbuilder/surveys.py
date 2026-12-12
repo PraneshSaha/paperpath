@@ -14,7 +14,20 @@ from __future__ import annotations
 import re
 from typing import Any
 
-SURVEY_TITLE = re.compile(r"\b(survey|review|overview|tutorial|primer)\b", re.I)
+SURVEY_TITLE = re.compile(
+    r"\b(survey|review|overview|tutorial|primer)\b|[-–—:]\s*(?:the )?state[- ]of[- ]the[- ]art\b|"
+    r"\bthe state of the art$",
+    re.I,
+)
+# what a survey's abstract says about itself, in its opening sentences
+SURVEY_ABSTRACT = re.compile(
+    r"\b(?:this|the present|our) (?:paper|article|work|chapter|review|survey) (?:reviews|surveys|summari[sz]es|"
+    r"provides an? (?:comprehensive |systematic |brief |concise )?(?:review|survey|overview)|"
+    r"presents an? (?:comprehensive |systematic |brief |concise )?(?:review|survey|overview))|"
+    r"\bin this (?:survey|review)\b|\bwe (?:survey|review) (?:the|recent|existing|state|current)\b|"
+    r"\b(?:comprehensive|systematic) (?:review|survey|overview) of\b",
+    re.I,
+)
 TEACHES = re.compile(
     r"\b(tutorial|primer|from first principles|unified (?:perspective|view|framework)|self-contained|"
     r"pedagogical|textbook|lecture notes|introduction to|derive|derivations?)\b",
@@ -29,12 +42,19 @@ CAP = {"overview": 1, "standard": 1, "deep": 2}
 
 
 def is_survey(rec: Any) -> bool:
-    return getattr(rec, "work_type", None) == "review" or bool(SURVEY_TITLE.search(rec.title or ""))
+    """From the source's type, the title, or how the abstract's opening describes the paper."""
+    if getattr(rec, "work_type", None) == "review" or SURVEY_TITLE.search(rec.title or ""):
+        return True
+    return bool(SURVEY_ABSTRACT.search((rec.abstract or "")[:400]))
 
 
 def signals(c: Any) -> list[str]:
     """What hints a survey teaches the field rather than listing it, for the check and the build log."""
+    from paperpath.pathbuilder.recent import cites_per_year
+
     rec, out = c.rec, []
+    if rec.citation_count is not None:
+        out.append(f"{rec.citation_count} citations ({cites_per_year(c):.0f}/yr)")
     if rec.pages:
         out.append(f"{rec.pages} pages")
     text = f"{rec.title} {rec.abstract or ''}"

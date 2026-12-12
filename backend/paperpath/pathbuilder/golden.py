@@ -37,8 +37,8 @@ SPEC_DIR = Path(__file__).resolve().parent.parent / "spikes" / "topics"
 
 
 # OpenAlex fields added to `select` after the fixtures were recorded (2026-12-12: type and biblio, for
-# surveys). Replay drops them from the key, so the frozen answers still match; they just lack the fields.
-LATER_FIELDS = (",type,biblio",)
+# surveys; locations, for venues). Replay drops them from the key, so the frozen answers still match; they just lack the fields.
+LATER_FIELDS = (",type,biblio,locations", ",type,biblio")
 
 
 def _req_key(request: httpx.Request, *, legacy: bool = False) -> str:
