@@ -49,13 +49,15 @@ def select(
         if k in sims:
             covered = np.maximum(covered, sims[k])
 
-    from paperpath.pathbuilder.surveys import is_survey
+    from paperpath.pathbuilder.surveys import left_out
 
-    def survey(c: Any) -> bool:  # surveys never compete for slots (see surveys.py)
-        return is_survey(c.rec)
+    def survey(c: Any) -> bool:  # surveys and theses never compete for slots (see surveys.py)
+        return left_out(c.rec)
 
-    for a in pool.anchors:
-        if not survey(pool.cands[a]):
+    for (
+        a
+    ) in pool.anchors:  # a paper you chose stays, whatever it is; a named landmark that's a survey doesn't
+        if "chosen" in pool.cands[a].origin or not survey(pool.cands[a]):
             take(a, "anchor (landmark paper)")
     # foundational: oldest quartile, highest centrality
     years = sorted(c.rec.year for c in pool.cands.values() if c.rec.year)

@@ -314,13 +314,16 @@ def test_ask_tools_know_the_path_and_its_concepts(client, ai):
     assert "isn't on any" in reader.path_context(SimpleNamespace(deps=other))  # type: ignore[arg-type]
 
 
-def test_surveys_stay_off_the_path_unless_one_teaches_in_depth(client, ai):
-    """The world has two relevant surveys: one catalogue-style, one tutorial-like and 58 pages long."""
+def test_surveys_and_theses_stay_off_the_path_unless_a_survey_teaches_in_depth(client, ai):
+    """The world has two relevant surveys (one catalogue-style, one tutorial-like and 58 pages long) and a
+    relevant, well-cited doctoral thesis."""
     p = build(client, depth="standard")
     nodes = {n["title"]: n for n in p["nodes"]}
     assert not any(n["spine"] for t, n in nodes.items() if "survey" in t.lower())
     assert "Object detection in 20 years: A survey" not in nodes  # lists papers: left out
     assert "Deep learning for generic object detection: A survey" in nodes  # teaches: optional overview
+    # the thesis is as relevant and cited as a landmark (fails without the rule), but a thesis is left out
+    assert "Region-based object detection with deep convolutional networks" not in nodes
 
 
 def test_papers_the_web_recommends_make_it_into_the_path(client, ai):

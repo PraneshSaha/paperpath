@@ -40,7 +40,7 @@ async def resolve_seeds(
 def add_anchor_records(pool: Pool, recs: list[PaperRecord]) -> None:
     """Papers the user chose (papers / folder input) are anchors and seeds."""
     for rec in recs:
-        if key_of(rec) and (c := pool.add(rec, "landmark")) is not None:
+        if key_of(rec) and (c := pool.add(rec, "chosen")) is not None:  # "chosen": always kept
             pool.anchors.append(c.key)
             pool.seeds.append(c.key)
     pool.anchors = list(dict.fromkeys(pool.anchors))

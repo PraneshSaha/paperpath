@@ -212,6 +212,14 @@ WORLD: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
         f"A tutorial-style treatment of {DET} that derives each component from first principles.",
         None,
     ),
+    "TH": (
+        "Region-based object detection with deep convolutional networks",
+        2017,
+        ["A1", "A3", "A4"],
+        30000,  # as cited as a landmark, so only the rule keeps it out
+        f"Region proposals and RoI pooling train region-based {DET} end to end with a region proposal network.",
+        None,
+    ),
     "X1": (
         "Highly accurate protein structure prediction with AlphaFold",
         2021,
@@ -230,6 +238,7 @@ WORLD: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
     ),
 }
 REVIEWS = {"SV", "SV2"}
+THESES = {"TH"}
 PAGES = {"SV": (1, 20), "SV2": (261, 318)}  # biblio page ranges: the in-depth survey is 58 pages
 
 
@@ -246,7 +255,7 @@ def work(k: str) -> dict[str, Any]:
         "doi": f"https://doi.org/10.5555/dev.{k.lower()}",
         "abstract_inverted_index": {w: [i for i, x in enumerate(words) if x == w] for w in set(words)},
         "referenced_works": [f"https://openalex.org/W9{r}" for r in refs],
-        "type": "review" if k in REVIEWS else "article",
+        "type": "review" if k in REVIEWS else "dissertation" if k in THESES else "article",
         "biblio": {"first_page": str(PAGES[k][0]), "last_page": str(PAGES[k][1])} if k in PAGES else {},
         "authorships": [{"author": {"display_name": "A. Researcher"}}],
         "primary_location": {"source": {"display_name": "Dev Proceedings"}},

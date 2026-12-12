@@ -41,6 +41,21 @@ CANDIDATES = 4  # surveys sent to the in-depth check
 CAP = {"overview": 1, "standard": 1, "deep": 2}
 
 
+THESIS_TITLE = re.compile(r"\b(?:ph\.?\s?d\.?|master'?s|doctoral)?\s*(?:thesis|dissertation)\b", re.I)
+
+
+def is_thesis(rec: Any) -> bool:
+    """Theses rarely belong on a reading path: the paper version is the one people cite and read."""
+    return getattr(rec, "work_type", None) in ("dissertation", "thesis") or bool(
+        THESIS_TITLE.search(rec.title or "")
+    )
+
+
+def left_out(rec: Any) -> bool:
+    """Never picked automatically (still in the pool, and addable by hand)."""
+    return is_survey(rec) or is_thesis(rec)
+
+
 def is_survey(rec: Any) -> bool:
     """From the source's type, the title, or how the abstract's opening describes the paper."""
     if getattr(rec, "work_type", None) == "review" or SURVEY_TITLE.search(rec.title or ""):

@@ -35,7 +35,7 @@ from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
 from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
 from paperpath.pathbuilder.source import Scholar
-from paperpath.pathbuilder.surveys import is_survey
+from paperpath.pathbuilder.surveys import left_out
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
 STEPS: list[tuple[str, str]] = [
@@ -661,7 +661,7 @@ class PathBuild:
             if k not in s
             and c.scores.get("relevance", 0) >= cut
             and not is_frontier(c, self.today)
-            and not is_survey(c.rec)  # a swap can't bring a survey back in
+            and not left_out(c.rec)  # a swap can't bring a survey or thesis back in
         ]
         return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
 
