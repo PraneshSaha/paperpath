@@ -1,0 +1,19 @@
+default:
+  learner: {name: Sam}
+  topic:
+    core_query: "diffusion models for image generation"
+    subtopics: ["score matching", "denoising diffusion", "guidance"]
+  input:
+    surveys:
+      - n: 1
+        title: "Understanding Diffusion Models: A Unified Perspective"
+        year: 2022
+        citations: 900
+        signals: "says \"unified perspective\"; recommended on the web"
+        abstract: "We derive variational diffusion models, score-based models and guidance from first principles in one framework."
+      - n: 2
+        title: "Diffusion Models: A Comprehensive Survey of Methods and Applications"
+        year: 2023
+        citations: 2000
+        signals: "catalogue wording: \"we categorize\""
+        abstract: "We categorize the research on diffusion models into three types and summarise the applications."

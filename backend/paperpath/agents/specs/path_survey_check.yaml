@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: path_survey_check
+description: >-
+  Path builder, inside the select step. Decides which of a few relevant surveys teach the field in depth
+  (kept as an optional companion overview) and which mostly list papers (left out).
+instructions:
+  - |
+    <role>
+    You help plan a reading path through the research literature for {{learner.name}}.
+    </role>
+    <task>
+    Each survey below is relevant to the topic in the request. Decide, for each one, whether it teaches
+    the field in depth or mostly lists papers. Only an in-depth one joins the path, as an optional
+    overview next to the primary papers.
+    </task>
+    <rules>
+    - In depth means it could stand in for a short book or a course: it explains and derives the main
+      methods, connects them in one framework, and a learner could study from it. Tutorials, primers and
+      long "unified perspective" surveys usually qualify.
+    - A survey that mostly sorts papers into a taxonomy, summarises each in a line or two, or tabulates
+      results is not in depth, however many citations it has.
+    - Signals help: length (40+ pages points to depth), tutorial or first-principles wording, and being
+      recommended on reading lists. Catalogue wording ("we categorise", "taxonomy", "more than N
+      papers") points the other way.
+    - When unsure, answer false. Leaving a good survey out costs less than adding a list of papers.
+    - Give one check per survey, numbered as in the list, with a reason of a few words.
+    </rules>
+model_settings: {temperature: 0}
+retries: 2
+capabilities: []
+metadata:
+  paperpath:
+    version: 1
+    role: path_builder
+    deps: PathBuildDeps
+    output: SurveyChecks
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <question>{{topic.core_query}}</question>
+      <paper_excerpt note="the surveys to check">
+      {{#each input.surveys}}
+      <survey n={{this.n}}>
+      {{this.title}} ({{this.year}}) · {{this.citations}} citations · signals: {{this.signals}}
+      {{this.abstract}}
+      </survey>
+      {{/each}}
+      </paper_excerpt>
+    limits: {request_limit: 3}
+default:
+  learner: {name: Sam}
+  topic:
+    core_query: "diffusion models for image generation"
+    subtopics: ["score matching", "denoising diffusion", "guidance"]
+  input:
+    surveys:
+      - n: 1
+        title: "Understanding Diffusion Models: A Unified Perspective"
+        year: 2022
+        citations: 900
+        signals: "says \"unified perspective\"; recommended on the web"
+        abstract: "We derive variational diffusion models, score-based models and guidance from first principles in one framework."
+      - n: 2
+        title: "Diffusion Models: A Comprehensive Survey of Methods and Applications"
+        year: 2023
+        citations: 2000
+        signals: "catalogue wording: \"we categorize\""
+        abstract: "We categorize the research on diffusion models into three types and summarise the applications."

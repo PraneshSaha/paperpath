@@ -54,6 +54,8 @@ class PaperRecord:
     references: list[str] = field(default_factory=list)  # s2 ids this paper cites
     publication_date: str | None = None
     source: str = ""
+    work_type: str | None = None  # "review" for surveys (OpenAlex type, S2 publicationTypes)
+    pages: int | None = None  # page count, when the source gives a page range
 
     @property
     def title_norm(self) -> str:

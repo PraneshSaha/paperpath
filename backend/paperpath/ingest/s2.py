@@ -10,7 +10,7 @@ from paperpath.ingest.records import PaperRecord, norm_arxiv, norm_doi
 BASE = "https://api.semanticscholar.org/graph/v1"
 FIELDS = (
     "paperId,externalIds,title,abstract,year,venue,authors,citationCount,influentialCitationCount,"
-    "tldr,openAccessPdf,fieldsOfStudy,publicationDate"
+    "tldr,openAccessPdf,fieldsOfStudy,publicationDate,publicationTypes"
 )
 BATCH_MAX = 500
 
@@ -36,6 +36,7 @@ def to_record(p: dict[str, Any]) -> PaperRecord:
         references=[r["paperId"] for r in p.get("references") or [] if r.get("paperId")],
         publication_date=p.get("publicationDate"),
         source="s2",
+        work_type="review" if "Review" in (p.get("publicationTypes") or []) else None,
     )
 
 

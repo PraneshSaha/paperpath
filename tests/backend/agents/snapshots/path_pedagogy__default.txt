@@ -14,6 +14,8 @@ better than a paper on the path, suggest at most two swaps, with the reason.
 - Write for a learner who has read the earlier papers on this path and nothing after.
 - Name sections only if the abstract makes them clear; otherwise describe ideas.
 - Keep each note to one or two sentences.
+- A paper placed as "companion overview (optional)" is an in-depth survey. Say in its why that it is
+  optional, and what it ties together. Never suggest a swap that adds a survey.
 </rules>
 
 <rules>

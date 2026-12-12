@@ -1040,3 +1040,13 @@ present. 2.73 adds `ConversationStore`, `ModelFallback`, `RetryOnModelErrors`, `
 | Finishing the quiz is mandatory | §7.1: the next spine paper stays locked until the quiz is completed. Requiring a pass is optional and off by default. |
 | Stress-test the DB design before building | §10.2 + `docs/design/db-stress-test.md`: 28/51 checks failed in v1, all fixed in the draft DDL; 10 DB rules and a CI performance gate. |
 | Post-M0 (2026-12-01): is offering Claude Code login allowed? | Subscription-login providers (Claude Code, Codex) are kept but are never the default and always show a terms warning (Anthropic's Agent SDK docs bar third-party claude.ai login without approval). An API key is the recommended default. Enforced in the API, registry, UI and doctor. |
+
+### Surveys (2026-12-12)
+Surveys (OpenAlex type `review`, S2 publication type Review, or survey/review/overview/tutorial/primer in
+the title) never compete for path slots and never sit on the spine. The few relevant ones are sent to
+`path_survey_check`, which keeps only surveys that teach the field in depth (tutorial-like, long, book-like)
+as an optional companion overview: at most one, two at Deep. Signals passed to it: page count, teaching or
+catalogue wording, and whether the web step recommended it. Verdicts are saved with the select step, so a
+Retry doesn't repeat the check. A failed check keeps no survey and never fails the build. Surveys left out
+stay in the pool for the open-problems step. The pedagogy prompt marks a companion as optional; the web
+step asks for primary papers and at most one in-depth survey.

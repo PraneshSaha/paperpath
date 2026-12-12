@@ -83,11 +83,17 @@ def _best_chain(g: nx.DiGraph, pool: Pool, src: str, dst: str, max_inner: int) -
 
 def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tuple[str, str]] = ()) -> Ordered:
     spine_max, _ = DEPTH_BUDGET[spec.depth]
+    from paperpath.pathbuilder.surveys import is_survey
+
     dag, removed = prereq_dag(pool, selected, extra)
     yr = {k: _year(pool, k) for k in selected}
-    anchors = [a for a in pool.anchors if a in dag]
+    off = {k for k in selected if k in pool.companions or is_survey(pool.cands[k].rec)}
+    sdag = dag.subgraph(k for k in dag if k not in off)  # the spine never runs through a survey
+    if not len(sdag):
+        sdag = dag
+    anchors = [a for a in pool.anchors if a in sdag]
     if not anchors:  # no landmarks: the best-scoring non-frontier paper anchors the spine
-        anchors = [max(selected, key=lambda k: pool.cands[k].score)]
+        anchors = [max(sdag, key=lambda k: pool.cands[k].score)]
     topo_rank = {
         k: i for i, k in enumerate(nx.lexicographical_topological_sort(dag, key=lambda k: (yr[k], k)))
     }
@@ -96,17 +102,17 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
     gaps = max(1, len(anchors) - 1)
     spine: list[str] = [anchors[0]]
     for a, b in itertools.pairwise(anchors):
-        chain = _best_chain(dag, pool, a, b, max(0, inner_budget // gaps)) or [a, b]
+        chain = _best_chain(sdag, pool, a, b, max(0, inner_budget // gaps)) or [a, b]
         spine.extend(chain[1:])
     # frontier tail: best-scoring descendant chain of the last anchor, using the remaining budget
     left = spine_max - len(spine)
     if left > 0:
-        desc = [k for k in nx.descendants(dag, spine[-1]) if k not in spine]
+        desc = [k for k in nx.descendants(sdag, spine[-1]) if k not in spine]
         tail: list[str] = []
         for k in sorted(desc, key=lambda k: topo_rank[k]):
             if len(tail) >= min(left, 3):
                 break
-            if not tail or nx.has_path(dag, tail[-1], k):
+            if not tail or nx.has_path(sdag, tail[-1], k):
                 tail.append(k)
         spine.extend(tail)
     spine_idx = {k: i for i, k in enumerate(spine)}

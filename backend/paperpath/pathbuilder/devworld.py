@@ -201,7 +201,15 @@ WORLD: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
         2023,
         ["A1", "A3", "A4", "B1", "B2", "A6", "C1"],
         3000,
-        f"A survey of {DET} from hand-crafted features to transformers.",
+        f"We categorise more than 400 detectors from twenty years of {DET} into a taxonomy.",
+        None,
+    ),
+    "SV2": (
+        "Deep learning for generic object detection: A survey",
+        2020,
+        ["A1", "A3", "A4", "B1", "B2"],
+        2500,
+        f"A tutorial-style treatment of {DET} that derives each component from first principles.",
         None,
     ),
     "X1": (
@@ -221,7 +229,8 @@ WORLD: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
         None,
     ),
 }
-REVIEWS = {"SV"}
+REVIEWS = {"SV", "SV2"}
+PAGES = {"SV": (1, 20), "SV2": (261, 318)}  # biblio page ranges: the in-depth survey is 58 pages
 
 
 def work(k: str) -> dict[str, Any]:
@@ -238,6 +247,7 @@ def work(k: str) -> dict[str, Any]:
         "abstract_inverted_index": {w: [i for i, x in enumerate(words) if x == w] for w in set(words)},
         "referenced_works": [f"https://openalex.org/W9{r}" for r in refs],
         "type": "review" if k in REVIEWS else "article",
+        "biblio": {"first_page": str(PAGES[k][0]), "last_page": str(PAGES[k][1])} if k in PAGES else {},
         "authorships": [{"author": {"display_name": "A. Researcher"}}],
         "primary_location": {"source": {"display_name": "Dev Proceedings"}},
     }

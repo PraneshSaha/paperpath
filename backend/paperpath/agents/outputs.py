@@ -53,6 +53,18 @@ class WebScoutOut(BaseModel):
     note: str = Field(default="", description="One sentence on what you searched and found")
 
 
+class SurveyCheck(BaseModel):
+    survey: int = Field(description="The survey's number in the list")
+    in_depth: bool = Field(description="True only if it teaches the field in depth, not if it lists papers")
+    reason: str = Field(default="", description="A few words: what made you decide")
+
+
+class SurveyChecks(BaseModel):
+    """Survey check: which surveys teach the field in depth (kept as companion overviews)."""
+
+    checks: list[SurveyCheck] = Field(default=[], max_length=8)
+
+
 class TopicSpecOut(BaseModel):
     """IntentAgent: what a path about the learner's topic should cover."""
 

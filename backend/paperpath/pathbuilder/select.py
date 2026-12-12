@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
 import numpy as np
 
@@ -48,12 +49,18 @@ def select(
         if k in sims:
             covered = np.maximum(covered, sims[k])
 
+    from paperpath.pathbuilder.surveys import is_survey
+
+    def survey(c: Any) -> bool:  # surveys never compete for slots (see surveys.py)
+        return is_survey(c.rec)
+
     for a in pool.anchors:
-        take(a, "anchor (landmark paper)")
+        if not survey(pool.cands[a]):
+            take(a, "anchor (landmark paper)")
     # foundational: oldest quartile, highest centrality
     years = sorted(c.rec.year for c in pool.cands.values() if c.rec.year)
     q1 = years[len(years) // 4] if years else 0
-    old = [c for c in pool.cands.values() if c.rec.year and c.rec.year <= q1]
+    old = [c for c in pool.cands.values() if c.rec.year and c.rec.year <= q1 and not survey(c)]
     if not any((pool.cands[k].rec.year or 9999) <= q1 for k in chosen) and old:
         f = max(old, key=lambda c: c.scores["centrality"])
         take(f.key, "foundational quota (most central of the oldest quartile)")
@@ -63,7 +70,10 @@ def select(
         (
             c
             for c in pool.cands.values()
-            if is_frontier(c, today) and c.key not in chosen and c.scores["relevance"] >= min_rel
+            if is_frontier(c, today)
+            and c.key not in chosen
+            and c.scores["relevance"] >= min_rel
+            and not survey(c)
         ),
         key=lambda c: c.scores["frontier"],
         reverse=True,
@@ -74,7 +84,7 @@ def select(
     while len(chosen) < total:
         best, best_val = None, -1e9
         for c in pool.cands.values():
-            if c.key in chosen or c.scores["relevance"] < min_rel or is_frontier(c, today):
+            if c.key in chosen or c.scores["relevance"] < min_rel or is_frontier(c, today) or survey(c):
                 continue
             c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)
             s = base_score(c, w)

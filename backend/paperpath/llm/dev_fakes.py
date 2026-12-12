@@ -756,7 +756,27 @@ def web_scout(text: str) -> dict[str, Any]:
     }
 
 
+def survey_check(text: str) -> dict[str, Any]:
+    """In depth when the survey's block shows teaching wording or 40+ pages; otherwise a list of papers."""
+    checks = []
+    for block in re.findall(r"<survey n=(\d+)>(.*?)</survey>", text, re.S):
+        n, body = int(block[0]), block[1]
+        pages = re.search(r"(\d+) pages", body)
+        deep = bool(re.search(r"first principles|tutorial|unified perspective", body, re.I)) or bool(
+            pages and int(pages.group(1)) >= 40
+        )
+        checks.append(
+            {
+                "survey": n,
+                "in_depth": deep,
+                "reason": "teaches from first principles" if deep else "a list of papers",
+            }
+        )
+    return {"checks": checks}
+
+
 HANDLERS = {
+    "SurveyChecks": survey_check,
     "WebScoutOut": web_scout,
     "TopicSpecOut": topic,
     "ConceptBatch": concepts,

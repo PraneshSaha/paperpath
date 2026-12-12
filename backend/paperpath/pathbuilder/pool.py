@@ -45,6 +45,7 @@ class Pool:
     by_title: dict[str, str] = field(default_factory=dict)
     # local (non-SPECTER2) vectors bunch their cosines near the top: rescale them per pool (score/select)
     calibrate: bool = False
+    companions: set[str] = field(default_factory=set)  # in-depth surveys kept as optional overviews
 
     def canon(self, k: str) -> str:
         return self.alias.get(k, k)

@@ -35,6 +35,7 @@ from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
 from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
 from paperpath.pathbuilder.source import Scholar
+from paperpath.pathbuilder.surveys import is_survey
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
 STEPS: list[tuple[str, str]] = [
@@ -51,7 +52,7 @@ STEPS: list[tuple[str, str]] = [
     ("done", "Draft ready"),
 ]
 STEP_IDX = {s: i for i, (s, _) in enumerate(STEPS)}
-LLM_STEPS = ("intent", "web", "concepts", "pedagogy")
+LLM_STEPS = ("intent", "web", "select", "concepts", "pedagogy")  # select: its survey verdicts
 CONCEPT_BATCH = 12
 MERGE_COS = 0.85
 ABSTRACT_CHARS = 900
@@ -229,7 +230,7 @@ class PathBuild:
         await self._step("seeds", lambda: self._seeds(spec, anchors_in, web))
         await self._step("expand", lambda: self._expand(spec))
         subs: list[np.ndarray] = await self._step("score", lambda: self._score(spec))
-        chosen: list[str] = await self._step("select", lambda: self._select(spec, subs))
+        chosen: list[str] = (await self._step("select", lambda: self._select(spec, subs)))["chosen"]
         concepts = await self._step("concepts", lambda: self._concepts(spec, chosen))
         ordered: Ordered = await self._step("order", lambda: self._order(spec, chosen, concepts))
         plan = await self._step("pedagogy", lambda: self._pedagogy(spec, ordered, concepts))
@@ -441,7 +442,7 @@ class PathBuild:
         return detail, subs
 
     # ---- 5. select ------------------------------------------------------------------------------
-    async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, list[str]]:
+    async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, dict[str, Any]]:
         chosen = select(self.pool, spec, subs, self.w, self.today)
         if len(chosen) < 2:
             raise StepError("Too few related papers were found to make a path. Try a broader topic.")
@@ -455,7 +456,84 @@ class PathBuild:
             f"{_DEPTH_LABEL[spec.depth]} depth → {len(chosen)} papers · foundational {'✓' if found else '✗'} · "
             f"frontier (≤18 mo) {'✓' if front else '✗ none found'}"
         )
-        return detail, chosen
+        kept, line, verdicts = await self._surveys(spec, chosen)
+        return detail + (f"\n{line}" if line else ""), {"chosen": chosen + kept, "surveys": verdicts}
+
+    async def _surveys(
+        self, spec: TopicSpec, chosen: list[str]
+    ) -> tuple[list[str], str, dict[str, dict[str, Any]]]:
+        """Surveys stay out unless one teaches the field in depth (surveys.py). Never fails the build."""
+        from paperpath.pathbuilder.surveys import CANDIDATES, CAP, is_survey, signals
+
+        cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
+        found = sorted(
+            (
+                c
+                for c in self.pool.cands.values()
+                if is_survey(c.rec) and c.scores.get("relevance", 0) >= cut and c.key not in chosen
+            ),
+            key=lambda c: c.score,
+            reverse=True,
+        )
+        if not found:
+            return [], "", {}
+        top = found[:CANDIDATES]
+        saved = (self.saved.get("select") or {}).get("surveys") or {}
+        if all(c.key in saved for c in top):  # a retry: reuse the earlier check
+            verdicts: dict[str, dict[str, Any]] = {c.key: saved[c.key] for c in top}
+        else:
+            checked = await self._check_surveys(spec, top)
+            if checked is None:
+                return [], f"surveys: {len(found)} found · none kept (the in-depth check failed)", {}
+            verdicts = checked
+        kept: list[str] = []
+        notes: list[str] = []
+        for c in top:
+            v = verdicts.get(c.key) or {}
+            if v.get("in_depth") and len(kept) < CAP[spec.depth]:
+                kept.append(c.key)
+                self.pool.companions.add(c.key)
+                why = "; ".join([*signals(c), v.get("reason", "").strip()][:3]).strip("; ")
+                c.reason = f"companion overview (an in-depth survey): {v.get('reason', '').strip()}"
+                notes.append(f"kept “{c.rec.title}” as an optional overview ({why})")
+        left = len(found) - len(kept)
+        parts = [f"surveys: {len(found)} found", *notes]
+        if left:
+            parts.append(f"left out {left} (they list papers more than they teach)")
+        return kept, " · ".join(parts), verdicts
+
+    async def _check_surveys(self, spec: TopicSpec, top: list[Any]) -> dict[str, dict[str, Any]] | None:
+        from paperpath.agents.outputs import SurveyChecks
+        from paperpath.pathbuilder.surveys import signals
+
+        listed = [
+            {
+                "n": i + 1,
+                "title": c.rec.title,
+                "year": c.rec.year,
+                "citations": c.rec.citation_count or 0,
+                "signals": "; ".join(signals(c)) or "none",
+                "abstract": (c.rec.abstract or "")[:900],
+            }
+            for i, c in enumerate(top)
+        ]
+        try:
+            out: SurveyChecks = await self.run_agent(
+                "path_survey_check",
+                PathBuildDeps(
+                    topic=TopicCtx(core_query=spec.core_query, subtopics=spec.subtopics),
+                    input=Input.model_validate({"surveys": listed}),
+                ),
+            )
+        except Exception:  # the check is a nicety: without it, no survey joins
+            return None
+        by_n = {ch.survey: ch for ch in out.checks}
+        return {
+            c.key: {"in_depth": bool(by_n[i].in_depth), "reason": by_n[i].reason}
+            if i in by_n
+            else {"in_depth": False, "reason": "not checked"}
+            for i, c in enumerate(top, 1)
+        }
 
     # ---- 6. concepts (+10: implementability, dataset) -------------------------------------------
     async def _concepts(self, spec: TopicSpec, chosen: list[str]) -> tuple[str, dict[str, Any]]:
@@ -580,7 +658,10 @@ class PathBuild:
         rest = [
             c
             for k, c in self.pool.cands.items()
-            if k not in s and c.scores.get("relevance", 0) >= cut and not is_frontier(c, self.today)
+            if k not in s
+            and c.scores.get("relevance", 0) >= cut
+            and not is_frontier(c, self.today)
+            and not is_survey(c.rec)  # a swap can't bring a survey back in
         ]
         return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
 
@@ -601,7 +682,11 @@ class PathBuild:
             {
                 "n": i + 1,
                 "stage": stage[k] + 1,
-                "place": "spine" if k in o.spine else "branch",
+                "place": "spine"
+                if k in o.spine
+                else "companion overview (optional)"
+                if k in self.pool.companions
+                else "branch",
                 "title": self.pool.cands[k].rec.title,
                 "year": self.pool.cands[k].rec.year,
                 "introduces": names(k, "introduces"),

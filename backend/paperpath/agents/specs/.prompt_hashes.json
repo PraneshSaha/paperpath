@@ -24,12 +24,16 @@
     "hash": "762157317947b59c"
   },
   "path_pedagogy": {
-    "version": 2,
-    "hash": "57d2dac5f664d797"
+    "version": 3,
+    "hash": "48487b80e86705e1"
+  },
+  "path_survey_check": {
+    "version": 1,
+    "hash": "eda81f1906540045"
   },
   "path_web_scout": {
-    "version": 2,
-    "hash": "bcee778b4d57e4c0"
+    "version": 3,
+    "hash": "8c6653db2eb90697"
   },
   "probe_ping": {
     "version": 4,

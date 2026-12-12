@@ -36,11 +36,24 @@ TOPICS = ("rcnn", "diffusion", "gnn", "rlhf", "nerf")
 SPEC_DIR = Path(__file__).resolve().parent.parent / "spikes" / "topics"
 
 
-def _req_key(request: httpx.Request) -> str:
+# OpenAlex fields added to `select` after the fixtures were recorded (2026-12-12: type and biblio, for
+# surveys). Replay drops them from the key, so the frozen answers still match; they just lack the fields.
+LATER_FIELDS = (",type,biblio",)
+
+
+def _req_key(request: httpx.Request, *, legacy: bool = False) -> str:
     """Method + URL with sorted query params, minus the contact email (never stored)."""
     u = urlsplit(str(request.url))
     q = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "mailto")
+    if legacy:
+        q = [(k, _drop_later(v) if k == "select" else v) for k, v in q]
     return f"{request.method} {urlunsplit((u.scheme, u.netloc, u.path, urlencode(q), ''))}"
+
+
+def _drop_later(select: str) -> str:
+    for f in LATER_FIELDS:
+        select = select.replace(f, "")
+    return select
 
 
 class RecordingTransport(httpx.AsyncBaseTransport):
@@ -75,7 +88,7 @@ class ReplayTransport(httpx.AsyncBaseTransport):
         self.served = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        hit = self.responses.get(_req_key(request))
+        hit = self.responses.get(_req_key(request)) or self.responses.get(_req_key(request, legacy=True))
         if hit is None:
             raise NetworkRefused(f"not in the golden fixture (network refused): {_req_key(request)[:200]}")
         self.served += 1
@@ -173,6 +186,10 @@ def invariants(res: BuildResult, today: date) -> list[tuple[str, bool, str]]:
         if k not in pool.anchors and pool.cands[k].scores.get("relevance", 1.0) < MIN_RELEVANCE_CALIBRATED
     ]
     out.append(("no off-topic paper on the spine", not off, f"off-topic: {off}" if off else "none"))
+    from paperpath.pathbuilder.surveys import is_survey
+
+    sv = [pool.cands[k].rec.title for k in o.spine if is_survey(pool.cands[k].rec)]
+    out.append(("no survey on the spine", not sv, f"surveys: {sv}" if sv else "none"))
     return out
 
 

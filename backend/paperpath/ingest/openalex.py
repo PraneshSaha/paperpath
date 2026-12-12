@@ -9,7 +9,8 @@ from paperpath.ingest.records import PaperRecord, norm_doi
 
 BASE = "https://api.openalex.org"
 SELECT = (
-    "id,doi,title,publication_year,cited_by_count,ids,primary_location,authorships,abstract_inverted_index"
+    "id,doi,title,publication_year,cited_by_count,ids,primary_location,authorships,abstract_inverted_index,"
+    "type,biblio"
 )
 
 
@@ -22,6 +23,15 @@ def _abstract(inv: dict[str, list[int]] | None) -> str | None:
 
 def short_id(oa: str | None) -> str | None:
     return oa.rsplit("/", 1)[-1] if oa else None
+
+
+def _pages(biblio: dict[str, Any] | None) -> int | None:
+    b = biblio or {}
+    try:
+        n = int(str(b.get("last_page"))) - int(str(b.get("first_page"))) + 1
+    except (TypeError, ValueError):
+        return None
+    return n if 0 < n < 2000 else None
 
 
 def to_record(w: dict[str, Any]) -> PaperRecord:
@@ -48,6 +58,8 @@ def to_record(w: dict[str, Any]) -> PaperRecord:
         citation_count=w.get("cited_by_count"),
         oa_pdf_url=loc.get("pdf_url") or None,
         source="openalex",
+        work_type=w.get("type") or None,
+        pages=_pages(w.get("biblio")),
     )
 
 
