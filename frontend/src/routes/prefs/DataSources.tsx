@@ -149,6 +149,29 @@ export function DataSources() {
           checked={ds.data.path_web_search}
           onChange={(v) => save.mutate({ path_web_search: v })}
         />
+        <Field
+          label="Search with"
+          htmlFor="web-provider"
+          hint={
+            ds.data.web_search_choices.length
+              ? "Automatic uses the path builder's provider if it can search, otherwise your default, then the others in the order you added them."
+              : "None of your providers has a web search. Add DeepSeek (deepseek-flash), Anthropic or OpenAI under Providers."
+          }
+        >
+          <select
+            id="web-provider"
+            value={ds.data.web_search_choices.some((c) => c.id === ds.data.path_web_search_provider) ? (ds.data.path_web_search_provider ?? "") : ""}
+            disabled={!ds.data.path_web_search || !ds.data.web_search_choices.length}
+            onChange={(e) => save.mutate({ path_web_search_provider: e.target.value })}
+          >
+            <option value="">Automatic</option>
+            {ds.data.web_search_choices.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.model})
+              </option>
+            ))}
+          </select>
+        </Field>
       </Card>
       <ErrorText error={save.error} />
       <p className="text-xs text-muted" data-testid="attribution">

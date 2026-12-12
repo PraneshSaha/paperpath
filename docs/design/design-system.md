@@ -265,6 +265,9 @@ Rules:
   - Preferences → Data sources has a "Web search when building a path" card, built only from
     `Card`/`CardHeader`, `Pill` and `CheckboxField`. Its badge reads off / on · provider / on · provider
     can't search, and a status line names the routed provider and model.
+  - The card has a *Search with* select (`Field` plus a native `select`, like Habit's rollover hour): Automatic plus
+    the providers that can search. It's disabled when the switch is off or no provider can search, and its hint says
+    what Automatic does.
   - The build log has an 11th step, "Search the web". When it's skipped it still shows, as "Skipped:"
     plus the reason, so the step list is the same for every build.
 - **2026-12-10 (M6)**

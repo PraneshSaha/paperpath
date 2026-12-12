@@ -30,7 +30,12 @@ Screenshots and the raw results file are in `docs/testing/evidence/web/`.
    routed provider. Example: `deepseek-v4-pro` writes the path and `deepseek-flash` searches for it. The
    log reads "deepseek (deepseek-flash) searched the web for deepseek-pro (deepseek-v4-pro), which
    can't: …", and the card says the same.
-5. **Prompted output for the web step.** DeepSeek rejects its web tools beside any other tool,
+5. **"Search with"** (Preferences → Data sources). Pick which provider runs the web search, or leave it on
+   Automatic (rule 4). The list holds only providers that can search, and the API rejects any other.
+   A choice that stops being valid (the provider was removed) falls back to Automatic. The log reads
+   "… searched the web (your choice under Search with)". It never claims the routed provider can't
+   search when you simply picked another.
+6. **Prompted output for the web step.** DeepSeek rejects its web tools beside any other tool,
    including pydantic-ai's output tool. A new agent field, `output_mode: prompted`, puts the schema in
    the instructions instead.
 
@@ -38,10 +43,10 @@ Screenshots and the raw results file are in `docs/testing/evidence/web/`.
 
 | | Result |
 |---|---|
-| Scenario checks | **13 pass, 0 fail** in the final clean run of `up W Z down`, with the fallback checks W9–W11. The 2 live Ollama checks (O1, O2) pass from the first run; O wasn't repeated, because the topic step didn't change |
-| pytest | 394 passed with `-m ""`, perf included (377 before). 17 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: the router choosing a searching provider (your exact setup: pro routed, flash searches; none can → skip; default preferred), the fallback run going to that provider's model, the log naming who searched for whom; which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
+| Scenario checks | **16 pass, 0 fail** in the final clean run of `up W Z down`, with the fallback checks W9–W11 and the *Search with* checks W12–W14. The 2 live Ollama checks (O1, O2) pass from the first run; O wasn't repeated, because the topic step didn't change |
+| pytest | 397 passed with `-m ""`, perf included (377 before). 20 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: *Search with* (your choice wins over Automatic; a stale or non-searching choice falls back; the API only accepts providers that can search); the router choosing a searching provider (your exact setup: pro routed, flash searches; none can → skip; default preferred), the fallback run going to that provider's model, the log naming who searched for whom; which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
 | Path API tests | The build log asserts the topic step's search, the web step's 4 finds, "3 of 4 matched" and the ✗ line; the settings switch is saved |
-| vitest | 65 passed (4 new: the card's status sentence in each case) |
+| vitest | 66 passed (5 new: the card's status sentence in each case, including your choice) |
 | Playwright | 10 passed (the paths spec checks the three new log lines) |
 | ruff, mypy, tsc, agent definitions | clean; 18 agents valid (new: `path_web_scout`; `path_intent` is version 2) |
 

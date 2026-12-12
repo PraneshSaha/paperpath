@@ -565,8 +565,9 @@ class WebSearchInfo:
     provider: str  # display name of the provider that searches (or the routed one, when none can)
     model: str
     provider_id: str = ""
-    fallback: bool = False
+    fallback: bool = False  # a provider other than the routed one searches
     routed: str = ""  # "name (model)" of the provider routed to the role
+    chosen: bool = False  # it searches because you picked it under "Search with"
 
 
 class DbModelRouter:
@@ -606,26 +607,13 @@ class DbModelRouter:
             raise ProviderError(f"provider {provider_id} no longer exists")
         return self._model(cfg)
 
-    def web_search(self, role: str) -> WebSearchInfo:
-        """Who can run a web search for `role` (no network call).
-
-        The routed provider when it has its own web search; otherwise the first other provider you added
-        that has one, default first, then in the order added. API-key providers only (see
-        supports_web_search).
-        """
-        try:
-            routed = self.resolve(role)
-            routed_model = self._model(routed)
-        except ProviderError:
-            return WebSearchInfo(False, "", "")
-        label = f"{routed.name} ({routed.model})" if routed.model else routed.name
-        if supports_web_search(routed, routed_model):
-            return WebSearchInfo(True, routed.name, routed.model or "", routed.id, False, label)
+    def web_search_candidates(self) -> list[ProviderConfig]:
+        """Every provider you added that has its own web search: default first, then in the order added."""
         with self.db.read() as c:
             rows = c.execute(
-                "SELECT * FROM providers WHERE kind = 'api' AND id != ? ORDER BY is_default DESC, created_at",
-                (routed.id,),
+                "SELECT * FROM providers WHERE kind = 'api' ORDER BY is_default DESC, created_at"
             ).fetchall()
+        out = []
         for r in rows:
             cfg = _row_to_cfg(r)
             try:
@@ -633,8 +621,36 @@ class DbModelRouter:
             except ProviderError:  # no key stored, SDK missing: not a candidate
                 continue
             if supports_web_search(cfg, m):
-                return WebSearchInfo(True, cfg.name, cfg.model or "", cfg.id, True, label)
-        return WebSearchInfo(False, routed.name, routed.model or "", "", False, label)
+                out.append(cfg)
+        return out
+
+    def web_search(self, role: str) -> WebSearchInfo:
+        """Who runs the web search for `role` (no network call).
+
+        The provider chosen under Preferences → Data sources → "Search with", if it can still search.
+        Otherwise (Automatic): the routed provider when it has its own web search, else the first other
+        provider you added that has one, default first. API-key providers only (see supports_web_search).
+        """
+        from paperpath.services import prefs
+
+        try:
+            routed = self.resolve(role)
+            routed_model = self._model(routed)
+        except ProviderError:
+            return WebSearchInfo(False, "", "")
+        label = f"{routed.name} ({routed.model})" if routed.model else routed.name
+        with self.db.read() as c:
+            chosen = prefs.get_pref(c, "path_web_search_provider")
+        candidates = self.web_search_candidates()
+        pick = next((cfg for cfg in candidates if cfg.id == chosen), None)
+        picked = pick is not None
+        if pick is None and supports_web_search(routed, routed_model):
+            pick = routed
+        if pick is None and candidates:
+            pick = candidates[0]
+        if pick is None:
+            return WebSearchInfo(False, routed.name, routed.model or "", "", False, label)
+        return WebSearchInfo(True, pick.name, pick.model or "", pick.id, pick.id != routed.id, label, picked)
 
     def invalidate(self) -> None:
         self._cache.clear()

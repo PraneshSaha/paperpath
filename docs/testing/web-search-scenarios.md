@@ -28,6 +28,9 @@ Run by Claude in a **headed** browser (agent-browser) on a throwaway home throug
 | W9 | With the path builder routed to Ollama (no web search), the card says the Fake planner you also added runs the search for it |
 | W10 | A build on a fake provider without web search: the log says the Fake planner searched the web for it |
 | W11 | The search ran on the Fake planner; the topic, concept and pedagogy steps ran on the routed provider (agent runs table) |
+| W12 | *Search with* lists Automatic plus only the providers that can search (not Ollama, not the no-web fake) |
+| W13 | A picked provider survives a reload, and the card says it runs the search because you chose it |
+| W14 | The build log says the search ran on your choice |
 | O1 | Live (Ollama): the topic step runs on a real model, which chooses its own searches |
 | O2 | Live (Ollama): Ollama has no web search. The first run, before the fallback existed, logged "Skipped". The script now expects the Fake planner to search for it |
 | Z1 | No page errors |

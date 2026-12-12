@@ -372,3 +372,77 @@ def test_the_log_says_who_searched_for_whom():
     assert _web_detail(r).startswith(
         "deepseek (deepseek-flash) searched the web for deepseek-pro (deepseek-v4-pro), which can't: 1 paper recommended"
     )
+
+
+# ---- "Search with": your choice -------------------------------------------------------------------
+async def _choose(d, pid):
+    from paperpath.services import prefs
+
+    async with d.write() as c:
+        prefs.put_pref(c, "path_web_search_provider", pid)
+
+
+async def test_your_choice_wins_over_automatic(router):
+    d, r = router
+    flash = await _add(d, kind="api", provider="deepseek", name="deepseek", model="deepseek-flash")
+    claude = await _add(d, kind="api", provider="anthropic", name="Claude", model="claude-sonnet-5-5")
+    await _route(d, flash.id)  # flash could search itself...
+    await _choose(d, claude.id)  # ...but you picked Claude
+    info = r.web_search("path_builder")
+    assert info.provider_id == claude.id and info.chosen and info.fallback
+    assert [c.id for c in r.web_search_candidates()] == [flash.id, claude.id]  # default first
+    w = web_scout(_F(info), lambda: None, enabled=True)
+    assert w.provider == "Claude (claude-sonnet-5-5)" and w.chosen and w.for_routed == ""
+    from paperpath.pathbuilder.pipeline import _web_detail
+
+    assert _web_detail({"papers": [], "provider": w.provider, "chosen": True}).startswith(
+        "Claude (claude-sonnet-5-5) searched the web (your choice under Search with): 0 papers"
+    )
+
+
+async def test_a_stale_choice_falls_back_to_automatic(router):
+    d, r = router
+    flash = await _add(d, kind="api", provider="deepseek", name="deepseek", model="deepseek-flash")
+    pro = await _add(d, kind="api", provider="deepseek", name="deepseek-pro", model="deepseek-v4-pro")
+    await _route(d, pro.id)
+    await _choose(d, "pv-deleted")  # a provider that was removed
+    info = r.web_search("path_builder")
+    assert info.provider_id == flash.id and not info.chosen and info.fallback
+    await _choose(d, pro.id)  # can't search: not a valid choice either
+    assert r.web_search("path_builder").provider_id == flash.id
+
+
+def test_the_api_only_accepts_providers_that_can_search(app_client, memory_keyring):
+
+    def add(body):
+        r = app_client.post("/api/providers", json=body)
+        assert r.status_code in (200, 201), r.text
+        return r.json()["id"]
+
+    flash = add(
+        {
+            "kind": "api",
+            "provider": "deepseek",
+            "model": "deepseek-flash",
+            "name": "deepseek",
+            "api_key": "sk-fake-test",
+        }
+    )
+    pro = add(
+        {
+            "kind": "api",
+            "provider": "deepseek",
+            "model": "deepseek-v4-pro",
+            "name": "deepseek-pro",
+            "api_key": "sk-fake-test",
+        }
+    )
+    ds = app_client.get("/api/settings/data-sources").json()
+    assert [c["id"] for c in ds["web_search_choices"]] == [flash]  # pro can't search
+    assert ds["path_web_search_provider"] is None
+    r = app_client.put("/api/settings/data-sources", json={"path_web_search_provider": pro})
+    assert r.status_code == 422 and "can't search the web" in r.json()["detail"]
+    r = app_client.put("/api/settings/data-sources", json={"path_web_search_provider": flash})
+    assert r.json()["path_web_search_provider"] == flash and r.json()["web_search"]["chosen"] is True
+    r = app_client.put("/api/settings/data-sources", json={"path_web_search_provider": ""})
+    assert r.json()["path_web_search_provider"] is None

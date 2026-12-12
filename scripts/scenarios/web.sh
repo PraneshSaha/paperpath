@@ -122,6 +122,20 @@ W)  # the fake planner reports a web search, like DeepSeek's deepseek-flash or a
   shcheck W11 "the search ran on the Fake planner; the topic, concept and pedagogy steps on the routed provider" \
     $([ "$WS" = "$FP" -a "$OTHER" = "$NW" ] && echo 1 || echo 0) "web scout on $WS (Fake planner $FP); others on $OTHER (routed $NW)"
   $AB scrollintoview '[aria-label="Build log"]' >/dev/null 2>&1; shot W6-build-log-fallback
+  # "Search with": pick the provider yourself
+  go /preferences/data-sources; sleep 1.5
+  check W12 "Search with lists Automatic plus only the providers that can search (not Ollama, not the no-web fake)" '
+    const s = await waitFor(()=>q("#web-provider")); const opts = [...s.options].map(o=>norm(o.textContent));
+    return [JSON.stringify(opts) === JSON.stringify(["Automatic","Fake planner (planner)"]) && s.value === "" && !s.disabled, JSON.stringify(opts)];'
+  pick '#web-provider' "$FP"; sleep 1
+  go /preferences/data-sources; sleep 1.5
+  check W13 "picked: saved across a reload, and the card says it runs the search as you chose" '
+    const s = await waitFor(()=>q("#web-provider")); const t = norm(webCard().innerText);
+    return [s.value === "'"$FP"'" && /Fake planner \(planner\) runs the search, as you chose; Fake no-web \(planner-no-web\) builds the path/.test(t), s.value+" · "+t.slice(t.indexOf("Fake planner (planner) runs"), t.indexOf("Fake planner (planner) runs")+110)];'
+  $AB scrollintoview '[aria-labelledby="web-h"]' >/dev/null 2>&1; shot W7-search-with
+  buildTopic "Feature pyramid detectors" 90
+  check W14 "the build log says the search ran on your choice" '
+    const t = stepTxt("web"); return [/Fake planner \(planner\) searched the web \(your choice under Search with\): 4 papers recommended/.test(t), t.slice(0,160)];'
   ;;
 O)  # live: a real local model (Ollama) on the topic step, with the search tools; its web step is skipped
   buildTopic "diffusion models for image generation" 600

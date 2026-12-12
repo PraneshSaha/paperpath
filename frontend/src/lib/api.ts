@@ -136,7 +136,11 @@ export interface DataSources {
   /** The learner's switch for the path builder's web step. */
   path_web_search: boolean;
   /** Whether the provider routed to the path builder has its own web search. */
-  web_search: { available: boolean; provider: string; model: string; fallback: boolean; routed: string };
+  web_search: { available: boolean; provider: string; model: string; fallback: boolean; routed: string; chosen: boolean };
+  /** The "Search with" choice: a provider id, or null for Automatic. */
+  path_web_search_provider: string | null;
+  /** Providers you added that have their own web search. */
+  web_search_choices: { id: string; name: string; model: string }[];
 }
 export interface AgentInfo {
   id: string;

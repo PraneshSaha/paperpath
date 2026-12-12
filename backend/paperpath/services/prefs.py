@@ -19,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "require_quiz_pass": False,
     # path builder: let a provider with its own web search look for recommended papers (step 2)
     "path_web_search": True,
+    "path_web_search_provider": None,  # a provider id, or None for Automatic
     # M4 habit
     "day_rollover_hour": 4,
     "reminder_enabled": False,

@@ -96,6 +96,7 @@ class WebScout:
     reason: str = "web search is off"
     provider: str = ""  # "name (model)" of the provider that searches
     for_routed: str = ""  # set when it searches for the path builder's provider, which can't
+    chosen: bool = False  # picked under Preferences → Data sources → "Search with"
 
 
 class PathBuild:
@@ -357,6 +358,7 @@ class PathBuild:
             "note": out.note.strip()[:300],
             "provider": self.web.provider,
             "for": self.web.for_routed,
+            "chosen": self.web.chosen,
         }
         return _web_detail(r), r
 
@@ -734,6 +736,8 @@ def _web_detail(r: dict[str, Any]) -> str:
     who = r.get("provider") or "The model"
     if r.get("for"):
         who += f" searched the web for {r['for']}, which can't"
+    elif r.get("chosen"):
+        who += " searched the web (your choice under Search with)"
     else:
         who += " searched the web"
     head = f"{who}: {len(papers)} paper{'' if len(papers) == 1 else 's'} recommended"

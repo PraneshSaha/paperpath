@@ -39,6 +39,13 @@ class WebSearchOut(BaseModel):
     model: str = ""
     fallback: bool = False  # the routed provider can't search, so `provider` searches for it
     routed: str = ""  # "name (model)" routed to the path builder
+    chosen: bool = False  # it searches because it was picked under "Search with"
+
+
+class SearchChoice(BaseModel):
+    id: str
+    name: str
+    model: str
 
 
 class DataSourcesOut(BaseModel):
@@ -46,6 +53,8 @@ class DataSourcesOut(BaseModel):
     openalex_email: str | None
     path_web_search: bool = True  # the learner's switch
     web_search: WebSearchOut = WebSearchOut(available=False)
+    path_web_search_provider: str | None = None  # the "Search with" choice; None = Automatic
+    web_search_choices: list[SearchChoice] = []  # providers you added that can search
 
 
 class DataSourcesIn(BaseModel):
@@ -53,6 +62,7 @@ class DataSourcesIn(BaseModel):
     openalex_email: EmailStr | None = None
     clear_openalex_email: bool = False
     path_web_search: bool | None = None
+    path_web_search_provider: str | None = None  # a provider id; "" = Automatic
 
 
 @router.get("/settings/data-sources")
@@ -60,17 +70,23 @@ async def read_data_sources(db: DB, rt: RT) -> DataSourcesOut:
     with db.read() as c:
         email = prefs.get_pref(c, "openalex_email")
         web_on = bool(prefs.get_pref(c, "path_web_search"))
+        chosen = prefs.get_pref(c, "path_web_search_provider")
     info = rt.factory.web_search_for("path_web_scout") if rt.factory is not None else None
+    cands = getattr(rt.router, "web_search_candidates", None)
+    choices = [SearchChoice(id=p.id, name=p.name, model=p.model or "") for p in cands()] if cands else []
     return DataSourcesOut(
         s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)),
         openalex_email=email,
         path_web_search=web_on,
+        path_web_search_provider=chosen,
+        web_search_choices=choices,
         web_search=WebSearchOut(
             available=info.available,
             provider=info.provider,
             model=info.model,
             fallback=info.fallback,
             routed=info.routed,
+            chosen=info.chosen,
         )
         if info is not None
         else WebSearchOut(available=False),
@@ -92,6 +108,15 @@ async def write_data_sources(body: DataSourcesIn, db: DB, rt: RT) -> DataSources
     if body.path_web_search is not None:
         async with db.write() as c:
             prefs.put_pref(c, "path_web_search", body.path_web_search)
+    if body.path_web_search_provider is not None:
+        pid = body.path_web_search_provider or None
+        cands = getattr(rt.router, "web_search_candidates", None)
+        if pid is not None and (cands is None or pid not in {p.id for p in cands()}):
+            raise HTTPException(
+                422, "That provider can't search the web. Pick one from the list, or Automatic."
+            )
+        async with db.write() as c:
+            prefs.put_pref(c, "path_web_search_provider", pid)
     return await read_data_sources(db, rt)
 
 

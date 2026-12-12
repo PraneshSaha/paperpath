@@ -121,6 +121,8 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
             res = await factory.run("path_web_scout", deps, web_search=True)
         return res.output
 
+    if info.chosen:  # picked under "Search with": say so, not that the routed provider can't search
+        return WebScout(run=run, provider=who, chosen=True)
     return WebScout(run=run, provider=who, for_routed=info.routed if info.fallback else "")
 
 
