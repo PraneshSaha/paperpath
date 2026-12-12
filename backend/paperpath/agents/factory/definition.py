@@ -20,11 +20,6 @@ class PaperPathMeta(BaseModel):
     role: str = Field(description="Routing role → provider (Preferences → Agent roles).")
     deps: str = Field(description="Deps model name registered in the TypeRegistry.")
     output: str = Field(default="text", description='"text" or an output model name.')
-    output_mode: Literal["tool", "prompted"] = Field(
-        default="tool",
-        description='"prompted": the output schema goes in the instructions and the reply is parsed as JSON '
-        "(for runs that use a provider's web search, which some providers can't combine with tools).",
-    )
     fragments: list[str] = []
     conversation: Literal["thread", "socratic"] | None = None
     stream: bool = False
@@ -58,8 +53,6 @@ class AgentDefinition(BaseModel):
             "capabilities": self.raw.get("capabilities") or [],
             "output": self.meta.output,
         }
-        if self.meta.output_mode != "tool":  # only when set, so existing agents keep their recorded hashes
-            payload["output_mode"] = self.meta.output_mode
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
     def spec_for_build(self) -> dict[str, Any]:

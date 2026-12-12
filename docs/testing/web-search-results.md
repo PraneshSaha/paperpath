@@ -35,16 +35,18 @@ Screenshots and the raw results file are in `docs/testing/evidence/web/`.
    A choice that stops being valid (the provider was removed) falls back to Automatic. The log reads
    "… searched the web (your choice under Search with)". It never claims the routed provider can't
    search when you simply picked another.
-6. **Prompted output for the web step.** DeepSeek rejects its web tools beside any other tool,
-   including pydantic-ai's output tool. A new agent field, `output_mode: prompted`, puts the schema in
-   the instructions instead.
+6. **The web step answers in plain text.** DeepSeek rejects its web tools beside any other tool
+   (including pydantic-ai's output tool) and beside any `response_format` other than `text`. The
+   agent's output is `text`, its instructions give the JSON shape, and `parse_web_scout` finds and
+   validates the object, keeping the good rows. The first version used pydantic-ai's prompted output.
+   That sent `response_format: json_object`, and your first real build was rejected (see below).
 
 ## Summary
 
 | | Result |
 |---|---|
-| Scenario checks | **16 pass, 0 fail** in the final clean run of `up W Z down`, with the fallback checks W9–W11 and the *Search with* checks W12–W14. The 2 live Ollama checks (O1, O2) pass from the first run; O wasn't repeated, because the topic step didn't change |
-| pytest | 397 passed with `-m ""`, perf included (377 before). 20 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: *Search with* (your choice wins over Automatic; a stale or non-searching choice falls back; the API only accepts providers that can search); the router choosing a searching provider (your exact setup: pro routed, flash searches; none can → skip; default preferred), the fallback run going to that provider's model, the log naming who searched for whom; which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
+| Scenario checks | **16 pass, 0 fail** in the final clean run (rerun after the text-output fix) of `up W Z down`, with the fallback checks W9–W11 and the *Search with* checks W12–W14. The 2 live Ollama checks (O1, O2) pass from the first run; O wasn't repeated, because the topic step didn't change |
+| pytest | 398 passed with `-m ""`, perf included (377 before). 20 new tests in `tests/backend/pathbuilder/test_web_search.py`, covering: *Search with* (your choice wins over Automatic; a stale or non-searching choice falls back; the API only accepts providers that can search); the router choosing a searching provider (your exact setup: pro routed, flash searches; none can → skip; default preferred), the fallback run going to that provider's model, the log naming who searched for whom; which providers search; DeepSeek's model class; the **exact DeepSeek request body** (only `{"type": "deepseek_web_search"}` in `tools`, no `json_schema` response format, no `web_search_options`); web search only on web runs, with prompted output and no other tools; the skip reasons; a skipped step isn't saved; a failed search doesn't fail the build; web finds become seeds, never anchors; arXiv id before title; untitled finds dropped |
 | Path API tests | The build log asserts the topic step's search, the web step's 4 finds, "3 of 4 matched" and the ✗ line; the settings switch is saved |
 | vitest | 66 passed (5 new: the card's status sentence in each case, including your choice) |
 | Playwright | 10 passed (the paths spec checks the three new log lines) |
@@ -98,6 +100,11 @@ No call left the machine.
 | A rebuild failed with "Incorrect number of bindings" | The step clean-up query had three placeholders written in by hand. It now has one per model step, so adding the web step can't break it again |
 | A skipped web step would have been saved, so turning web search on later wouldn't take effect on Retry | Skipped and failed web steps aren't saved; only real finds are |
 | The card's last sentence had no subject ("Searches arXiv and OpenAlex either way.") | Now "The path builder searches arXiv and OpenAlex either way." This changed after the first run's screenshots, and the intro sentence changed for the fallback after the second |
+
+## Found by your first real build (2026-12-12)
+| Found | Fix |
+|---|---|
+| The web step on `deepseek-flash` failed with HTTP 400: "response_format: only `text` is supported together with `deepseek_web_search`". The build went on without it, as designed. The topic step on `deepseek-v4-pro` ran 6 searches, and all 8 landmarks matched | The web step asks for plain text and parses it. The request test now checks that no `response_format` is sent at all; before, it only checked for "not `json_schema`", which is why it missed `json_object`. The `output_mode` field is gone (nothing else used it) |
 
 ## Reruns (script problems, not app problems)
 - The first W pass read the path id from the URL, but the build page stays on `/paths/new`, so W5

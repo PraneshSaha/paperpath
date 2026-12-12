@@ -119,7 +119,9 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
             )
         else:
             res = await factory.run("path_web_scout", deps, web_search=True)
-        return res.output
+        from paperpath.agents.outputs import parse_web_scout
+
+        return parse_web_scout(res.output)
 
     if info.chosen:  # picked under "Search with": say so, not that the routed provider can't search
         return WebScout(run=run, provider=who, chosen=True)

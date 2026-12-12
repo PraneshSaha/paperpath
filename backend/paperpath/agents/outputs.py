@@ -266,3 +266,26 @@ class SocraticAssessment(BaseModel):
     missed: list[int] = Field(
         default=[], description="Numbers of the sourced problems the learner never touched"
     )
+
+
+def parse_web_scout(text: str) -> WebScoutOut:
+    """The web scout answers in plain text (DeepSeek allows no response_format beside its web tools), so the
+    JSON object is found and validated here. Code fences and prose around it are ignored."""
+    import json
+    import re
+
+    t = re.sub(r"```(?:json)?", "", text or "")
+    start, end = t.find("{"), t.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("the web search answer had no JSON object in it")
+    data = json.loads(t[start : end + 1])
+    papers = data.get("papers") if isinstance(data, dict) else None
+    if isinstance(papers, list):  # keep the good rows: one malformed row shouldn't lose the rest
+        ok = []
+        for row in papers[:15]:
+            try:
+                ok.append(WebPaper.model_validate(row))
+            except Exception:
+                continue
+        data["papers"] = ok
+    return WebScoutOut.model_validate(data)

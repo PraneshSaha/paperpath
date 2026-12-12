@@ -23,7 +23,7 @@ from tests.backend.pathbuilder.test_build_pipeline import Agents, Bus, _build, _
 
 from paperpath.agents.deps import Input, PathBuildDeps
 from paperpath.agents.factory.factory import AgentFactory, StaticRouter
-from paperpath.agents.outputs import WebScoutOut
+from paperpath.agents.outputs import WebScoutOut, parse_web_scout
 from paperpath.jobs.handlers import web_scout
 from paperpath.llm.registry import ProviderConfig, WebSearchInfo, supports_web_search
 from paperpath.pathbuilder.pipeline import BuildOptions, WebScout
@@ -83,7 +83,10 @@ async def test_deepseek_web_request_has_only_the_web_tool_and_no_json_schema():
                     {
                         "index": 0,
                         "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": json.dumps(answer)},
+                        "message": {
+                            "role": "assistant",
+                            "content": "Here is what I found:\n```json\n" + json.dumps(answer) + "\n```",
+                        },
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
@@ -109,14 +112,16 @@ async def test_deepseek_web_request_has_only_the_web_tool_and_no_json_schema():
             }
         )
     )
-    out = (await f.run("path_web_scout", deps, web_search=True)).output
+    out = parse_web_scout((await f.run("path_web_scout", deps, web_search=True)).output)
     assert isinstance(out, WebScoutOut) and out.papers[0].arxiv_id == "1504.08083"
     body = sent[0]
     assert body["tools"] == [
         {"type": "deepseek_web_search"}
     ]  # nothing else beside it (DeepSeek rejects that)
     assert "tool_choice" not in body or body["tool_choice"] in (None, "auto")
-    assert body.get("response_format", {}).get("type") != "json_schema"
+    # DeepSeek: "response_format: only `text` is supported together with `deepseek_web_search`" (a real
+    # build hit this with json_object), so no response_format at all
+    assert body.get("response_format") in (None, {"type": "text"})
     assert "web_search_options" not in body
 
 
@@ -142,7 +147,7 @@ async def test_factory_adds_web_search_only_for_web_runs():
     assert off.model_request_parameters.native_tools == []
     # prompted output: no function tools and no output tool next to the web search
     assert on.function_tools == [] and on.output_tools == []
-    assert on.model_request_parameters.output_mode == "prompted"
+    assert on.model_request_parameters.output_object is None  # plain text: no response_format
 
 
 # ---- the job decides whether the step runs -----------------------------------------------------------
@@ -258,7 +263,7 @@ async def test_the_fallback_run_goes_to_the_searching_provider():
             calls.append((agent_id, kw))
 
             class R:
-                output = WebScoutOut()
+                output = '{"papers": [], "note": ""}'  # the scout answers in text
 
             return R()
 
@@ -446,3 +451,12 @@ def test_the_api_only_accepts_providers_that_can_search(app_client, memory_keyri
     assert r.json()["path_web_search_provider"] == flash and r.json()["web_search"]["chosen"] is True
     r = app_client.put("/api/settings/data-sources", json={"path_web_search_provider": ""})
     assert r.json()["path_web_search_provider"] is None
+
+
+def test_parse_web_scout_keeps_good_rows_and_explains_a_bad_answer():
+    out = parse_web_scout(
+        'Sure.\n{"papers": [{"title": "Fast R-CNN", "year": 2015}, {"year": "not a paper"}], "note": "n"}\nDone.'
+    )
+    assert [p.title for p in out.papers] == ["Fast R-CNN"] and out.note == "n"
+    with pytest.raises(ValueError, match="no JSON object"):
+        parse_web_scout("I couldn't find anything.")

@@ -3843,16 +3843,6 @@
      "title": "Output",
      "type": "string"
     },
-    "output_mode": {
-     "default": "tool",
-     "description": "\"prompted\": the output schema goes in the instructions and the reply is parsed as JSON (for runs that use a provider's web search, which some providers can't combine with tools).",
-     "enum": [
-      "tool",
-      "prompted"
-     ],
-     "title": "Output Mode",
-     "type": "string"
-    },
     "role": {
      "description": "Routing role \u2192 provider (Preferences \u2192 Agent roles).",
      "title": "Role",

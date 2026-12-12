@@ -341,6 +341,11 @@ def _dev_fake_model(name: str) -> Model:
             return ModelResponse(parts=[TextPart(val)])
         if (s := socratic(messages)) is not None:
             return ModelResponse(parts=[TextPart(s)])
+        reqs = [m for m in messages if isinstance(m, ModelRequest)]
+        if reqs and "Search the web for the research papers" in str(reqs[-1].instructions or ""):
+            from paperpath.llm.dev_fakes import web_scout  # the web step answers in text
+
+            return ModelResponse(parts=[TextPart(json.dumps(web_scout(last_user_text(messages))))])
         return ModelResponse(parts=[TextPart("pineapple")])
 
     def socratic(messages: list[ModelMessage]) -> str | None:

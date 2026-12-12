@@ -146,10 +146,6 @@ class AgentFactory:
             return self._agents[agent_id]
         d = self.definition(agent_id)
         output_type: Any = self.types.output_type(d.meta.output)
-        if d.meta.output_mode == "prompted":
-            from pydantic_ai import PromptedOutput
-
-            output_type = PromptedOutput(output_type)
         agent: Agent[Any, Any] = Agent.from_spec(
             d.spec_for_build(),
             deps_type=self.types.deps_type(d.meta.deps),
