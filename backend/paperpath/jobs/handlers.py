@@ -97,6 +97,24 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
     return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
 
 
+def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
+    """The path builder's web step: run only when it's on and the routed provider has its own web search."""
+    from paperpath.pathbuilder.pipeline import WebScout
+
+    if not enabled:
+        return WebScout(reason="web search is off in Preferences → Data sources")
+    info = factory.web_search_for("path_web_scout")
+    if info is None or not info.available:
+        who = f"{info.provider} ({info.model})" if info and info.provider else "the path builder's provider"
+        return WebScout(reason=f"{who} can't search the web")
+
+    async def run(deps: Any) -> Any:
+        check_cancelled()
+        return (await factory.run("path_web_scout", deps, web_search=True)).output
+
+    return WebScout(run=run, provider=f"{info.provider} ({info.model})" if info.model else info.provider)
+
+
 @job("path_build")
 async def path_build(ctx: JobContext) -> dict[str, Any]:
     """Build (or re-run) the path in `payload.path_id`: steps 1–8 and 10, each shown live in the build log."""
@@ -127,6 +145,9 @@ async def path_build(ctx: JobContext) -> dict[str, Any]:
         on_retry=on_retry,
     )
     scholar, embedder, arxiv = path_sources(rt, http)
+    with ctx.db.read() as c:
+        web_on = bool(prefs.get_pref(c, "path_web_search"))
+    web = web_scout(rt.factory, ctx.check_cancelled, enabled=web_on)
     try:
         res = await PathBuild(
             db=ctx.db,
@@ -139,6 +160,7 @@ async def path_build(ctx: JobContext) -> dict[str, Any]:
             weights=w,
             check_cancelled=ctx.check_cancelled,
             on_step=on_step,
+            web=web,
         ).run()
     finally:
         await http.aclose()

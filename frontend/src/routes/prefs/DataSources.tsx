@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Card, CardHeader } from "../../components/ui/card";
-import { ErrorText, Field } from "../../components/ui/field";
+import { CheckboxField, ErrorText, Field } from "../../components/ui/field";
 import { BusyPill, Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
@@ -121,6 +121,37 @@ export function DataSources() {
             </Button>
           )}
         </Toolbar>
+      </Card>
+      <Card aria-labelledby="web-h" role="region">
+        <CardHeader
+          title={<h2 id="web-h">Web search when building a path</h2>}
+          badges={
+            !ds.data.path_web_search ? (
+              <Pill>off</Pill>
+            ) : ds.data.web_search.available ? (
+              <Pill tone="good">on · {ds.data.web_search.provider}</Pill>
+            ) : (
+              <Pill tone="warn">on · provider can't search</Pill>
+            )
+          }
+        />
+        <p className="text-[13px] text-muted">
+          Before the citation graph is built, the path builder's AI provider searches the web for the papers people recommend
+          for your topic: reading lists, syllabi, surveys and recent work. Every paper it finds is matched to a real record in
+          OpenAlex or Semantic Scholar, and the ones that don't match are left out. The path builder searches arXiv and OpenAlex either way.
+        </p>
+        <p className="text-[13px] text-muted" data-testid="web-search-status">
+          {ds.data.web_search.available
+            ? `${ds.data.web_search.provider} (${ds.data.web_search.model}) can search the web. Your topic goes to its search; nothing else does.`
+            : ds.data.web_search.provider
+              ? `${ds.data.web_search.provider} (${ds.data.web_search.model}) has no web search, so this step is skipped. Providers with one: DeepSeek (deepseek-flash), Anthropic and OpenAI API keys.`
+              : "No provider is set for the path builder yet."}
+        </p>
+        <CheckboxField
+          label="Let the provider search the web"
+          checked={ds.data.path_web_search}
+          onChange={(v) => save.mutate({ path_web_search: v })}
+        />
       </Card>
       <ErrorText error={save.error} />
       <p className="text-xs text-muted" data-testid="attribution">

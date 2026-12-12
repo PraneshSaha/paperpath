@@ -14,6 +14,10 @@ instructions:
     subtopics, and the landmark papers that define it, oldest first.
     </task>
     <rules>
+    - Search before you answer: use search_papers (the database the path is built from) and search_arxiv
+      to see which words the field actually uses and which papers come up, then refine. Use check_title
+      on any landmark you aren't certain of. A few searches are enough; stop when the picture is clear.
+    - The query and other names should be the words papers in this field use, as the searches show.
     - Landmark titles must be exact titles of real, well-known papers. Name fewer rather than guess.
     - If the learner chose papers, they are the anchors: describe the topic they share, and include their
       titles among the landmarks.
@@ -21,10 +25,13 @@ instructions:
     </rules>
 model_settings: {temperature: 0}
 retries: 3
-capabilities: []
+capabilities:
+  - ScholarSearchTools
+  - ToolCallBudget: {max_calls: 6}
+  - UntrustedContent
 metadata:
   paperpath:
-    version: 1
+    version: 2
     role: path_builder
     deps: PathBuildDeps
     output: TopicSpecOut
@@ -38,4 +45,4 @@ metadata:
       {{/each}}
       </paper_excerpt>
       {{/if}}
-    limits: {request_limit: 4}
+    limits: {request_limit: 10, max_tool_calls: 6}

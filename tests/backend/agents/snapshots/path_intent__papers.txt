@@ -8,6 +8,10 @@ should cover: a short title, the query that best finds its papers, other names f
 subtopics, and the landmark papers that define it, oldest first.
 </task>
 <rules>
+- Search before you answer: use search_papers (the database the path is built from) and search_arxiv
+  to see which words the field actually uses and which papers come up, then refine. Use check_title
+  on any landmark you aren't certain of. A few searches are enough; stop when the picture is clear.
+- The query and other names should be the words papers in this field use, as the searches show.
 - Landmark titles must be exact titles of real, well-known papers. Name fewer rather than guess.
 - If the learner chose papers, they are the anchors: describe the topic they share, and include their
   titles among the landmarks.

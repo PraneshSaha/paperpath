@@ -1,0 +1,8 @@
+default:
+  learner: {name: Sam}
+  input:
+    question: "R-CNN and how object detection got fast"
+    title: "R-CNN and region-based object detection"
+    core_query: "region-based object detection"
+    subtopics: ["two-stage detectors", "feature pyramids", "instance segmentation"]
+    landmarks: ["Rich feature hierarchies for accurate object detection and semantic segmentation", "Fast R-CNN"]

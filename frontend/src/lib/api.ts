@@ -133,6 +133,10 @@ export interface Routing {
 export interface DataSources {
   s2_key_masked: string | null;
   openalex_email: string | null;
+  /** The learner's switch for the path builder's web step. */
+  path_web_search: boolean;
+  /** Whether the provider routed to the path builder has its own web search. */
+  web_search: { available: boolean; provider: string; model: string };
 }
 export interface AgentInfo {
   id: string;

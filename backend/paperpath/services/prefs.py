@@ -17,6 +17,8 @@ DEFAULTS: dict[str, Any] = {
     "daily_goal_floor": 15,
     "daily_goal_ceiling": 60,
     "require_quiz_pass": False,
+    # path builder: let a provider with its own web search look for recommended papers (step 2)
+    "path_web_search": True,
     # M4 habit
     "day_rollover_hour": 4,
     "reminder_enabled": False,

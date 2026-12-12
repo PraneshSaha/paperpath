@@ -25,7 +25,12 @@ def test_data_sources_are_user_settable_and_secret_stays_out_of_db(app_client, m
     )
     assert b"s2-SECRET-KEY" not in raw
     r = app_client.put("/api/settings/data-sources", json={"s2_key": "", "clear_openalex_email": True})
-    assert r.json() == {"s2_key_masked": None, "openalex_email": None}
+    body = r.json()
+    assert body["s2_key_masked"] is None and body["openalex_email"] is None
+    assert body["path_web_search"] is True  # on by default
+    r = app_client.put("/api/settings/data-sources", json={"path_web_search": False})
+    assert r.json()["path_web_search"] is False
+    assert app_client.get("/api/settings/data-sources").json()["path_web_search"] is False
 
 
 def test_no_get_route_writes(app_client, settings):

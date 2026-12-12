@@ -318,6 +318,16 @@ def _dev_fake_model(name: str) -> Model:
         return structured(title, text) or facts
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if any(t.name == "search_papers" for t in info.function_tools) and not any(
+            isinstance(p, ToolReturnPart) and p.tool_name == "search_papers" for p in since_user(messages)
+        ):  # the topic step searches once before answering, as a real model would
+            from paperpath.llm.dev_fakes import topic
+
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("search_papers", {"query": topic(last_user_text(messages))["core_query"]})
+                ]
+            )
         if info.output_tools:
             return ModelResponse(
                 parts=[ToolCallPart(info.output_tools[0].name, structured_answer(messages, info))]
@@ -387,6 +397,11 @@ def build_model(cfg: ProviderConfig) -> Model:
         if cfg.base_url:
             kwargs["base_url"] = cfg.base_url
         provider = cls(**kwargs)
+        if cfg.provider == "deepseek":
+            # infer_model gives DeepSeek a plain OpenAIChatModel, which can't send DeepSeek's server-side web tools
+            from pydantic_ai.models.deepseek import DeepSeekChatModel
+
+            return DeepSeekChatModel(cfg.model, provider=provider)
         from pydantic_ai.models import infer_model
 
         return infer_model(f"{cfg.provider}:{cfg.model}", provider_factory=lambda _name: provider)
@@ -515,6 +530,27 @@ def set_routing(c: sqlite3.Connection, routing: dict[str, str | None]) -> None:
 
 
 # ---- routing ----------------------------------------------------------------------------------
+def supports_web_search(cfg: ProviderConfig, model: Model) -> bool:
+    """True when the model runs a provider-side web search (pydantic-ai's native WebSearchTool).
+
+    API-key providers only: Anthropic, OpenAI (Responses), Google, Groq, xAI, DeepSeek's `deepseek-flash`, …
+    as pydantic-ai's model profile reports. Ollama has none, and the subscription kinds are left out: their
+    built-in tools stay switched off (claude_code.py).
+    """
+    if cfg.kind != "api":
+        return False
+    from pydantic_ai.native_tools import WebSearchTool
+
+    return WebSearchTool in (model.profile.get("supported_native_tools") or ())
+
+
+@dataclass(frozen=True)
+class WebSearchInfo:
+    available: bool
+    provider: str  # the provider's display name
+    model: str
+
+
 class DbModelRouter:
     """role → (provider_id, Model). Reads routing on every call, so changes apply without a restart."""
 
@@ -541,6 +577,15 @@ class DbModelRouter:
         if key not in self._cache:
             self._cache[key] = build_model(cfg)
         return cfg.id, self._cache[key]
+
+    def web_search(self, role: str) -> WebSearchInfo:
+        """Whether the provider routed to `role` can search the web (no network call)."""
+        try:
+            cfg = self.resolve(role)
+            _pid, model = self.for_role(role)
+        except ProviderError:
+            return WebSearchInfo(False, "", "")
+        return WebSearchInfo(supports_web_search(cfg, model), cfg.name, cfg.model or "")
 
     def invalidate(self) -> None:
         self._cache.clear()

@@ -10,8 +10,9 @@ describe("paths helpers", () => {
     expect(s.map((x) => [x.step, x.status])).toEqual([["intent", "ok"], ["seeds", "ok"]]);
     expect(s[1].detail).toBe("6 seeds");
   });
-  it("lists the ten build steps", () => {
-    expect(STEP_ORDER).toHaveLength(10);
+  it("lists the eleven build steps", () => {
+    expect(STEP_ORDER).toHaveLength(11);
+    expect(STEP_ORDER[1]).toBe("web");
     expect(STEP_ORDER[0]).toBe("intent");
     expect(STEP_ORDER.at(-1)).toBe("done");
   });

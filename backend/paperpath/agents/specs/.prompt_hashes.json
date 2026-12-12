@@ -20,12 +20,16 @@
     "hash": "5e4fafae5f5fa133"
   },
   "path_intent": {
-    "version": 1,
-    "hash": "fd531874ffd12118"
+    "version": 2,
+    "hash": "762157317947b59c"
   },
   "path_pedagogy": {
     "version": 2,
     "hash": "57d2dac5f664d797"
+  },
+  "path_web_scout": {
+    "version": 1,
+    "hash": "142da1279a761483"
   },
   "probe_ping": {
     "version": 4,

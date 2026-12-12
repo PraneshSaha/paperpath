@@ -1,6 +1,9 @@
-"""Step 2: seed resolution. Landmarks by title match, plus the top hits for the query, aliases and arXiv."""
+"""Seed resolution. Landmarks by title match, the top hits for the query, aliases and arXiv, and the papers
+the web step found (each matched to a real record, or left out)."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from paperpath.ingest.arxiv import Arxiv
 from paperpath.ingest.records import PaperRecord
@@ -42,3 +45,30 @@ def add_anchor_records(pool: Pool, recs: list[PaperRecord]) -> None:
             pool.seeds.append(c.key)
     pool.anchors = list(dict.fromkeys(pool.anchors))
     pool.seeds = list(dict.fromkeys(pool.seeds))
+
+
+async def resolve_web_papers(
+    papers: list[dict[str, Any]], scholar: Scholar, pool: Pool
+) -> tuple[list[str], list[str]]:
+    """Match each web-recommended paper to a real record (arXiv id first, then exact title). Matched papers
+    become seeds, never anchors: the web suggests, the citation graph decides. Returns (found, missing)."""
+    from paperpath.ingest.records import norm_arxiv
+
+    found: list[str] = []
+    missing: list[str] = []
+    for p in papers:
+        rec: PaperRecord | None = None
+        if aid := norm_arxiv(str(p.get("arxiv_id") or "")):
+            got = await scholar.by_arxiv([aid])
+            rec = got[0] if got else None
+        if rec is None and str(p.get("title") or "").strip():
+            rec = await scholar.match(str(p["title"]))
+        c = pool.add(rec, "web") if rec else None
+        if c is None:
+            missing.append(str(p.get("title") or "?"))
+            continue
+        pool.seeds.append(c.key)
+        found.append(c.rec.title)
+    pool.seeds = list(dict.fromkeys(pool.seeds))
+    pool.log.append(f"web: {len(found)} matched, {len(missing)} not found")
+    return found, missing

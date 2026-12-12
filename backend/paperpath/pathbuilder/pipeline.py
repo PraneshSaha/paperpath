@@ -1,7 +1,7 @@
 """The full path build (PLAN.md §5, docs/phases/M3.md W3): steps 1–8 and 10 for one path row.
 
 Each step writes a `path_build_steps` row (what the build log shows) and publishes `path.step`. The
-model steps (intent, concepts, pedagogy) save their result, so re-running a failed build reuses them;
+model steps (intent, web, concepts, pedagogy) save their result, so re-running a failed build reuses them;
 the network steps re-run, which is cheap because every HTTP response is cached.
 """
 
@@ -13,14 +13,16 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
 
+from paperpath.agents.capabilities.scholar_search import ScholarSearch
 from paperpath.agents.deps import Input, PathBuildDeps, TopicCtx
-from paperpath.agents.outputs import ConceptBatch, ConceptMerge, PathPlan, TopicSpecOut
+from paperpath.agents.outputs import ConceptBatch, ConceptMerge, PathPlan, TopicSpecOut, WebScoutOut
 from paperpath.ingest.arxiv import Arxiv
 from paperpath.ingest.embed import Embedder
 from paperpath.ingest.records import PaperRecord
@@ -30,13 +32,14 @@ from paperpath.pathbuilder.graph import cos
 from paperpath.pathbuilder.order import Ordered, order
 from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
-from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds
+from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
 from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
 from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
 STEPS: list[tuple[str, str]] = [
     ("intent", "Understand the topic"),
+    ("web", "Search the web"),
     ("seeds", "Resolve seed papers"),
     ("expand", "Expand citation graph"),
     ("score", "Score candidates"),
@@ -48,7 +51,7 @@ STEPS: list[tuple[str, str]] = [
     ("done", "Draft ready"),
 ]
 STEP_IDX = {s: i for i, (s, _) in enumerate(STEPS)}
-LLM_STEPS = ("intent", "concepts", "pedagogy")
+LLM_STEPS = ("intent", "web", "concepts", "pedagogy")
 CONCEPT_BATCH = 12
 MERGE_COS = 0.85
 ABSTRACT_CHARS = 900
@@ -82,6 +85,18 @@ def slugify(s: str) -> str:
 RunAgent = Callable[[str, PathBuildDeps], Awaitable[Any]]
 
 
+@dataclass
+class WebScout:
+    """Step 2: the provider's own web search, when it has one and the learner hasn't turned it off.
+
+    `run` is None when the step is skipped; `reason` then says why, for the build log.
+    """
+
+    run: Callable[[PathBuildDeps], Awaitable[WebScoutOut]] | None = None
+    reason: str = "web search is off"
+    provider: str = ""
+
+
 class PathBuild:
     """Runs the build for an existing `paths` row (status `building`)."""
 
@@ -99,8 +114,10 @@ class PathBuild:
         today: date | None = None,
         check_cancelled: Callable[[], None] = lambda: None,
         on_step: Callable[[str], Awaitable[None]] | None = None,
+        web: WebScout | None = None,
     ) -> None:
         self.db, self.bus, self.run_agent = db, bus, run_agent
+        self.web = web or WebScout()
         self.scholar, self.embedder, self.arxiv = scholar, embedder, arxiv
         self.path_id, self.today = path_id, today
         self.w = weights or Weights()
@@ -170,7 +187,7 @@ class PathBuild:
     async def run(self) -> BuildResult:
         async with self.db.write() as c:
             c.execute(
-                "DELETE FROM path_build_steps WHERE path_id = ? AND step NOT IN (?,?,?)",
+                f"DELETE FROM path_build_steps WHERE path_id = ? AND step NOT IN ({','.join('?' * len(LLM_STEPS))})",
                 (self.path_id, *LLM_STEPS),
             )
             c.execute(
@@ -206,7 +223,8 @@ class PathBuild:
                 (spec.title, spec.model_dump_json(), spec.depth, now(), self.path_id),
             )
         self.bus.publish("path.status", path_id=self.path_id, status="building", title=spec.title)
-        await self._step("seeds", lambda: self._seeds(spec, anchors_in))
+        web: dict[str, Any] | None = await self._step("web", lambda: self._web(spec))
+        await self._step("seeds", lambda: self._seeds(spec, anchors_in, web))
         await self._step("expand", lambda: self._expand(spec))
         subs: list[np.ndarray] = await self._step("score", lambda: self._score(spec))
         chosen: list[str] = await self._step("select", lambda: self._select(spec, subs))
@@ -272,13 +290,20 @@ class PathBuild:
         o = self.opts
         if "intent" in self.saved:
             spec = TopicSpec.model_validate(self.saved["intent"])
-            return _intent_detail(spec, saved=True), spec.model_dump()
+            searches = list((self.saved["intent"] or {}).get("searches") or [])
+            return _intent_detail(spec, saved=True, searches=searches), {
+                **spec.model_dump(),
+                "searches": searches,
+            }
         question = o.topic.strip() or "Build a reading path around these papers"
         listed = [
             {"n": i + 1, "title": p["title"], "year": p["year"], "abstract": (p["abstract"] or "")[:400]}
             for i, p in enumerate(papers)
         ]
-        deps = PathBuildDeps(input=Input.model_validate({"question": question, "papers": listed}))
+        search = ScholarSearch(self.scholar, self.arxiv)
+        deps = PathBuildDeps(
+            input=Input.model_validate({"question": question, "papers": listed}), services=search
+        )
         out: TopicSpecOut = await self.run_agent("path_intent", deps)
         spec = TopicSpec(
             slug=slugify(out.title),
@@ -290,10 +315,49 @@ class PathBuild:
             landmarks=[] if papers else [t for t in out.landmark_titles if t.strip()][:8],
             depth=o.depth,
         )
-        return _intent_detail(spec), spec.model_dump()
+        return _intent_detail(spec, searches=search.searches), {
+            **spec.model_dump(),
+            "searches": search.searches,
+        }
+
+    # ---- 2. web ---------------------------------------------------------------------------------
+    async def _web(self, spec: TopicSpec) -> tuple[str, Any]:
+        """Papers the web recommends. Only names: the seeds step matches each to a real record."""
+        r = self.saved.get("web")
+        if r:
+            return "(saved) " + _web_detail(r), r
+        if self.web.run is None:
+            return f"Skipped: {self.web.reason}. Seeds come from {_src(self.scholar)} and arXiv.", None
+        deps = PathBuildDeps(
+            input=Input.model_validate(
+                {
+                    "question": self.opts.topic.strip() or spec.title,
+                    "title": spec.title,
+                    "core_query": spec.core_query,
+                    "subtopics": spec.subtopics,
+                    "landmarks": spec.landmarks,
+                }
+            )
+        )
+        try:
+            out = await self.web.run(deps)
+        except Exception as e:
+            if type(e).__name__ == "JobCancelled":
+                raise
+            # the web is extra: a failed search never fails the build, and isn't saved (Retry tries again)
+            return (
+                f"Web search with {self.web.provider} failed ({_explain('web', e)[:160]}). "
+                f"Continuing with {_src(self.scholar)} and arXiv.",
+                None,
+            )
+        papers = [p.model_dump() for p in out.papers if p.title.strip()][:15]
+        r = {"papers": papers, "note": out.note.strip()[:300], "provider": self.web.provider}
+        return _web_detail(r), r
 
     # ---- 2. seeds -------------------------------------------------------------------------------
-    async def _seeds(self, spec: TopicSpec, papers: list[dict[str, Any]]) -> tuple[str, None]:
+    async def _seeds(
+        self, spec: TopicSpec, papers: list[dict[str, Any]], web: dict[str, Any] | None = None
+    ) -> tuple[str, None]:
         lines = []
         if papers:
             recs, missing = [], []
@@ -316,6 +380,14 @@ class PathBuild:
             lines.append(f"{len(spec.landmarks) - len(not_found)} of {len(spec.landmarks)} landmarks matched")
             lines += [f"✓ {t[:70]}" for t in found[:6]]
             lines += [f"✗ {x.split(': ', 1)[1][:70]}" for x in not_found[:4]]
+        web_papers = (web or {}).get("papers") or []
+        if web_papers:
+            found_w, missing_w = await resolve_web_papers(web_papers, self.scholar, self.pool)
+            lines.append(
+                f"{len(found_w)} of {len(web_papers)} papers from the web matched in {_src(self.scholar)}"
+            )
+            lines += [f"✓ {t[:70]}" for t in found_w[:4]]
+            lines += [f"✗ {t[:70]} (no matching record; left out)" for t in missing_w[:3]]
         if not self.pool.seeds:
             raise StepError(
                 f'{_src(self.scholar)} found no papers for "{spec.core_query}". Try naming the topic differently.'
@@ -651,14 +723,27 @@ def _src(s: Scholar) -> str:
     return "Semantic Scholar" if s.name == "s2" else "OpenAlex"
 
 
-def _intent_detail(spec: TopicSpec, *, saved: bool = False) -> str:
+def _web_detail(r: dict[str, Any]) -> str:
+    papers = r.get("papers") or []
+    head = f"{r.get('provider') or 'The model'} searched the web: {len(papers)} papers recommended"
+    lines = [head + (f". {r['note']}" if r.get("note") else "")]
+    lines += [f"· {p['title'][:70]}" + (f" ({p['year']})" if p.get("year") else "") for p in papers[:5]]
+    if len(papers) > 5:
+        lines.append(f"· and {len(papers) - 5} more")
+    return "\n".join(lines)
+
+
+def _intent_detail(spec: TopicSpec, *, saved: bool = False, searches: list[str] | None = None) -> str:
     bits = [f"core: '{spec.core_query}'"]
     if spec.aliases:
         bits.append("aliases: " + ", ".join(spec.aliases[:4]))
     bits.append("subtopics: " + ", ".join(spec.subtopics[:5]))
     if spec.landmarks:
         bits.append(f"landmarks: {len(spec.landmarks)}")
-    return ("(saved) " if saved else "") + "TopicSpec{" + " · ".join(bits) + "}"
+    head = ("(saved) " if saved else "") + "TopicSpec{" + " · ".join(bits) + "}"
+    if searches:
+        head += f"\nsearched {len(searches)}×: " + " · ".join(searches[:6])
+    return head
 
 
 def _all_names(papers: dict[str, dict[str, Any]]) -> list[str]:

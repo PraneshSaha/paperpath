@@ -21,7 +21,7 @@ def test_catalogue_is_generated_from_pydantic_ai():
         ("openai", "gpt-5", "OpenAIResponsesModel"),
         ("xai", "grok-4", "XaiModel"),
         ("google", "gemini-2.5-pro", "GoogleModel"),
-        ("deepseek", "deepseek-chat", "OpenAIChatModel"),
+        ("deepseek", "deepseek-chat", "DeepSeekChatModel"),
     ],
 )
 def test_generic_api_build(provider, model, cls, memory_keyring):

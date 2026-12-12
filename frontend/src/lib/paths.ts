@@ -234,6 +234,7 @@ export function usePathAvailability() {
 /** The build steps as the mock lists them; the server's step ids map onto these labels. */
 export const STEP_LABELS: Record<string, string> = {
   intent: "Understand the topic",
+  web: "Search the web",
   seeds: "Resolve seed papers",
   expand: "Expand citation graph",
   score: "Score candidates",

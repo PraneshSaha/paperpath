@@ -1,0 +1,255 @@
+"""The path builder's searches: the topic step's database tools, and the web step (provider web search).
+
+The web step runs only when the routed provider has its own web search. DeepSeek can't combine its web
+tools with any other tool (including an output tool), so the web agent uses prompted output: the request
+test below checks the exact body DeepSeek would receive.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from openai import AsyncOpenAI
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.deepseek import DeepSeekChatModel
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.native_tools import WebSearchTool
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.deepseek import DeepSeekProvider
+from tests.backend.pathbuilder.test_build_pipeline import Agents, Bus, _build, _make, db, factory  # noqa: F401
+
+from paperpath.agents.deps import Input, PathBuildDeps
+from paperpath.agents.factory.factory import AgentFactory, StaticRouter
+from paperpath.agents.outputs import WebScoutOut
+from paperpath.jobs.handlers import web_scout
+from paperpath.llm.registry import ProviderConfig, WebSearchInfo, supports_web_search
+from paperpath.pathbuilder.pipeline import BuildOptions, WebScout
+from paperpath.pathbuilder.pool import Pool
+from paperpath.pathbuilder.seeds import resolve_web_papers
+from paperpath.services.paths import build_steps
+
+TOPIC = "R-CNN and how object detection got fast"
+
+
+def _ds(model: str) -> DeepSeekChatModel:
+    return DeepSeekChatModel(model, provider=DeepSeekProvider(api_key="sk-fake-test"))
+
+
+def _cfg(kind: str = "api", provider: str = "deepseek", model: str = "deepseek-flash") -> ProviderConfig:
+    return ProviderConfig(kind=kind, provider=provider, name="DeepSeek", model=model)  # type: ignore[arg-type]
+
+
+# ---- which providers can search ----------------------------------------------------------------------
+def test_web_search_support_follows_the_model_profile():
+    assert supports_web_search(_cfg(), _ds("deepseek-flash"))
+    assert not supports_web_search(_cfg(model="deepseek-v4-pro"), _ds("deepseek-v4-pro"))
+    anth = AnthropicModel("claude-sonnet-5-5", provider=AnthropicProvider(api_key="sk-ant-fake"))
+    assert supports_web_search(_cfg(provider="anthropic", model="claude-sonnet-5-5"), anth)
+    # Ollama and the subscription kinds never search, whatever the model class says
+    assert not supports_web_search(_cfg(kind="ollama", provider="", model="qwen3:1.7b"), anth)
+    assert not supports_web_search(_cfg(kind="claude_code", provider="", model="haiku"), anth)
+
+
+def test_deepseek_gets_its_own_model_class(monkeypatch):
+    from paperpath.llm import registry
+
+    monkeypatch.setattr(registry.secrets, "get_secret", lambda ref: "sk-fake-test")
+    cfg = ProviderConfig(kind="api", provider="deepseek", name="DS", model="deepseek-flash", secret_ref="x")
+    m = registry.build_model(cfg)
+    assert isinstance(m, DeepSeekChatModel) and supports_web_search(cfg, m)
+
+
+# ---- the exact request DeepSeek receives -------------------------------------------------------------
+async def test_deepseek_web_request_has_only_the_web_tool_and_no_json_schema():
+    sent: list[dict] = []
+    answer = {
+        "papers": [{"title": "Fast R-CNN", "year": 2015, "arxiv_id": "1504.08083", "why": "on every list"}],
+        "note": "one list",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "c1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": json.dumps(answer)},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    client = AsyncOpenAI(
+        api_key="sk-fake-test",
+        base_url="https://api.deepseek.com",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    model = DeepSeekChatModel("deepseek-flash", provider=DeepSeekProvider(openai_client=client))
+    f = AgentFactory(StaticRouter(model))
+    f.load_all()
+    deps = PathBuildDeps(
+        input=Input.model_validate(
+            {
+                "question": TOPIC,
+                "title": "R-CNN",
+                "core_query": "region-based object detection",
+                "subtopics": ["two-stage"],
+                "landmarks": [],
+            }
+        )
+    )
+    out = (await f.run("path_web_scout", deps, web_search=True)).output
+    assert isinstance(out, WebScoutOut) and out.papers[0].arxiv_id == "1504.08083"
+    body = sent[0]
+    assert body["tools"] == [
+        {"type": "deepseek_web_search"}
+    ]  # nothing else beside it (DeepSeek rejects that)
+    assert "tool_choice" not in body or body["tool_choice"] in (None, "auto")
+    assert body.get("response_format", {}).get("type") != "json_schema"
+    assert "web_search_options" not in body
+
+
+# ---- the factory adds the web tool only when asked ---------------------------------------------------
+async def test_factory_adds_web_search_only_for_web_runs():
+    seen: list[AgentInfo] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info)
+        return ModelResponse(parts=[TextPart(json.dumps({"papers": [], "note": ""}))])
+
+    f = AgentFactory(StaticRouter(FunctionModel(respond)))
+    f.load_all()
+    deps = PathBuildDeps(
+        input=Input.model_validate(
+            {"question": TOPIC, "title": "t", "core_query": "q", "subtopics": ["s"], "landmarks": []}
+        )
+    )
+    await f.run("path_web_scout", deps, web_search=True)
+    await f.run("path_web_scout", deps)
+    on, off = seen
+    assert [type(t) for t in on.model_request_parameters.native_tools] == [WebSearchTool]
+    assert off.model_request_parameters.native_tools == []
+    # prompted output: no function tools and no output tool next to the web search
+    assert on.function_tools == [] and on.output_tools == []
+    assert on.model_request_parameters.output_mode == "prompted"
+
+
+# ---- the job decides whether the step runs -----------------------------------------------------------
+class _F:
+    def __init__(self, info):
+        self.info = info
+
+    def web_search_for(self, agent_id):
+        return self.info
+
+
+def test_web_step_is_skipped_with_a_reason():
+    off = web_scout(_F(WebSearchInfo(True, "DeepSeek", "deepseek-flash")), lambda: None, enabled=False)
+    assert off.run is None and "off in Preferences" in off.reason
+    cant = web_scout(_F(WebSearchInfo(False, "Ollama", "qwen3:1.7b")), lambda: None, enabled=True)
+    assert cant.run is None and cant.reason == "Ollama (qwen3:1.7b) can't search the web"
+    on = web_scout(_F(WebSearchInfo(True, "DeepSeek", "deepseek-flash")), lambda: None, enabled=True)
+    assert on.run is not None and on.provider == "DeepSeek (deepseek-flash)"
+
+
+# ---- the build ------------------------------------------------------------------------------------
+async def test_skipped_web_step_says_why_and_is_not_saved(db, factory):  # noqa: F811
+    pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
+    b = _build(db, Bus(), Agents(factory), pid)
+    b.web = WebScout(reason="Ollama (qwen3:1.7b) can't search the web")
+    await b.run()
+    with db.read() as c:
+        steps = {s["step"]: s for s in build_steps(c, pid)}
+        saved = c.execute(
+            "SELECT result_json FROM path_build_steps WHERE path_id = ? AND step = 'web'", (pid,)
+        ).fetchone()
+    assert steps["web"]["status"] == "ok"
+    assert steps["web"]["detail"].startswith("Skipped: Ollama (qwen3:1.7b) can't search the web.")
+    assert saved[0] is None  # turning web search on later takes effect on Retry
+    assert "from the web" not in steps["seeds"]["detail"]
+
+
+async def test_a_failed_web_search_never_fails_the_build(db, factory):  # noqa: F811
+    async def boom(deps):
+        raise RuntimeError("search backend down")
+
+    pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
+    b = _build(db, Bus(), Agents(factory), pid)
+    b.web = WebScout(run=boom, provider="DeepSeek (deepseek-flash)")
+    res = await b.run()
+    assert res.ordered.order
+    with db.read() as c:
+        web = next(s for s in build_steps(c, pid) if s["step"] == "web")
+    assert web["status"] == "ok" and "Web search with DeepSeek (deepseek-flash) failed" in web["detail"]
+
+
+async def test_web_finds_become_seeds_never_anchors(db, factory):  # noqa: F811
+    async def scout(deps):
+        assert deps.input.core_query  # the web step sees the topic step's spec
+        return WebScoutOut.model_validate(
+            {
+                "papers": [
+                    {"title": "You only look once: unified real-time object detection"},
+                    {"title": "Not a real paper at all"},
+                ]
+            }
+        )
+
+    pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
+    b = _build(db, Bus(), Agents(factory), pid)
+    b.web = WebScout(run=scout, provider="P")
+    await b.run()
+    web_keys = [k for k, c in b.pool.cands.items() if "web" in c.origin]
+    assert len(web_keys) == 1 and web_keys[0] in b.pool.seeds and web_keys[0] not in b.pool.anchors
+
+
+async def test_resolve_web_papers_prefers_the_arxiv_id():
+    class S:
+        name = "openalex"
+
+        def __init__(self):
+            self.calls = []
+
+        async def by_arxiv(self, ids):
+            self.calls.append(("arxiv", ids))
+            from paperpath.ingest.records import PaperRecord
+
+            return [PaperRecord(title="Fast R-CNN", year=2015, arxiv_id=ids[0], openalex_id="W1")]
+
+        async def match(self, title):
+            self.calls.append(("match", title))
+            return None
+
+    s, pool = S(), Pool()
+    found, missing = await resolve_web_papers(
+        [{"title": "fast rcnn (typo'd by the page)", "arxiv_id": "1504.08083"}, {"title": "Imaginary"}],
+        s,
+        pool,  # type: ignore[arg-type]
+    )
+    assert found == ["Fast R-CNN"] and missing == ["Imaginary"]
+    assert s.calls == [("arxiv", ["1504.08083"]), ("match", "Imaginary")]
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+async def test_untitled_web_finds_are_dropped(db, factory, bad):  # noqa: F811
+    async def scout(deps):
+        return WebScoutOut.model_validate({"papers": [{"title": bad}]})
+
+    pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
+    b = _build(db, Bus(), Agents(factory), pid)
+    b.web = WebScout(run=scout, provider="P")
+    await b.run()
+    with db.read() as c:
+        web = next(s for s in build_steps(c, pid) if s["step"] == "web")
+    assert "0 papers recommended" in web["detail"]

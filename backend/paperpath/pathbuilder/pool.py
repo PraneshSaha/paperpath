@@ -16,7 +16,7 @@ class Candidate:
     rec: PaperRecord
     origin: set[str] = field(
         default_factory=set
-    )  # seed | landmark | backward1 | backward2 | forward | recent | survey
+    )  # seed | landmark | web | backward1 | backward2 | forward | recent | survey
     vec: np.ndarray | None = None
     db_id: int | None = None
     scores: dict[str, float] = field(default_factory=dict)

@@ -145,10 +145,15 @@ class AgentFactory:
         if agent_id in self._agents:
             return self._agents[agent_id]
         d = self.definition(agent_id)
+        output_type: Any = self.types.output_type(d.meta.output)
+        if d.meta.output_mode == "prompted":
+            from pydantic_ai import PromptedOutput
+
+            output_type = PromptedOutput(output_type)
         agent: Agent[Any, Any] = Agent.from_spec(
             d.spec_for_build(),
             deps_type=self.types.deps_type(d.meta.deps),
-            output_type=self.types.output_type(d.meta.output),
+            output_type=output_type,
             custom_capability_types=self.types.capabilities,
             defer_model_check=True,
         )
@@ -188,12 +193,14 @@ class AgentFactory:
         attachments: Sequence[Any] = (),
         event_stream_handler: Any = None,
         cancellation_token: Any = None,
+        web_search: bool = False,
     ) -> FactoryRun:
         """Run an agent to completion.
 
         `attachments` are extra user-content parts (e.g. a `BinaryContent` image) sent after the rendered
         user message. `event_stream_handler` receives pydantic-ai's stream events (text deltas, tool calls)
-        while the full tool loop runs, which is how answers stream to the UI.
+        while the full tool loop runs, which is how answers stream to the UI. `web_search` adds the provider's
+        own web search (pydantic-ai's native WebSearchTool) for this run; check `web_search_for` first.
         """
         d, agent, user_msg = self._prepare(agent_id, deps)
         if model is None:
@@ -210,6 +217,11 @@ class AgentFactory:
                 kwargs["event_stream_handler"] = event_stream_handler
             if cancellation_token is not None:
                 kwargs["cancellation_token"] = cancellation_token
+            if web_search:
+                from pydantic_ai.capabilities import NativeTool
+                from pydantic_ai.native_tools import WebSearchTool
+
+                kwargs["capabilities"] = [NativeTool(WebSearchTool())]
             prompt: Any = [user_msg, *attachments] if attachments else (user_msg or None)
             result = await agent.run(prompt, **kwargs)
             saved: list[Any] = []
@@ -228,6 +240,11 @@ class AgentFactory:
             raise
         finally:
             await self._record(d, run_id, provider_id, model, result, status, error, t0)
+
+    def web_search_for(self, agent_id: str) -> Any:
+        """The router's WebSearchInfo for this agent's role, or None when the router can't tell."""
+        fn = getattr(self.router, "web_search", None)
+        return fn(self.definition(agent_id).meta.role) if fn is not None else None
 
     @asynccontextmanager
     async def run_stream(

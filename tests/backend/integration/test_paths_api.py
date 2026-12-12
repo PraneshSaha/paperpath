@@ -63,7 +63,15 @@ def test_topic_build_gives_a_reviewable_draft(client, ai):
     av = client.get("/api/paths/availability").json()
     assert av["ok"] and av["subscription"] is False
     p = build(client)
-    assert [s["status"] for s in p["steps"]] == ["ok"] * 10
+    assert [s["status"] for s in p["steps"]] == ["ok"] * 11
+    detail = {s["step"]: s["detail"] for s in p["steps"]}
+    # the topic step searched the database before answering; the web step ran (the fake can "search")
+    assert "searched 1×: OpenAlex: region-based object detection" in detail["intent"]
+    assert "searched the web: 4 papers recommended" in detail["web"]
+    # three web finds exist in the world, one doesn't: it is named and left out
+    assert "3 of 4 papers from the web matched in OpenAlex" in detail["seeds"]
+    assert "✗ A field guide to imaginary detectors (no matching record; left out)" in detail["seeds"]
+    assert "A field guide to imaginary detectors" not in [n["title"] for n in p["nodes"]]
     assert p["source"] == "openalex" and p["model"] == "Fake · planner"
     titles = [n["title"] for n in p["nodes"]]
     assert "Fast R-CNN" in titles and "Mask R-CNN" in titles
@@ -223,6 +231,7 @@ def test_events_announce_each_step(client, ai):
     steps = [e["step"] for e in seen if e["type"] == "path.step" and e["status"] == "ok"]
     assert steps == [
         "intent",
+        "web",
         "seeds",
         "expand",
         "score",

@@ -21,8 +21,11 @@ test("paths: build from a topic on the synthetic world → draft → remove a pa
   await page.getByRole("button", { name: "Build path" }).click();
   const log = page.getByRole("region", { name: "Build log" });
   await expect(log.locator('[data-step="done"][data-status="ok"]')).toBeVisible({ timeout: 45_000 });
-  await expect(log.locator('[data-status="ok"]')).toHaveCount(10);
+  await expect(log.locator('[data-status="ok"]')).toHaveCount(11);
   await expect(log).toContainText("TopicSpec{core:");
+  await expect(log).toContainText("searched 1×: OpenAlex: region-based object detection");
+  await expect(log).toContainText("searched the web: 4 papers recommended");
+  await expect(log).toContainText("3 of 4 papers from the web matched in OpenAlex");
 
   await page.getByRole("button", { name: "Review draft path" }).click();
   await expect(page).toHaveURL(/\/paths\/path-/);

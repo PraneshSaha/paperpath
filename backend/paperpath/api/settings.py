@@ -8,7 +8,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr
 
-from paperpath.api.deps import DB
+from paperpath.api.deps import DB, RT
 from paperpath.ingest.http import unreachable_message
 from paperpath.services import prefs, secrets
 
@@ -33,28 +33,44 @@ async def write_settings(body: dict[str, Any], db: DB) -> dict[str, Any]:
         return prefs.all_prefs(c)
 
 
+class WebSearchOut(BaseModel):
+    available: bool  # the path builder's provider has its own web search
+    provider: str = ""
+    model: str = ""
+
+
 class DataSourcesOut(BaseModel):
     s2_key_masked: str | None
     openalex_email: str | None
+    path_web_search: bool = True  # the learner's switch
+    web_search: WebSearchOut = WebSearchOut(available=False)
 
 
 class DataSourcesIn(BaseModel):
     s2_key: str | None = None  # "" clears it
     openalex_email: EmailStr | None = None
     clear_openalex_email: bool = False
+    path_web_search: bool | None = None
 
 
 @router.get("/settings/data-sources")
-async def read_data_sources(db: DB) -> DataSourcesOut:
+async def read_data_sources(db: DB, rt: RT) -> DataSourcesOut:
     with db.read() as c:
         email = prefs.get_pref(c, "openalex_email")
+        web_on = bool(prefs.get_pref(c, "path_web_search"))
+    info = rt.factory.web_search_for("path_web_scout") if rt.factory is not None else None
     return DataSourcesOut(
-        s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)), openalex_email=email
+        s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)),
+        openalex_email=email,
+        path_web_search=web_on,
+        web_search=WebSearchOut(available=info.available, provider=info.provider, model=info.model)
+        if info is not None
+        else WebSearchOut(available=False),
     )
 
 
 @router.put("/settings/data-sources")
-async def write_data_sources(body: DataSourcesIn, db: DB) -> DataSourcesOut:
+async def write_data_sources(body: DataSourcesIn, db: DB, rt: RT) -> DataSourcesOut:
     if body.s2_key is not None:
         if body.s2_key == "":
             secrets.delete_secret(secrets.S2_API_KEY)
@@ -65,7 +81,10 @@ async def write_data_sources(body: DataSourcesIn, db: DB) -> DataSourcesOut:
             prefs.put_pref(
                 c, "openalex_email", None if body.clear_openalex_email else str(body.openalex_email)
             )
-    return await read_data_sources(db)
+    if body.path_web_search is not None:
+        async with db.write() as c:
+            prefs.put_pref(c, "path_web_search", body.path_web_search)
+    return await read_data_sources(db, rt)
 
 
 @router.post("/settings/data-sources/test-s2")

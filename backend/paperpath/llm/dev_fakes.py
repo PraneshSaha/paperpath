@@ -720,7 +720,44 @@ def socratic_turn(instructions: str, user: str) -> str:
     return f"**Turn {n}.** " + qs[(n - 1) % len(qs)]
 
 
+def web_scout(text: str) -> dict[str, Any]:
+    """The web step's scripted finds: three papers the synthetic world has, and one that exists nowhere
+    (so the build log shows a ✗ for a web find with no matching record)."""
+    if not re.search(r"detect|r-cnn|rcnn", text, re.I):
+        return {"papers": [], "note": "Dev web search: nothing for this topic."}
+    return {
+        "papers": [
+            {
+                "title": "Focal loss for dense object detection",
+                "year": 2017,
+                "why": "on most detection reading lists",
+                "source_url": "https://example.org/reading-list",
+            },
+            {
+                "title": "Cascade R-CNN: Delving into high quality object detection",
+                "year": 2018,
+                "why": "recommended for box quality",
+                "source_url": "https://example.org/syllabus",
+            },
+            {
+                "title": "Object detection in 20 years: A survey",
+                "year": 2019,
+                "why": "the survey courses assign",
+                "source_url": "https://example.org/syllabus",
+            },
+            {
+                "title": "A field guide to imaginary detectors",
+                "year": 2024,
+                "why": "a scripted miss",
+                "source_url": "https://example.org/blog",
+            },
+        ],
+        "note": "Dev web search: two reading lists and a syllabus.",
+    }
+
+
 HANDLERS = {
+    "WebScoutOut": web_scout,
     "TopicSpecOut": topic,
     "ConceptBatch": concepts,
     "ConceptMerge": merge,

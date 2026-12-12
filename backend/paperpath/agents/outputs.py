@@ -37,6 +37,22 @@ class Pong(BaseModel):
 
 
 # ---- path builder (M3) ----------------------------------------------------------------------------
+class WebPaper(BaseModel):
+    title: str = Field(description="The paper's exact title as published")
+    year: int | None = None
+    arxiv_id: str = Field(default="", description="arXiv id if you saw one, e.g. 1504.08083; else empty")
+    doi: str = Field(default="", description="DOI if you saw one; else empty")
+    why: str = Field(default="", description="One short phrase: why people recommend it for this topic")
+    source_url: str = Field(default="", description="The page where you found it recommended")
+
+
+class WebScoutOut(BaseModel):
+    """Web scout: papers the web recommends for learning a topic (each is checked against the databases)."""
+
+    papers: list[WebPaper] = Field(default=[], max_length=15)
+    note: str = Field(default="", description="One sentence on what you searched and found")
+
+
 class TopicSpecOut(BaseModel):
     """IntentAgent: what a path about the learner's topic should cover."""
 
