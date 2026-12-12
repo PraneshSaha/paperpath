@@ -110,7 +110,7 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
         return WebScout(reason=f"{info.routed} can't search the web, and no other provider you added can")
     who = f"{info.provider} ({info.model})" if info.model else info.provider
 
-    async def run(deps: Any) -> Any:
+    async def once(deps: Any) -> str:
         check_cancelled()
         if info.fallback:  # the routed provider can't search: another one you added does the search only
             model = factory.model_for(info.provider_id)
@@ -119,9 +119,25 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
             )
         else:
             res = await factory.run("path_web_scout", deps, web_search=True)
+        return str(res.output or "")
+
+    async def run(deps: Any) -> Any:
+        """One retry when the answer has no paper list: a model sometimes replies in a line without searching
+        (seen live on deepseek-flash). The second failure names what it said, for the build log."""
+        import re
+
         from paperpath.agents.outputs import parse_web_scout
 
-        return parse_web_scout(res.output)
+        text = await once(deps)
+        try:
+            return parse_web_scout(text)
+        except ValueError:
+            text = await once(deps)
+        try:
+            return parse_web_scout(text)
+        except ValueError as e:
+            said = re.sub(r"\s+", " ", text).strip()[:140] or "nothing"
+            raise ValueError(f"{e}, twice (the second reply began: {said!r})") from None
 
     if info.chosen:  # picked under "Search with": say so, not that the routed provider can't search
         return WebScout(run=run, provider=who, chosen=True)

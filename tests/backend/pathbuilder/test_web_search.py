@@ -481,3 +481,32 @@ def test_parse_web_scout_rejects_broken_json_and_caps_rows():
     import json as _json
 
     assert len(parse_web_scout(_json.dumps(many)).papers) == 15
+
+
+class _Replies(_F):
+    """A factory whose web runs answer with the given texts in turn."""
+
+    def __init__(self, info, *texts):
+        super().__init__(info)
+        self.texts, self.calls = list(texts), 0
+
+    async def run(self, agent_id, deps, **kw):
+        self.calls += 1
+        return type("R", (), {"output": self.texts.pop(0)})()
+
+
+async def test_a_reply_without_a_paper_list_is_retried_once_then_explained():
+    flash = WebSearchInfo(True, "DeepSeek", "deepseek-flash", "pv-flash", False, "DeepSeek (deepseek-flash)")
+    good = '{"papers": [{"title": "Proximal Policy Optimization Algorithms"}], "note": ""}'
+    f = _Replies(flash, "I'll search for that now.", good)
+    out = await web_scout(f, lambda: None, enabled=True).run(None)
+    assert f.calls == 2 and [p.title for p in out.papers] == ["Proximal Policy Optimization Algorithms"]
+
+    f = _Replies(flash, "Searching…", "Sorry,\n I can't  browse right now.")
+    with pytest.raises(ValueError) as e:
+        await web_scout(f, lambda: None, enabled=True).run(None)
+    assert f.calls == 2 and "I can't browse right now" in str(e.value)  # what it said reaches the build log
+
+    f = _Replies(flash, good)  # a good first answer costs one call
+    await web_scout(f, lambda: None, enabled=True).run(None)
+    assert f.calls == 1
