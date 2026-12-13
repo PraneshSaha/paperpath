@@ -69,6 +69,14 @@ class Pool:
             m["survey"] = self.survey_verdict[k]
         if k in self.companions:
             m["companion"] = True
+        # the citations this build used, as paper ids. The shared citations table is the union of every
+        # build's, so a draft reading it would order with links this build never had (seen live: a reload
+        # found a chain the build didn't, and gave 5 stages for the build's 4)
+        m["cites"] = sorted(
+            {self.cands[r].db_id for r in self.graph.successors(k) if self.cands[r].db_id}
+            if k in self.graph
+            else set()
+        )
         return m
 
     def restore_meta(self, k: str, m: dict[str, Any]) -> None:

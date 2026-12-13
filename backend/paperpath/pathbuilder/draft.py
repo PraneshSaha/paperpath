@@ -69,10 +69,14 @@ def load(c: sqlite3.Connection, path_id: str) -> Draft:
         "cp.order_json FROM candidate_pool cp JOIN papers pa ON pa.id = cp.paper_id WHERE cp.path_id = ?",
         (path_id,),
     ).fetchall()
+    snapshot: dict[int, list[int]] = {}  # the build's own citations (paths built before it: none)
     for pid, score, sb, reason, title, year, cites, meta in rows:
         _add(pool, pid, title, year, cites, score, json.loads(sb) if sb else {}, reason or "")
         if meta:  # family, story focus, survey verdict: so an edit orders the path as the build did
-            pool.restore_meta(key(pid), json.loads(meta))
+            m = json.loads(meta)
+            pool.restore_meta(key(pid), m)
+            if isinstance(m.get("cites"), list):
+                snapshot[pid] = [int(x) for x in m["cites"]]
     nodes: dict[str, dict[str, Any]] = {}
     sel: list[str] = []
     for r in c.execute(
@@ -102,10 +106,19 @@ def load(c: sqlite3.Connection, path_id: str) -> Draft:
     q = ",".join("?" * len(ids)) or "NULL"
     g = nx.DiGraph()
     g.add_nodes_from(keys)
-    for a, b in c.execute(
+    stored = c.execute(
         f"SELECT citing_id, cited_id FROM citations WHERE citing_id IN ({q}) AND cited_id IN ({q})",
         [*ids, *ids],
-    ):
+    ).fetchall()
+    if snapshot:  # order with the links the build had, not every link any build has stored since
+        edges: list[tuple[int, int]] = [
+            (a, b) for a, bs in snapshot.items() for b in bs if key(b) in pool.cands
+        ]
+        # papers the build never saw (added by you later) have no snapshot: their links come from the table
+        edges += [(a, b) for a, b in stored if a not in snapshot or b not in snapshot]
+    else:
+        edges = list(stored)
+    for a, b in edges:
         g.add_edge(key(a), key(b))
     pool.graph = g
     cp: dict[str, dict[str, list[str]]] = {}

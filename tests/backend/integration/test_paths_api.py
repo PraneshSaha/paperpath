@@ -164,6 +164,21 @@ def test_draft_edits_keep_a_valid_path(client, ai):
     nodes = client.get(f"/api/paths/{pid}").json()["nodes"]
     assert [n["paper_id"] for n in nodes].count(doi_pid) == 1
     assert client.post(f"/api/paths/{pid}/nodes", json={"ident": "10.5555/dev.x2"}).status_code == 409
+    # the build never saw this paper, so the draft's saved citations don't cover it: its links come from the
+    # shared table, now and after any later reload
+    import sqlite3
+
+    from paperpath.pathbuilder import draft
+
+    w = sqlite3.connect(client.app.app.state.settings.db_path)
+    w.execute(
+        "INSERT OR IGNORE INTO citations(citing_id, cited_id) VALUES (?, ?)", (doi_pid, spine["paper_id"])
+    )
+    w.commit()
+    w.close()
+    with client.app.app.state.runtime.db.read() as c:
+        d = draft.load(c, pid)
+    assert d.pool.graph.has_edge(draft.key(doi_pid), draft.key(spine["paper_id"]))
     # a node of another path can't be removed or moved through this one
     from paperpath.db.connect import open_connection
 
@@ -503,6 +518,31 @@ def test_a_method_gets_a_story_and_a_field_gets_a_map_with_families_to_go_deeper
     ]
     built = {n["paper_id"]: n["stage"] for n in field["nodes"]}
     assert {pid: d.stage_of[draft.key(pid)] for pid in built} == built
+    # another build stores a citation this build never had (the citations table is shared): a side paper
+    # in an early stage now "cites" the last spine paper. The draft still orders with the build's own links
+    # (seen live: a reload found a chain the build didn't and gave 5 stages for the build's 4)
+    import networkx as nx
+
+    last = o.spine[-1]
+    side = next(
+        k
+        for k in o.order
+        if k not in o.spine and d.stage_of[k] < d.stage_of[last] and k not in nx.ancestors(o.dag, last)
+    )
+    rt = client.app.app.state.runtime
+    import sqlite3
+
+    w = sqlite3.connect(rt.db.path)
+    w.execute(
+        "INSERT OR IGNORE INTO citations(citing_id, cited_id) VALUES (?, ?)",
+        (d.pool.cands[side].db_id, d.pool.cands[last].db_id),
+    )
+    w.commit()
+    w.close()
+    with rt.db.read() as c:
+        d2 = draft.load(c, field["id"])
+        draft.reorder(d2, d2.selected)
+    assert {pid: d2.stage_of[draft.key(pid)] for pid in built} == built
     # going deeper into a family builds a path about that family, with the same recency choice
     i = next(i for i, s in enumerate(field["stages"]) if s.get("approach"))
     r = client.post(f"/api/paths/{field['id']}/extend", json={"kind": "deeper", "ref": str(i)})
