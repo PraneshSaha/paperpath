@@ -43,7 +43,9 @@ async def check_s2(key: str | None, client: httpx.AsyncClient) -> Check:
     return Check("Semantic Scholar key", "ok", f"set and valid (HTTP {r.status_code})")
 
 
-def check_openalex(email: str | None) -> Check:
+def check_openalex(email: str | None, key: bool = False) -> Check:
+    if key:
+        return Check("OpenAlex", "ok", "API key set (its own daily budget, 10 req/s)")
     if email:
         return Check("OpenAlex email", "ok", "set (polite pool, 10 req/s)")
     return Check(
@@ -128,12 +130,17 @@ def check_torch() -> list[Check]:
 
 
 async def run_all(
-    settings: Any, *, s2_key: str | None, openalex_email: str | None, claude_probe: Any | None
+    settings: Any,
+    *,
+    s2_key: str | None,
+    openalex_email: str | None,
+    claude_probe: Any | None,
+    openalex_key: bool = False,
 ) -> list[Check]:
     async with httpx.AsyncClient() as client:
         checks = [await check_s2(s2_key, client)]
     checks += [
-        check_openalex(openalex_email),
+        check_openalex(openalex_email, openalex_key),
         await check_claude(claude_probe),
         check_codex(),
         await check_ollama(),

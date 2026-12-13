@@ -426,3 +426,40 @@ def test_citations_are_stored_once(conn):
     assert conn.execute("SELECT citing_id, cited_id, is_influential FROM citations").fetchall() == [
         (d, a, None)
     ]
+
+
+async def test_an_openalex_key_goes_to_openalex_only_and_never_into_the_cache_or_errors(dbfile, tmp_path):
+    """Keyless OpenAlex requests share a small daily budget with the whole network (seen live: builds stopped
+    for 17 hours). A key is sent as api_key on OpenAlex requests only, a cached answer still serves after
+    the key is added, and the key never reaches the cache or an error message."""
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req)
+        if req.url.path == "/fail":
+            return httpx.Response(400, text=f"bad request {req.url}")  # a service echoing the url back
+        return httpx.Response(200, json={"results": []})
+
+    creds = {"c": Credentials()}
+    cache = CacheStore(dbfile, tmp_path / "spill")
+    h = ScholarlyHttp(lambda: creds["c"], cache, transport=httpx.MockTransport(handler))
+    await h.get_json(f"https://{OPENALEX_HOST}/works", {"filter": "a"})
+    assert "api_key" not in seen[-1].url.params
+    creds["c"] = Credentials(openalex_api_key="OAKEY-SECRET-123")  # added in Preferences
+    await h.get_json(f"https://{OPENALEX_HOST}/works", {"filter": "a"})
+    assert len(seen) == 1  # the cached answer serves: the key is not part of the cache key
+    await h.get_json(f"https://{OPENALEX_HOST}/works", {"filter": "b"})
+    assert seen[-1].url.params["api_key"] == "OAKEY-SECRET-123"
+    await h.get_json(f"https://{S2_HOST}/graph/v1/paper/search", {"query": "a"})
+    assert "api_key" not in seen[-1].url.params and "OAKEY" not in str(seen[-1].url)  # never to another host
+    with pytest.raises(HttpError) as e:
+        await h.get_json(f"https://{OPENALEX_HOST}/fail", ttl_s=0)
+    assert "OAKEY" not in str(e.value) and "api_key=***" in str(e.value)
+    raw = dbfile.read_bytes() + (
+        dbfile.with_name("t.db-wal").read_bytes() if dbfile.with_name("t.db-wal").exists() else b""
+    )
+    assert b"OAKEY" not in raw
+    assert host_rate(OPENALEX_HOST, Credentials(openalex_api_key="k")) > host_rate(
+        OPENALEX_HOST, Credentials()
+    )
+    await h.aclose()

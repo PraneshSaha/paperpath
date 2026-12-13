@@ -14,6 +14,7 @@ SERVICE = "paperpath"
 
 # well-known refs
 S2_API_KEY = "s2_api_key"
+OPENALEX_API_KEY = "openalex_api_key"
 
 
 def provider_ref(provider_id: str) -> str:

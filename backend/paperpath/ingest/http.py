@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -39,6 +40,7 @@ USER_AGENT = "PaperPath/0.0 (open-source local paper-reading app)"
 class Credentials:
     s2_api_key: str | None = None
     openalex_email: str | None = None
+    openalex_api_key: str | None = None  # a larger daily budget than the keyless one shared by the network
 
 
 class TokenBucket:
@@ -71,7 +73,7 @@ def host_rate(host: str, creds: Credentials) -> float:
     if host == S2_HOST:
         return 1.0 if creds.s2_api_key else 1 / 3
     if host == OPENALEX_HOST:
-        return 10.0 if creds.openalex_email else 3.0
+        return 10.0 if creds.openalex_email or creds.openalex_api_key else 3.0
     return 5.0
 
 
@@ -83,6 +85,7 @@ MAX_RETRY_AFTER_S = 120.0  # a longer Retry-After fails the request instead of s
 
 class HttpError(RuntimeError):
     def __init__(self, status: int, url: str, body: str = "", retry_after_s: float | None = None) -> None:
+        body = re.sub(r"api_key=[^&\s\"']+", "api_key=***", body)  # never let a key reach a log or message
         super().__init__(f"HTTP {status} for {url}: {body[:200]}")
         self.status = status
         self.host = urlsplit(url).hostname or ""
@@ -257,6 +260,8 @@ class ScholarlyHttp:
             headers["x-api-key"] = creds.s2_api_key
         if host == OPENALEX_HOST and creds.openalex_email:
             q["mailto"] = creds.openalex_email
+        if host == OPENALEX_HOST and creds.openalex_api_key:
+            q["api_key"] = creds.openalex_api_key
         attempt = 0
         while True:
             await self._bucket(host, creds).acquire()
@@ -351,12 +356,16 @@ async def download_pdf(
 
 
 def credentials_from_prefs(db: Any) -> Callable[[], Credentials]:
-    """Read the S2 key (keyring) and OpenAlex email (settings table) on every call."""
+    """Read the S2 and OpenAlex keys (keyring) and OpenAlex email (settings table) on every call."""
     from paperpath.services import prefs, secrets
 
     def read() -> Credentials:
         with db.read() as c:
             email = prefs.get_pref(c, "openalex_email")
-        return Credentials(s2_api_key=secrets.get_secret(secrets.S2_API_KEY), openalex_email=email or None)
+        return Credentials(
+            s2_api_key=secrets.get_secret(secrets.S2_API_KEY),
+            openalex_email=email or None,
+            openalex_api_key=secrets.get_secret(secrets.OPENALEX_API_KEY),
+        )
 
     return read

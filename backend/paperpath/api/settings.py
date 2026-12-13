@@ -58,6 +58,7 @@ class SearchChoice(BaseModel):
 
 class DataSourcesOut(BaseModel):
     s2_key_masked: str | None
+    openalex_key_masked: str | None = None
     openalex_email: str | None
     path_web_search: bool = True  # the learner's switch
     web_search: WebSearchOut = WebSearchOut(available=False)
@@ -67,6 +68,7 @@ class DataSourcesOut(BaseModel):
 
 class DataSourcesIn(BaseModel):
     s2_key: str | None = None  # "" clears it
+    openalex_key: str | None = None  # "" clears it
     openalex_email: EmailStr | None = None
     clear_openalex_email: bool = False
     path_web_search: bool | None = None
@@ -84,6 +86,7 @@ async def read_data_sources(db: DB, rt: RT) -> DataSourcesOut:
     choices = [SearchChoice(id=p.id, name=p.name, model=p.model or "") for p in cands()] if cands else []
     return DataSourcesOut(
         s2_key_masked=secrets.mask(secrets.get_secret(secrets.S2_API_KEY)),
+        openalex_key_masked=secrets.mask(secrets.get_secret(secrets.OPENALEX_API_KEY)),
         openalex_email=email,
         path_web_search=web_on,
         path_web_search_provider=chosen,
@@ -108,6 +111,11 @@ async def write_data_sources(body: DataSourcesIn, db: DB, rt: RT) -> DataSources
             secrets.delete_secret(secrets.S2_API_KEY)
         else:
             secrets.set_secret(secrets.S2_API_KEY, body.s2_key)
+    if body.openalex_key is not None:
+        if body.openalex_key.strip() == "":
+            secrets.delete_secret(secrets.OPENALEX_API_KEY)
+        else:
+            secrets.set_secret(secrets.OPENALEX_API_KEY, body.openalex_key)  # set_secret trims
     if body.openalex_email is not None or body.clear_openalex_email:
         async with db.write() as c:
             prefs.put_pref(
@@ -126,6 +134,31 @@ async def write_data_sources(body: DataSourcesIn, db: DB, rt: RT) -> DataSources
         async with db.write() as c:
             prefs.put_pref(c, "path_web_search_provider", pid)
     return await read_data_sources(db, rt)
+
+
+@router.post("/settings/data-sources/test-openalex")
+async def test_openalex_key() -> dict[str, Any]:
+    """Ask OpenAlex's /rate-limit endpoint (it needs a key) whether the stored key works."""
+    key = secrets.get_secret(secrets.OPENALEX_API_KEY)
+    if not key:
+        return {"ok": False, "has_key": False, "error": "no key saved"}
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get("https://api.openalex.org/rate-limit", params={"api_key": key})
+    except httpx.HTTPError as e:
+        return {"ok": False, "has_key": True, "error": unreachable_message("OpenAlex", e)}
+    if r.status_code == 200:
+        return {"ok": True, "has_key": True, "detail": "key accepted"}
+    if r.status_code in (401, 403):
+        return {"ok": False, "has_key": True, "error": "key rejected by OpenAlex"}
+    if r.status_code == 429:
+        return {
+            "ok": False,
+            "has_key": True,
+            "rate_limited": True,
+            "error": "OpenAlex is limiting requests; try again later",
+        }
+    return {"ok": False, "has_key": True, "error": f"OpenAlex answered {r.status_code}"}
 
 
 @router.post("/settings/data-sources/test-s2")

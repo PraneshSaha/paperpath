@@ -218,16 +218,16 @@ D)
   go /preferences/data-sources
   check D1 "fresh: keyless + email not set" 'const t = await waitFor(()=>/keyless/.test(txt("main")) && txt("main")); const d = await ds();
     return [!!t && d.s2_key_masked === null && d.openalex_email === null && /not set · keyless/.test(t) && /OpenAlex contact email not set/.test(t), "api: "+JSON.stringify({s2: d.s2_key_masked, email: d.openalex_email})];'
-  btn "Test"
+  regionbtn s2-h "Test"
   check D1 "keyless S2 test is green or amber, never red" '
     const p = await waitFor(()=>{ const s = qa("#s2-h ~ * , section *").length; const t = txt("[role=region]"); return /keyless \(shared pool\)|rate-limited|✗/.test(t) && t; }, 20000);
     return [!!p && !/✗/.test(p), (p||"timeout").match(/(✓[^|]*|reachable[^.]*|✗[^.]*)/)?.[0] ?? (p||"").slice(-80)];'
-  fill "#s2-key" "fake-s2-key-000000000000"; btn "Save key"
+  fill "#s2-key" "fake-s2-key-000000000000"; regionbtn s2-h "Save key"
   check D2 "fake S2 key saved and masked" 'const t = await waitFor(()=>/set · /.test(txt("main")) && txt("main")); const m = (await ds()).s2_key_masked;
     // the server returns only a mask (never the key), and the page shows that mask
     return [!!t && !!m && m !== "fake-s2-key-000000000000" && m.startsWith("fake") && m.endsWith("0000") && t.includes("set · "+m) && !q("#s2-key").value, "mask "+m];'
   shot D2-key-masked
-  btn "Remove key"
+  regionbtn s2-h "Remove key"
   check D2 "removing the key returns to keyless" 'const t = await waitFor(()=>/not set · keyless/.test(txt("main"))); const m = (await ds()).s2_key_masked; return [!!t && m === null, t ? "keyless; api mask "+m : txt("main").slice(0,80)];'
   fill "#oa-email" "notanemail"; btn "Save email"
   check D3 "invalid email rejected inline, nothing saved" 'const a = txt("[role=region]:nth-of-type(2) [role=alert]") || qa("[role=alert]").map(e=>e.innerText).join(" / "); return [/look like an email/.test(a) && (await ds()).openalex_email === null, a];'
@@ -236,6 +236,18 @@ D)
   check D4 "valid email persists across reload" 'const v = await waitFor(()=>q("#oa-email")?.value); return [v === "test@example.org" && (await ds()).openalex_email === "test@example.org", v];'
   btn "Remove"
   check D4 "remove clears it" 'const t = await waitFor(async()=>(await ds()).openalex_email === null && !q("#oa-email").value); return [!!t, t ? "cleared" : "still set"];'
+  # D5: the OpenAlex API key (keyless requests share a small daily budget with the whole network). Test isn't
+  # clicked: it would send this fake key to the real OpenAlex.
+  check D5 "OpenAlex key: not set, Test disabled until one is saved" 'const r = await waitFor(()=>q("[aria-labelledby=oak-h]")); const t = r ? norm(r.innerText) : "";
+    const test = [...r.querySelectorAll("button")].find(b=>norm(b.innerText)==="Test");
+    return [/not set · shared daily budget/.test(t) && !!test && test.disabled && (await ds()).openalex_key_masked === null, t.slice(0,90)];'
+  fill "#oa-key" "fake-oa-key-111111111111"; regionbtn oak-h "Save key"
+  go /preferences/data-sources
+  check D5 "OpenAlex key saved, masked, survives reload; S2 key untouched" 'const t = await waitFor(()=>{ const r=q("[aria-labelledby=oak-h]"); return r && /set · /.test(r.innerText) && norm(r.innerText); }); const d = await ds(); const m = d.openalex_key_masked;
+    return [!!t && !!m && m !== "fake-oa-key-111111111111" && t.includes("set · "+m) && !q("#oa-key").value && d.s2_key_masked === null, "mask "+m];'
+  shot D5-openalex-key
+  regionbtn oak-h "Remove key"
+  check D5 "removing the OpenAlex key" 'const t = await waitFor(async()=>(await ds()).openalex_key_masked === null && /not set · shared daily budget/.test(txt("[aria-labelledby=oak-h]"))); return [!!t, t ? "removed" : "still set"];'
   ;;
 
 E)

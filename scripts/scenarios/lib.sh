@@ -66,5 +66,7 @@ click() { $AB click "$1" >/dev/null 2>&1 || echo "  (click failed: $1)"; sleep $
 btn()   { $AB find role button click --name "$1" >/dev/null 2>&1 || echo "  (no button: $1)"; sleep $PAUSE; }
 fill()  { $AB fill "$1" "$2" >/dev/null 2>&1 || echo "  (fill failed: $1)"; sleep 0.3; }
 pick()  { $AB select "$1" "$2" >/dev/null 2>&1 || echo "  (select failed: $1=$2)"; sleep $PAUSE; }
+# click a button inside the card labelled by heading id $1 (e.g. s2-h), by visible text $2
+regionbtn() { js "const b=qa('[aria-labelledby=\"$1\"] button').find(x=>norm(x.innerText)==='$2'); if(!b) return 'missing'; b.click(); return 'ok';" >/dev/null; sleep $PAUSE; }
 # click a button inside the provider card named $1, by visible text $2
 cardbtn() { js "const b=qa('[data-testid=\"provider-$1\"] button').find(x=>norm(x.innerText)==='$2'); if(!b) return 'missing'; b.click(); return 'ok';" >/dev/null; sleep $PAUSE; }

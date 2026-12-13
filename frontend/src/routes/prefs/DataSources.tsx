@@ -27,14 +27,18 @@ export function DataSources() {
   const [key, setKey] = useState("");
   const [email, setEmail] = useState<string | null>(null);
   const [test, setTest] = useState<S2Test | "running" | null>(null);
+  const [oaKey, setOaKey] = useState("");
+  const [oaTest, setOaTest] = useState<S2Test | "running" | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) => put<DS>("/settings/data-sources", body),
     onSuccess: (data) => {
       qc.setQueryData(["data-sources"], data);
       setKey("");
+      setOaKey("");
       setEmail(null);
       setTest(null);
+      setOaTest(null);
       toast("Saved");
     },
   });
@@ -46,8 +50,17 @@ export function DataSources() {
       setTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
+  async function runOaTest() {
+    setOaTest("running");
+    try {
+      setOaTest(await post<S2Test>("/settings/data-sources/test-openalex"));
+    } catch (e) {
+      setOaTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
   if (!ds.data) return <QueryState pending={ds.isPending} error={ds.error}>{null}</QueryState>;
   const masked = ds.data.s2_key_masked;
+  const oaMasked = ds.data.openalex_key_masked;
   return (
     <div className="flex flex-col gap-3">
       <Card aria-labelledby="s2-h" role="region">
@@ -86,6 +99,51 @@ export function DataSources() {
             ) : (
               <Pill tone="bad" wrap>
                 ✗ {test.error}
+              </Pill>
+            ))}
+        </Toolbar>
+      </Card>
+      <Card aria-labelledby="oak-h" role="region">
+        <CardHeader
+          title={<h2 id="oak-h">OpenAlex API key</h2>}
+          badges={oaMasked ? <Pill tone="good">set · {oaMasked}</Pill> : <Pill tone="warn">not set · shared daily budget</Pill>}
+        />
+        <p className="text-[13px] text-muted">
+          Recommended. Without a key, OpenAlex counts every request against a small free daily budget shared by everyone on your
+          network, and path builds stop when it runs out until it resets at midnight UTC. A free key from openalex.org gives you a
+          larger budget of your own. It is stored in your OS keychain and sent to OpenAlex only.
+        </p>
+        <Field label={oaMasked ? "Replace key" : "Key"} htmlFor="oa-key">
+          <input id="oa-key" type="password" autoComplete="off" value={oaKey} onChange={(e) => setOaKey(e.target.value)} />
+        </Field>
+        <Toolbar>
+          <Button
+            variant="primary"
+            disabled={!oaKey.trim() || save.isPending}
+            onClick={() => save.mutate({ openalex_key: oaKey.trim() })}
+          >
+            Save key
+          </Button>
+          <Button onClick={runOaTest} disabled={oaTest === "running" || !oaMasked}>
+            Test
+          </Button>
+          {oaMasked && (
+            <Button variant="danger" onClick={() => save.mutate({ openalex_key: "" })}>
+              Remove key
+            </Button>
+          )}
+          {oaTest === "running" && <BusyPill>testing…</BusyPill>}
+          {oaTest &&
+            oaTest !== "running" &&
+            (oaTest.ok ? (
+              <Pill tone="good">✓ {oaTest.detail}</Pill>
+            ) : oaTest.rate_limited ? (
+              <Pill tone="warn" wrap>
+                {oaTest.error}
+              </Pill>
+            ) : (
+              <Pill tone="bad" wrap>
+                ✗ {oaTest.error}
               </Pill>
             ))}
         </Toolbar>
@@ -184,7 +242,8 @@ export function DataSources() {
         (CC0). Thank you to arXiv for use of its open access interoperability. PaperPath isn't affiliated with any of them.
       </p>
       <p className="text-xs text-muted">
-        Terminal equivalents: <code className="font-mono">paperpath config set s2-key</code> (prompts, never echoed) and{" "}
+        Terminal equivalents: <code className="font-mono">paperpath config set s2-key</code> and{" "}
+        <code className="font-mono">paperpath config set openalex-key</code> (both prompt, never echoed), and{" "}
         <code className="font-mono">paperpath config set openalex-email you@example.org</code>.
       </p>
     </div>

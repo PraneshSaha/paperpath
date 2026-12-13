@@ -45,6 +45,17 @@ def test_data_sources_are_user_settable_and_secret_stays_out_of_db(app_client, m
     body = r.json()
     assert body["s2_key_masked"] is None and body["openalex_email"] is None
     assert body["path_web_search"] is True  # on by default
+    # the OpenAlex key: kept in the keychain, shown masked, cleared with ""
+    r = app_client.put("/api/settings/data-sources", json={"openalex_key": "  oa-SECRET-KEY-0987654321 "})
+    masked = r.json()["openalex_key_masked"]
+    assert masked and "SECRET" not in masked
+    assert memory_keyring.store[("paperpath", "openalex_api_key")] == "oa-SECRET-KEY-0987654321"  # trimmed
+    assert b"oa-SECRET-KEY" not in settings.db_path.read_bytes()
+    r = app_client.put("/api/settings/data-sources", json={"openalex_key": ""})
+    assert (
+        r.json()["openalex_key_masked"] is None
+        and ("paperpath", "openalex_api_key") not in memory_keyring.store
+    )
     r = app_client.put("/api/settings/data-sources", json={"path_web_search": False})
     assert r.json()["path_web_search"] is False
     assert app_client.get("/api/settings/data-sources").json()["path_web_search"] is False
@@ -137,3 +148,25 @@ def test_no_get_route_writes(lib_client, pdfs, settings, monkeypatch):
     after = _db_digest(settings.db_path)
     assert {t for t in before if before[t] != after.get(t)} == set()
     assert after.keys() == before.keys()
+
+
+def test_the_openalex_key_test_asks_openalex_and_reports_in_words(app_client, memory_keyring, monkeypatch):
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request):
+        seen.append(req)
+        key = req.url.params.get("api_key")
+        return httpx.Response(200, json={}) if key == "good-key" else httpx.Response(401, json={})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    r = app_client.post("/api/settings/data-sources/test-openalex").json()
+    assert r["ok"] is False and r["has_key"] is False and not seen  # nothing to test, nothing sent
+    app_client.put("/api/settings/data-sources", json={"openalex_key": "bad-key"})
+    r = app_client.post("/api/settings/data-sources/test-openalex").json()
+    assert r["ok"] is False and "rejected" in r["error"] and seen[-1].url.host == "api.openalex.org"
+    app_client.put("/api/settings/data-sources", json={"openalex_key": "good-key"})
+    r = app_client.post("/api/settings/data-sources/test-openalex").json()
+    assert r["ok"] is True and seen[-1].url.path == "/rate-limit"

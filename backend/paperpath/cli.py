@@ -90,6 +90,15 @@ def config_set(
         v = typer.prompt("Semantic Scholar API key", hide_input=True)
         secrets.set_secret(secrets.S2_API_KEY, v)
         typer.echo(f"Saved to the OS keyring ({secrets.mask(v)}).")
+    elif key == "openalex-key":
+        if value:
+            typer.echo(
+                "Pass the key at the prompt instead of on the command line (it would land in shell history)."
+            )
+            raise typer.Exit(2)
+        v = typer.prompt("OpenAlex API key", hide_input=True)
+        secrets.set_secret(secrets.OPENALEX_API_KEY, v)
+        typer.echo(f"Saved to the OS keyring ({secrets.mask(v)}).")
     elif key == "openalex-email":
         if not value or "@" not in value:
             typer.echo("Give an email address, e.g. `paperpath config set openalex-email me@example.org`.")
@@ -99,7 +108,7 @@ def config_set(
         set_pref("openalex_email", value)
         typer.echo("OpenAlex contact email saved.")
     else:
-        typer.echo(f"Unknown key {key!r}. Known: s2-key, openalex-email")
+        typer.echo(f"Unknown key {key!r}. Known: s2-key, openalex-key, openalex-email")
         raise typer.Exit(2)
 
 
@@ -505,6 +514,7 @@ def doctor(
             settings,
             s2_key=secrets.get_secret(secrets.S2_API_KEY),
             openalex_email=email,
+            openalex_key=bool(secrets.get_secret(secrets.OPENALEX_API_KEY)),
             claude_probe=claude_probe if probe else None,
         )
     )

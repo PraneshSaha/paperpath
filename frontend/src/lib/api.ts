@@ -133,6 +133,7 @@ export interface Routing {
 }
 export interface DataSources {
   s2_key_masked: string | null;
+  openalex_key_masked: string | null;
   openalex_email: string | null;
   /** The learner's switch for the path builder's web step. */
   path_web_search: boolean;
