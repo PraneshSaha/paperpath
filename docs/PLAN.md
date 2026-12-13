@@ -496,7 +496,7 @@ Feature code only ever calls `factory.run("quiz_gen", deps)`.
 #### Review & quality tooling
 - **`paperpath agents list`** shows id, version, role, output and capabilities. **`paperpath agents render <id> --fixture <name>`** prints the exact final prompt (instructions + fragments + user message) for review.
 - **`paperpath agents validate`** runs at startup and in CI. It checks the schema, compiles templates against the deps types, confirms every name resolves, confirms there are no `dict` outputs and no unused fragments, and checks that **a changed prompt hash comes with a `version` bump**.
-- **Fixtures:** `agents/specs/fixtures/<id>.yaml` holds sample deps per agent. **Snapshot tests** in `tests/backend/agents/snapshots/` diff every rendered prompt, so prompt changes show up as reviewable diffs in PRs.
+- **Fixtures:** `agents/specs/fixtures/<id>.yaml` holds sample deps per agent. Every fixture is rendered in tests and checked for completeness (nothing left unrendered, the declared fragments in order, no empty data tags). Whole-prompt snapshots were dropped on 2026-12-13: the prompt-hash/version check already catches a changed prompt, and `paperpath agents render` shows the exact text for review.
 - Behaviour tests use pydantic-ai `TestModel` / `FunctionModel`, and prompt-quality evals run on the golden topics (Phase 3).
 
 ---
@@ -1062,3 +1062,9 @@ step asks for primary papers and at most one in-depth survey.
 - **Surveys are also recognised from the abstract's opening** ("this paper reviews…", "in this survey…"),
   and from titles ending "– the state of the art".
 - **Citation count and citations per year** go to the survey check as signals.
+
+### Testing rules (2026-12-13)
+Tests check behaviour and rules, not exact output: no pinned sentences, spines or snapshots unless the text is
+the contract (an external request body, a security property, an error the user must see). Each test must fail
+when the behaviour it guards is broken; new and rewritten tests were checked by mutating the code. Real bugs
+found by tests are pinned as strict xfails (`it.fails` in the frontend) until fixed.

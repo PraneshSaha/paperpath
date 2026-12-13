@@ -1,0 +1,185 @@
+"""Step 7 on small hand-built pools: the prerequisite DAG (cycle breaking), the spine, branches and preludes."""
+
+from __future__ import annotations
+
+import networkx as nx
+import pytest
+
+from paperpath.ingest.records import PaperRecord
+from paperpath.pathbuilder.order import order, prereq_dag
+from paperpath.pathbuilder.pool import Candidate, Pool
+from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, TopicSpec
+
+
+def make_pool(papers: dict[str, tuple], anchors: list[str] = (), companions: set[str] = frozenset()) -> Pool:
+    """papers: key -> (year, [keys it cites], score[, title])."""
+    pool = Pool()
+    for k, (year, refs, score, *title) in papers.items():
+        rec = PaperRecord(
+            title=title[0] if title else f"Paper {k}", s2_id=k, year=year, references=list(refs)
+        )
+        pool.cands[k] = Candidate(rec, origin={"seed"}, score=score)
+    pool.anchors = list(anchors)
+    pool.companions = set(companions)
+    pool.build_graph()
+    return pool
+
+
+def spec(depth: str = "overview") -> TopicSpec:
+    return TopicSpec(slug="t", title="t", core_query="q", subtopics=["s"], depth=depth)  # type: ignore[arg-type]
+
+
+def assert_reading_order_valid(o, selected: list[str]) -> None:
+    assert sorted(o.order) == sorted(selected)  # every selected paper, once
+    idx = {k: i for i, k in enumerate(o.order)}
+    assert all(idx[u] < idx[v] for u, v in o.dag.edges)  # prerequisites first
+    assert nx.is_directed_acyclic_graph(o.dag)
+
+
+# ---- cycle breaking ---------------------------------------------------------------------------------
+def test_a_citation_cycle_is_broken_at_the_newest_prerequisite():
+    # A (2015) cites B (2017): an updated preprint. B cites C, C cites A: a 3-cycle in "read first" edges
+    pool = make_pool({"A": (2015, ["B"], 1), "B": (2017, ["C"], 1), "C": (2016, ["A"], 1)})
+    dag, removed = prereq_dag(pool, ["A", "B", "C"])
+    assert removed == [("B", "A")]  # "read B before A" goes: B is the newest prerequisite in the cycle
+    assert nx.is_directed_acyclic_graph(dag)
+    assert set(dag.edges) == {("A", "C"), ("C", "B")}  # the remaining edges are all kept
+
+
+def test_concept_edges_that_close_a_cycle_are_broken_by_the_same_rule():
+    pool = make_pool({"A": (2012, [], 1), "B": (2014, ["A"], 1), "C": (2018, ["B"], 1)})
+    # the concept map claims C introduces something A uses: C → A closes A → B → C → A
+    dag, removed = prereq_dag(pool, ["A", "B", "C"], extra=[("C", "A")])
+    assert removed == [("C", "A")] and set(dag.edges) == {("A", "B"), ("B", "C")}
+
+
+def test_two_separate_cycles_each_lose_one_edge_and_order_respects_the_rest():
+    pool = make_pool(
+        {
+            "A": (2010, ["B"], 1),
+            "B": (2011, ["A"], 1),  # A ⇄ B
+            "C": (2012, ["A", "D"], 1),
+            "D": (2013, ["C"], 1),  # C ⇄ D
+        },
+        anchors=["A"],
+    )
+    sel = ["A", "B", "C", "D"]
+    o = order(pool, spec(), sel)
+    assert sorted(o.removed_cycle_edges) == [("B", "A"), ("D", "C")]
+    assert_reading_order_valid(o, sel)
+    assert o.order.index("A") < o.order.index("B") and o.order.index("C") < o.order.index("D")
+
+
+def test_papers_outside_the_selection_never_add_edges():
+    pool = make_pool({"A": (2010, [], 1), "X": (2011, ["A"], 1), "B": (2012, ["X"], 1)})
+    dag, removed = prereq_dag(pool, ["A", "B"])
+    assert set(dag.nodes) == {"A", "B"} and list(dag.edges) == [] and removed == []
+
+
+# ---- spine, branches, preludes ----------------------------------------------------------------------
+def test_surveys_and_companions_never_sit_on_the_spine():
+    pool = make_pool(
+        {
+            "A": (2010, [], 1.0),
+            "B": (2012, ["A"], 1.0),
+            "C": (2014, ["B"], 1.0),
+            "S": (2013, ["B"], 9.0, "A survey of region detectors"),  # scores highest, on a B → D route
+            "K": (2013, ["B"], 8.0, "Detection from first principles"),  # kept as a companion overview
+            "D": (2016, ["C", "S", "K"], 1.0),
+        },
+        anchors=["A", "D"],
+        companions={"K"},
+    )
+    sel = list(pool.cands)
+    o = order(pool, spec(), sel)
+    assert o.spine == ["A", "B", "C", "D"]  # the best-scoring route would run through S or K
+    assert o.branches["S"] == "B" and o.branches["K"] == "B"
+    assert_reading_order_valid(o, sel)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: order() transitively reduces the DAG before dropping surveys, so when a paper cites both "
+    "a survey and the survey's own prerequisite, the direct edge is reduced away and the spine loses the "
+    "papers between the anchors (spine becomes [A, D] instead of A, B, C, D)",
+)
+def test_a_survey_in_the_middle_of_a_chain_does_not_cut_the_spine():
+    pool = make_pool(
+        {
+            "A": (2010, [], 1.0),
+            "B": (2012, ["A"], 1.0),
+            "C": (2014, ["B"], 1.0),
+            "S": (2015, ["C"], 5.0, "A survey of region detectors"),
+            "D": (2016, ["C", "S"], 1.0),  # D cites C directly, and the survey of C
+        },
+        anchors=["A", "D"],
+    )
+    o = order(pool, spec(), list(pool.cands))
+    assert o.spine == ["A", "B", "C", "D"]
+
+
+def test_without_anchors_the_best_non_survey_paper_starts_the_spine():
+    pool = make_pool(
+        {
+            "S": (2011, [], 9.0, "A survey of everything"),
+            "A": (2010, [], 3.0),
+            "B": (2012, ["A"], 2.0),
+            "C": (2014, ["B"], 1.0),
+            "Z": (2013, [], 1.5),  # unrelated by citation
+        }
+    )
+    sel = list(pool.cands)
+    o = order(pool, spec(), sel)
+    assert o.spine[0] == "A"  # S scores higher but a survey never anchors
+    assert o.spine == ["A", "B", "C"]  # the frontier tail follows A's descendants
+    assert "S" not in o.spine and o.branches["Z"] == "B"  # Z hangs off the latest spine paper not newer
+    assert_reading_order_valid(o, sel)
+
+
+_PRELUDE_WORLD = {
+    "A": (2010, [], 1.0),
+    "B": (2012, ["A"], 1.0),
+    "P": (2008, [], 0.1),  # older background C builds on, with nothing on the spine before it
+    "C": (2014, ["B", "P"], 1.0),
+    "D": (2016, ["C"], 1.0),
+    "E": (2013, ["B"], 0.1),  # a branch of B
+}
+
+
+def test_a_prerequisite_of_the_spine_with_nothing_before_it_is_a_prelude():
+    pool = make_pool(_PRELUDE_WORLD, anchors=["A", "D"])
+    sel = list(pool.cands)
+    o = order(pool, spec(), sel)
+    assert o.spine == ["A", "B", "C", "D"]
+    assert o.branches["P"] == "C" and o.branches["E"] == "B"  # P hangs before its first dependent
+    # P is not read at the start just because it is the oldest: it comes after B, right before C's turn
+    assert o.order.index("B") < o.order.index("P") < o.order.index("C")
+    assert_reading_order_valid(o, sel)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: order()'s group numbers collide: a prelude of spine[i] gets 2i-1, the same group as the "
+    "branches of spine[i-1] (2(i-1)+1), so the two interleave by year and an older prelude is read before "
+    "the previous spine paper's branches instead of immediately before its own spine paper",
+)
+def test_a_prelude_is_read_immediately_before_its_spine_paper():
+    pool = make_pool(_PRELUDE_WORLD, anchors=["A", "D"])
+    o = order(pool, spec(), list(pool.cands))
+    assert o.order == ["A", "B", "E", "P", "C", "D"]
+
+
+@pytest.mark.parametrize("anchors", [["P02", "P06"], ["P02", "P08"], ["P02", "P25"]])
+@pytest.mark.parametrize("depth", list(DEPTH_BUDGET))
+def test_the_spine_stays_within_the_depth_budget(depth, anchors):
+    # a long chain (30 papers, each citing the previous), two anchors on it at varying distances
+    papers = {f"P{i:02d}": (1990 + i, [f"P{i - 1:02d}"] if i else [], 1.0) for i in range(30)}
+    pool = make_pool(papers, anchors=anchors)
+    sel = list(pool.cands)
+    o = order(pool, spec(depth), sel)
+    spine_max, _ = DEPTH_BUDGET[depth]
+    assert len(o.spine) <= spine_max
+    assert o.spine[0] == anchors[0] and anchors[1] in o.spine
+    assert [int(k[1:]) for k in o.spine] == sorted(int(k[1:]) for k in o.spine)  # along the chain
+    assert sum(len(s) for s in o.stages) == len(o.spine) and o.stages[-1][0] == anchors[1]
+    assert_reading_order_valid(o, sel)

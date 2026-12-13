@@ -99,11 +99,31 @@ def test_marker_expansion(spec, want):
     assert bib_link._expand(spec) == want
 
 
+def _entry(i: int, title: str, year: int | None):
+    return bib_link.Entry(i, str(i + 1), "", 0, [], 0, title_guess=title, year=year)
+
+
+KNOWN = [(7, "Fast R-CNN", 2015), (8, "Faster R-CNN: Towards Real-Time Object Detection", 2015)]
+
+
 def test_resolve_titles_fuzzy():
-    entries = [bib_link.Entry(0, "1", "", 0, [], 0, title_guess="Fast R-CNN", year=2015)]
-    known = [(7, "Fast R-CNN", 2015), (8, "Faster R-CNN: Towards Real-Time Object Detection", 2015)]
-    entries[0].title_guess = "Faster R-CNN: Towards real-time object detection with region proposal networks"
-    assert bib_link.resolve_titles(entries, known) == {0: (8, pytest.approx(1.0, abs=0.01))}
+    long = "Faster R-CNN: Towards real-time object detection with region proposal networks"
+    assert bib_link.resolve_titles([_entry(0, long, 2015)], KNOWN) == {0: (8, pytest.approx(1.0, abs=0.01))}
+    # one year off (preprint vs proceedings) still resolves, at full confidence
+    assert bib_link.resolve_titles([_entry(0, long, 2016)], KNOWN) == {0: (8, pytest.approx(1.0, abs=0.01))}
+
+
+def test_resolve_titles_refuses_weak_or_wrong_year_matches():
+    entries = [
+        _entry(0, "Mask R-CNN for instance segmentation in the wild", 2017),  # shares words, different paper
+        _entry(1, "Faster R-CNN: Towards real-time object detection with region proposal networks", 2019),
+        _entry(2, "R-CNN", 2014),  # too short to trust a fuzzy match (under 8 normalised chars)
+        _entry(3, "Faster R-CNN: Towards real-time object detection with region proposal networks", None),
+    ]
+    out = bib_link.resolve_titles(entries, [*KNOWN, (9, "R-CNN", 2014)])
+    # same title, four years off: the year penalty takes it under the bar; without a year it resolves
+    assert 0 not in out and 1 not in out and 2 not in out
+    assert out == {3: (8, pytest.approx(1.0, abs=0.01))}
 
 
 def test_chunks_cover_body_not_references(ex):
@@ -200,14 +220,86 @@ def test_safe_unlink_refuses_outside_library(settings, tmp_path):
     assert lib.safe_unlink(settings, f) and not f.exists()
 
 
-def test_readable_parse_errors():
+def _blank_and_text_pdf(path: Path, pages: list[str | None], password: str | None = None) -> Path:
+    from reportlab.pdfgen.canvas import Canvas
+
+    cv = Canvas(str(path), encrypt=password)
+    for text in pages:
+        if text is None:
+            cv.rect(100, 100, 200, 200)  # a drawing, no text layer (like a scanned page)
+        else:
+            cv.drawString(72, 700, text)
+        cv.showPage()
+    cv.save()
+    return path
+
+
+def test_pages_without_text_keep_offsets_aligned(tmp_path):
+    p = _blank_and_text_pdf(tmp_path / "mixed.pdf", ["First page words here.", None, "Third page words."])
+    e = extract(p)
+    assert [pg.text.strip() for pg in e.pages] == ["First page words here.", "", "Third page words."]
+    third = e.full_text.index("Third")
+    assert e.locate(third) == (2, e.pages[2].text.index("Third"))
+    assert e.page_offsets[2] == e.page_offsets[1] + len(e.pages[1].text) + 1
+    chs = chunk.make_chunks(e, sections.detect(e))
+    assert {c.page for c in chs} <= {0, 2} and any("Third" in c.text for c in chs)
+
+
+def test_a_scan_with_no_text_layer_extracts_to_nothing(tmp_path):
+    e = extract(_blank_and_text_pdf(tmp_path / "scan.pdf", [None, None]))
+    assert len(e.pages) == 2 and sum(len(pg.text.strip()) for pg in e.pages) == 0
+    assert chunk.make_chunks(e, sections.detect(e)) == []  # nothing to index, and no crash
+
+
+def test_unreadable_files_get_distinct_plain_reasons(tmp_path):
     from paperpath.jobs.library_jobs import readable_parse_error
 
-    assert "password" in readable_parse_error(
-        Exception("Failed to load document (PDFium: Incorrect password error)")
-    )
-    assert "damaged" in readable_parse_error(Exception("Failed to load document (PDFium: Data format error)"))
-    assert "isn't there" in readable_parse_error(FileNotFoundError("x"))
+    def reason(path: Path) -> str:
+        with pytest.raises(Exception) as ei:
+            extract(path)
+        return readable_parse_error(ei.value)
+
+    import pypdfium2 as pdfium
+
+    empty = tmp_path / "empty.pdf"
+    doc = pdfium.PdfDocument.new()  # a valid PDF with zero pages: PDFium refuses to open it
+    doc.save(str(empty))
+    doc.close()
+    zero_pages = reason(empty)
+    locked = reason(_blank_and_text_pdf(tmp_path / "locked.pdf", ["secret words"], password="hunter2"))
+    junk = tmp_path / "junk.pdf"
+    junk.write_bytes(b"%PDF-1.4\n" + b"\x00garbage" * 50)
+    damaged = reason(junk)
+    gone = reason(tmp_path / "missing.pdf")
+    assert len({locked, damaged, gone}) == 3  # each real failure lands in its own category
+    for msg in (zero_pages, locked, damaged, gone):
+        assert "Error" not in msg and "PDFium" not in msg  # no exception names or library internals
+    # anything unrecognised keeps enough detail to report
+    assert "disk on fire" in readable_parse_error(RuntimeError("disk on fire"))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: a zero-page PDF fails to open with PDFium's *stale* last error, and readable_parse_error "
+    "trusts that text, so after a password-protected PDF on the same thread an empty PDF is reported as "
+    "password-protected",
+)
+def test_a_zero_page_pdf_after_a_locked_one_is_not_called_password_protected(tmp_path):
+    import pypdfium2 as pdfium
+
+    from paperpath.jobs.library_jobs import readable_parse_error
+
+    locked = _blank_and_text_pdf(tmp_path / "locked.pdf", ["secret words"], password="hunter2")
+    empty = tmp_path / "empty.pdf"
+    doc = pdfium.PdfDocument.new()
+    doc.save(str(empty))
+    doc.close()
+    reasons = []
+    for f in (locked, empty):
+        with pytest.raises(Exception) as ei:
+            extract(f)
+        reasons.append(readable_parse_error(ei.value))
+    assert reasons[0] != reasons[1]
 
 
 def test_watcher_filters():

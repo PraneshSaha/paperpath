@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from tests.backend.fixtures.pdfs.make_pdfs import METHOD_V1, REFERENCES, TITLE, make_all
+from tests.backend.fixtures.pdfs.make_pdfs import REFERENCES, TITLE, make_all
 
 
 @pytest.fixture(scope="module")
@@ -113,13 +113,89 @@ def test_duplicate_upload_is_detected(lib_client, pdfs):
     assert b["jobs"] == []
 
 
-def test_not_a_pdf_is_refused(lib_client, tmp_path):
+def test_not_a_pdf_is_refused(lib_client, tmp_path, settings):
     bad = tmp_path / "notes.pdf"
     bad.write_text("hello")
     r = lib_client.post(
         "/api/library/import", files=[("files", ("notes.pdf", bad.open("rb"), "application/pdf"))]
     ).json()
-    assert r["imported"] == [] and "isn't a PDF" in r["errors"][0]["error"]
+    assert r["imported"] == [] and r["jobs"] == [] and [e["name"] for e in r["errors"]] == ["notes.pdf"]
+    assert lib_client.get("/api/library/papers").json()["items"] == []
+    assert list((settings.home / "uploads").iterdir()) == []  # the staged upload was cleaned up
+
+
+def test_multi_import_with_a_corrupt_pdf_and_retry_after_a_failure(lib_client, pdfs, tmp_path, monkeypatch):
+    """One bad file in a batch doesn't sink the others; a parse that failed for a passing reason succeeds on
+    Retry, and a damaged file fails again without losing its paper."""
+    from paperpath.ingest import pdf_text
+
+    corrupt = tmp_path / "broken.pdf"
+    corrupt.write_bytes(b"%PDF-1.4\n" + bytes(range(256)) * 40)  # PDF magic, garbage body
+    junk = tmp_path / "notes.pdf"
+    junk.write_text("not a pdf at all")
+    files = [pdfs["gridpool"], corrupt, junk, pdfs["nooutline"]]
+    handles = [f.open("rb") for f in files]
+    try:
+        r = lib_client.post(
+            "/api/library/import",
+            files=[("files", (f.name, h, "application/pdf")) for f, h in zip(files, handles, strict=True)],
+        )
+    finally:
+        for h in handles:
+            h.close()
+    assert r.status_code == 201
+    out = r.json()
+    assert [e["name"] for e in out["errors"]] == ["notes.pdf"]
+    assert len(out["imported"]) == 3 and len(out["jobs"]) == 3
+    good_a, broken, good_b = (x["paper_id"] for x in out["imported"])
+    jobs = {j["id"]: j for j in wait_idle(lib_client)}
+    assert sorted(jobs[j]["status"] for j in out["jobs"]) == ["failed", "succeeded", "succeeded"]
+
+    def item(pid):
+        return lib_client.get(f"/api/library/papers/{pid}").json()
+
+    for pid in (good_a, good_b):
+        assert (
+            item(pid)["file"]["parse_status"] == "parsed"
+            and lib_client.get(f"/api/papers/{pid}/sections").json()
+        )
+    b = item(broken)
+    assert b["status"] == "attention" and b["file"]["parse_status"] == "failed" and b["file"]["parse_error"]
+    attention = lib_client.get("/api/library/papers", params={"status": "attention"}).json()["items"]
+    assert [i["id"] for i in attention] == [broken]
+
+    # a file that was unreadable for a moment: failed, then Retry parses it
+    real_extract = pdf_text.extract
+    blocked = {"on": True}
+
+    def flaky(path, *a, **kw):
+        if blocked["on"]:
+            raise PermissionError(f"denied: {path}")
+        return real_extract(path, *a, **kw)
+
+    monkeypatch.setattr(pdf_text, "extract", flaky)
+    pid = upload(lib_client, pdfs["twocolumn"])["imported"][0]["paper_id"]
+    wait_idle(lib_client)
+    first = item(pid)
+    assert first["file"]["parse_status"] == "failed" and first["file"]["parse_error"]
+    assert "denied" not in first["file"]["parse_error"]  # a sentence, not the raw exception
+    blocked["on"] = False
+    r = lib_client.post(f"/api/library/papers/{pid}/retry")
+    assert r.status_code == 202
+    jobs = {j["id"]: j for j in wait_idle(lib_client)}
+    assert jobs[r.json()["job_id"]]["status"] == "succeeded"
+    again = item(pid)
+    assert again["file"]["parse_status"] == "parsed" and again["file"]["parse_error"] is None
+    assert again["file"]["page_count"] and again["status"] == "unread"
+    assert lib_client.get(f"/api/papers/{pid}/sections").json()
+
+    # the damaged one fails again on Retry, and stays in the library to fix or remove
+    r = lib_client.post(f"/api/library/papers/{broken}/retry")
+    jobs = {j["id"]: j for j in wait_idle(lib_client)}
+    assert jobs[r.json()["job_id"]]["status"] == "failed"
+    assert item(broken)["file"]["parse_status"] == "failed" and item(broken)["status"] == "attention"
+    ids = {i["id"] for i in lib_client.get("/api/library/papers").json()["items"]}
+    assert ids == {good_a, broken, good_b, pid}
 
 
 def test_identification_confirms_a_matching_openalex_hit(lib_client, pdfs):
@@ -252,7 +328,9 @@ def test_progress_heartbeat_and_finish(lib_client, pdfs):
     out = lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "active_s": 60}).json()
     assert out["active_seconds"] == 65
     item = next(i for i in lib_client.get("/api/library/papers").json()["items"] if i["id"] == pid)
-    assert item["status"] in ("finished", "attention")
+    assert item["status"] == "finished"
+    finished = lib_client.get("/api/library/papers", params={"status": "finished"}).json()["items"]
+    assert [i["id"] for i in finished] == [pid]
 
 
 def test_remove_from_library_deletes_only_managed_copy(lib_client, pdfs, settings):
@@ -346,10 +424,12 @@ def test_reader_settings_validation(lib_client):
     s["embedding_backend"] = "fastembed"
     out = lib_client.put("/api/settings/reader", json=s).json()
     assert out["theme"] == "sepia" and out["tags"][0]["name"] == "Big idea"
-
-
-def test_method_paragraph_constant_matches_fixture():
-    assert "7 by 7 grid" in METHOD_V1
+    again = lib_client.get("/api/settings/reader").json()  # persisted, not just echoed
+    assert again["theme"] == "sepia" and again["tags"] == s["tags"]
+    # the refused update above left nothing behind
+    assert all(t["color"].startswith("#") for t in again["tags"]) and "x" not in [
+        t["id"] for t in again["tags"]
+    ]
 
 
 def test_library_settings_roundtrip(lib_client):
@@ -371,3 +451,8 @@ def test_library_settings_roundtrip(lib_client):
         ).status_code
         == 422
     )
+    # re-read: the good update persisted and the refused one changed nothing
+    assert client.get("/api/settings/library").json() == {
+        "grobid_enabled": True,
+        "grobid_url": "http://127.0.0.1:8070",
+    }

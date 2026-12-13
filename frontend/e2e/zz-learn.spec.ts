@@ -52,33 +52,50 @@ test("learn: quiz on the open paper unlocks the next one; misses become review c
   const result = page.getByTestId("quiz-result");
   await expect(result).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("feedback")).toHaveCount(6);
-  await expect(result).toContainText(/is unlocked|stays locked/);
+  const quiz = await (await page.request.get(`/api/quiz/node/${first.id}`, { headers: h })).json();
+  expect(quiz.status).toBe("submitted");
+  expect(quiz.score).not.toBeNull();
+  // the result names the next spine paper the server reports, whichever way its lock went
+  expect(quiz.next).not.toBeNull();
+  await expect(result).toContainText(quiz.next.title);
+  // a "Next" link to that paper appears exactly when the server says it is open
+  const nextLink = result.locator(`a[href*="/read/${quiz.next.paper_id}"]`);
+  await expect(nextLink).toHaveCount(quiz.next.status === "locked" ? 0 : 1);
 
   const after = await (await page.request.get(`/api/paths/${pathId}`, { headers: h })).json();
   expect(["done", "needs_review"]).toContain(after.nodes.find((n: { id: string }) => n.id === first.id).status);
   const st = after.nodes.find((n: { id: string }) => n.id === locked.id).status;
   if (othersOpen === 0) expect(st).not.toBe("locked");
   else expect(st).toBe("locked"); // the other stage-1 papers' quizzes are still to do
-  const quiz = await (await page.request.get(`/api/quiz/node/${first.id}`, { headers: h })).json();
   expect(quiz.cards_added).toBeGreaterThan(0); // the blank and "no idea" answers at least
 
-  // review: the badge counts the cards; one check + rate takes a card off the queue
-  await expect(page.getByTestId("nav-review-count")).toHaveText(String(quiz.cards_added));
+  // review: the badge and the queue both show the server's due count, which the quiz's cards make up
+  const dueCount = async () => (await (await page.request.get("/api/review/count", { headers: h })).json()).due as number;
+  const due0 = await dueCount();
+  expect(due0).toBe(quiz.cards_added);
+  await expect(page.getByTestId("nav-review-count")).toHaveText(String(due0));
   await page.getByRole("link", { name: /Review/ }).click();
-  await expect(page.getByTestId("due-count")).toHaveText(`${quiz.cards_added} ${quiz.cards_added === 1 ? "card" : "cards"} due`);
+  await expect(page.getByTestId("due-count")).toContainText(new RegExp(`^${due0}\\b`));
   await page.getByRole("button", { name: "Check answer" }).click();
   await expect(page.getByTestId("card-back")).toBeVisible();
   await expect(page.locator(".rate button.sugg")).toHaveAttribute("data-rating", "again");
   await page.locator('.rate button[data-rating="good"]').click();
-  await expect(page.getByText(/1 reviewed · \+0\.5 pts/)).toBeVisible();
+  // rating takes exactly one card off the server's queue, and the page follows
+  await expect.poll(dueCount).toBe(due0 - 1);
+  if (due0 > 1) await expect(page.getByTestId("due-count")).toContainText(new RegExp(`^${due0 - 1}\\b`));
+  if (due0 > 1) await expect(page.getByTestId("nav-review-count")).toHaveText(String(due0 - 1));
+  else await expect(page.getByTestId("nav-review-count")).toHaveCount(0); // the badge hides at zero
 
-  // Today: quiz points, reviews, the path card and the mastery count
+  // Today: quiz points, reviews, the path card and the goal explanation, all as the server has them
   await page.getByRole("link", { name: "Today" }).click();
-  await expect(page.getByTestId("legend")).toContainText("Quiz");
   const today = await (await page.request.get("/api/today", { headers: h })).json();
-  expect(today.legend.find((l: { kind: string }) => l.kind === "quiz").points).toBeGreaterThanOrEqual(5);
-  expect(today.legend.find((l: { kind: string }) => l.kind === "review").points).toBe(0.5);
+  const pts = (kind: string) => today.legend.find((l: { kind: string }) => l.kind === kind).points;
+  expect(pts("quiz")).toBeGreaterThanOrEqual(5);
+  expect(pts("review")).toBe(0.5);
+  await expect(page.locator('[data-testid="legend"] [data-kind="quiz"] b')).toHaveText(String(pts("quiz")));
+  await expect(page.locator('[data-testid="legend"] [data-kind="review"] b')).toHaveText(String(pts("review")));
   await expect(page.getByTestId("path-card")).toContainText(path.title);
   await page.getByTestId("why-goal").locator("summary").click();
-  await expect(page.getByTestId("why-goal")).toContainText(/Until there are 5, the goal is your floor/);
+  await expect(page.getByTestId("why-goal").locator("summary")).toContainText(String(today.goal));
+  await expect(page.getByTestId("why-goal")).toContainText(today.why_text);
 });

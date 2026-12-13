@@ -13,7 +13,10 @@ class FakeES {
     (this.handlers[t] ??= []).push(h);
   }
   emit(t: string, data: unknown) {
-    this.handlers[t]?.forEach((h) => h({ data: JSON.stringify(data) } as MessageEvent));
+    this.emitRaw(t, JSON.stringify(data));
+  }
+  emitRaw(t: string, raw: string) {
+    this.handlers[t]?.forEach((h) => h({ data: raw } as MessageEvent));
   }
   close() {
     this.closed = true;
@@ -79,12 +82,56 @@ describe("EventStream", () => {
     vi.useRealTimers();
   });
 
-  it("ignores malformed payloads", () => {
+  it("drops a malformed payload from the wire without breaking the stream or its sequence", () => {
+    const s = make();
+    const got: number[] = [];
+    s.subscribe((e) => got.push(e.seq));
+    s.start();
+    const es = FakeES.all[0];
+    es.emit("hello", {});
+    es.emit("job.log", { seq: 1, type: "job.log" });
+    es.emitRaw("job.log", "not json");
+    es.emitRaw("job.progress", '{"seq": 2, "type": "job.prog'); // truncated
+    expect(got).toEqual([1]);
+    expect(s.lastSeq).toBe(1);
+    expect(s.status).toBe("open");
+    es.emit("job.log", { seq: 2, type: "job.log" });
+    expect(got).toEqual([1, 2]);
+    expect(s.gaps).toBe(0);
+  });
+
+  it("only listens to known event types", () => {
     const s = make();
     const fn = vi.fn();
     s.subscribe(fn);
-    s.dispatch("not json");
+    s.start();
+    FakeES.all[0].emit("made.up", { seq: 1, type: "made.up" });
     expect(fn).not.toHaveBeenCalled();
+    expect(s.lastSeq).toBe(0);
+  });
+
+  it("still delivers a late (out-of-order) event and a duplicate, without counting them as gaps", () => {
+    const s = make();
+    const got: number[] = [];
+    s.subscribe((e) => got.push(e.seq));
+    s.start();
+    const es = FakeES.all[0];
+    for (const seq of [1, 2, 4, 3, 3]) es.emit("job.log", { seq, type: "job.log" });
+    expect(got).toEqual([1, 2, 4, 3, 3]);
+    expect(s.gaps).toBe(1); // only the 2 -> 4 jump
+  });
+
+  // Known bug (reported, not fixed): any drop in seq is taken as a server restart, so after a late
+  // event the next in-order one is counted as a gap even though nothing was lost.
+  it.fails("does not count a false gap after a late event that isn't a reset", () => {
+    const s = make();
+    s.start();
+    const es = FakeES.all[0];
+    for (const seq of [1, 2, 3, 5, 4]) es.emit("job.log", { seq, type: "job.log" });
+    expect(s.gaps).toBe(1); // 3 -> 5
+    es.emit("job.log", { seq: 6, type: "job.log" });
+    expect(s.gaps).toBe(1); // 6 follows 5: nothing was dropped
+    expect(s.lastSeq).toBe(6);
   });
 
   it("refreshes the token before reconnecting and tells listeners once it's back", async () => {

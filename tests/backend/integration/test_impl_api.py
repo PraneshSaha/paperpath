@@ -140,9 +140,11 @@ def test_implement_levels_end_to_end(client, world):
     assert lv["passed"] and not lv["assisted"] and lv["points_awarded"] == 4
     run(client, lid)
     assert level(client, lid)["points_awarded"] == 4
+    # one impl event worth 4, on today's ring, however often the passing tests are re-run
+    events = world["conn"].execute("SELECT points FROM activity_events WHERE kind = 'impl'").fetchall()
+    assert [p for (p,) in events] == [4.0]
     today = client.get("/api/streak").json()
-    impl_row = next(x for x in today["legend"] if x["kind"] == "impl")
-    assert impl_row["points"] == 4 and impl_row["label"] == "Implementation · 1 level"
+    assert next(x for x in today["legend"] if x["kind"] == "impl")["points"] == 4
 
     # reset brings the skeleton back
     r = client.post(f"/api/impl/levels/{lid}/files/reset", json={"path": "ops.py"})
@@ -250,3 +252,38 @@ def test_nothing_to_implement(client, world):
     n = client.get("/api/impl/node/n1").json()
     assert n["implementability"] == "none" and not any(x["applies"] for x in n["levels"])
     assert client.post("/api/impl/node/n1/levels/1").status_code == 409
+
+
+def test_attach_folder_validates_the_path_and_never_copies(client, world, tmp_path):
+    """Attach folder (gated sets): only an existing absolute folder is accepted, for a level that exists;
+    the folder is recorded where it is and left untouched."""
+    conn = world["conn"]
+    lid = client.post("/api/impl/node/n1/levels/1").json()["level_id"]
+    data = tmp_path / "imagenet"
+    (data / "train" / "n01440764").mkdir(parents=True)
+    (data / "train" / "n01440764" / "a.JPEG").write_bytes(b"\xff\xd8not really a jpeg")
+    a_file = data / "train" / "n01440764" / "a.JPEG"
+    before = {p: p.stat().st_mtime_ns for p in data.rglob("*")}
+
+    def attached() -> list:
+        return conn.execute("SELECT path FROM datasets WHERE name = 'ImageNet'").fetchall()
+
+    body = {"name": "ImageNet", "n": 100}
+    for bad in ("imagenet", "backend", str(tmp_path / "missing"), str(a_file), str(data / ".." / "nope")):
+        r = client.post(f"/api/impl/levels/{lid}/dataset/attach", json={**body, "folder": bad})
+        assert r.status_code == 400, (bad, r.text)
+    r = client.post("/api/impl/levels/nope/dataset/attach", json={**body, "folder": str(data)})
+    assert r.status_code == 404
+    r = client.post(
+        f"/api/impl/levels/{lid}/dataset/attach", json={"name": "NoSuchSet", "n": 1, "folder": str(data)}
+    )
+    assert r.status_code == 404
+    assert attached() == []  # none of the refused requests recorded anything
+
+    r = client.post(f"/api/impl/levels/{lid}/dataset/attach", json={**body, "folder": str(data)})
+    assert r.status_code == 200, r.text
+    assert [tuple(x) for x in attached()] == [(str(data),)]
+    client.post(f"/api/impl/levels/{lid}/dataset/stop")
+    wait_idle(client, timeout=60)
+    assert {p: p.stat().st_mtime_ns for p in data.rglob("*")} == before  # read only: nothing moved or added
+    assert not any(world["home"].rglob("a.JPEG"))  # and nothing copied into PaperPath's home

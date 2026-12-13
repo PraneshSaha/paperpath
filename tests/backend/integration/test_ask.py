@@ -44,6 +44,32 @@ def fake_ai(lib_client, monkeypatch):
     return p.json()
 
 
+def spy_model(monkeypatch, rt, reply, *, delay: float = 0.0, calls: list | None = None):
+    """Route reader_qa to a FunctionModel that records its input and streams `reply(messages)` word by word."""
+    import asyncio
+    import re
+
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def model_fn(messages, info):
+        if calls is not None:
+            calls.append(list(messages))
+        return ModelResponse(parts=[TextPart(reply(messages))])
+
+    async def stream_fn(messages, info):
+        if calls is not None:
+            calls.append(list(messages))
+        for word in re.split(r"(?<= )", reply(messages)):
+            if delay:
+                await asyncio.sleep(delay)
+            yield word
+
+    spy = FunctionModel(model_fn, stream_function=stream_fn, model_name="spy")
+    monkeypatch.setattr(rt.router, "for_role", lambda role: ("spy", spy))
+    return spy
+
+
 def wait_for(events: list[dict], run_id: str, types=("qa.done", "qa.error"), timeout: float = 20) -> dict:
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -123,7 +149,21 @@ def test_popover_streams_text_and_chips_then_continues_in_thread(lib_client, pap
     assert [a["kind"] for a in anns] == ["thread"]
 
 
-def test_thread_follow_up_keeps_history(lib_client, paper, pdfs, fake_ai, events):
+def test_thread_follow_up_keeps_history(lib_client, paper, pdfs, fake_ai, events, monkeypatch):
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
+    rt = lib_client.app.app.state.runtime
+    calls: list = []
+    answers = iter(["Because a grid gives a fixed size.", "Seven by seven matches the head."])
+    replies: dict[int, str] = {}
+
+    def reply(messages):  # one answer per run (the stream may be read more than once per run)
+        n = sum(isinstance(m, ModelResponse) for m in messages)
+        if n not in replies:
+            replies[n] = next(answers)
+        return replies[n]
+
+    spy_model(monkeypatch, rt, reply, calls=calls)
     r = lib_client.post(
         "/api/qa/ask",
         json={
@@ -135,14 +175,34 @@ def test_thread_follow_up_keeps_history(lib_client, paper, pdfs, fake_ai, events
     ).json()
     tid = r["thread_id"]
     assert tid and wait_for(events, r["run_id"])["type"] == "qa.done"
+    n_first = len(calls)
     r2 = lib_client.post(
         "/api/qa/ask", json={"paper_id": paper, "mode": "thread", "thread_id": tid, "question": "And 7x7?"}
     ).json()
     done2 = wait_for(events, r2["run_id"])
-    assert done2["type"] == "qa.done" and "Dev answer 2" in done2["text"], done2["text"]  # it saw turn 1
+    assert done2["type"] == "qa.done" and done2["text"] == "Seven by seven matches the head."
+    # the model saw turn 1 (the question and its answer) before the new question
+    second = calls[n_first]
+    user_texts = [
+        str(p.content)
+        for m in second
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    ]
+    model_texts = [
+        p.content for m in second if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, TextPart)
+    ]
+    assert len(user_texts) == 2 and "Why a grid?" in user_texts[0] and "And 7x7?" in user_texts[1]
+    assert model_texts == ["Because a grid gives a fixed size."]
     th = lib_client.get(f"/api/threads/{tid}").json()
     assert [x["role"] for x in th["turns"]] == ["user", "assistant", "user", "assistant"]
-    assert th["turns"][0]["text"] == "Why a grid?" and th["turns"][2]["text"] == "And 7x7?"
+    assert [x["text"] for x in th["turns"]] == [
+        "Why a grid?",
+        "Because a grid gives a fixed size.",
+        "And 7x7?",
+        "Seven by seven matches the head.",
+    ]
     assert th["title"] == "Why a grid?"
 
     # rename, then delete removes the thread, its pin and its conversation
@@ -154,7 +214,9 @@ def test_thread_follow_up_keeps_history(lib_client, paper, pdfs, fake_ai, events
     assert lib_client.get(f"/api/threads/{tid}").status_code == 404
 
 
-def test_stop_cancels_a_run(lib_client, paper, pdfs, fake_ai, events):
+def test_stop_cancels_a_run(lib_client, paper, pdfs, fake_ai, events, monkeypatch):
+    full = " ".join(f"word{i}" for i in range(200))
+    spy_model(monkeypatch, lib_client.app.app.state.runtime, lambda m: full, delay=0.02)
     r = lib_client.post(
         "/api/qa/ask",
         json={"paper_id": paper, "mode": "thread", "question": "Explain slowly please"},
@@ -164,7 +226,7 @@ def test_stop_cancels_a_run(lib_client, paper, pdfs, fake_ai, events):
     assert lib_client.post(f"/api/qa/runs/{r['run_id']}/cancel").json() == {"cancelled": True}
     done = wait_for(events, r["run_id"], timeout=5)
     assert done["type"] == "qa.done" and done["cancelled"] is True and time.time() - t0 < 4
-    assert len(done["text"]) < 400  # it stopped partway through
+    assert 0 < len(done["text"]) < len(full) and full.startswith(done["text"])  # stopped partway through
     rt = lib_client.app.app.state.runtime
     t1 = time.time()
     while time.time() - t1 < 3:  # the run row is written as the task unwinds
@@ -249,23 +311,156 @@ def test_injected_text_stays_data_and_tools_are_the_catalogue(
     assert evil in passage
 
 
-def test_errors_are_plain_sentences():
-    import httpx
-    from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
+ERRORS = {
+    "auth": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).ModelHTTPError(401, "m", None),
+    "rate": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).ModelHTTPError(429, "m", None),
+    "down": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).ModelHTTPError(503, "m", None),
+    "bad_request": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).ModelHTTPError(
+        400, "m", None
+    ),
+    "limit": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).UsageLimitExceeded("x"),
+    "garbled": lambda: __import__("pydantic_ai.exceptions", fromlist=["x"]).UnexpectedModelBehavior("x"),
+    "timeout": lambda: TimeoutError(),
+    "unreachable": lambda: __import__("httpx").ConnectError("refused"),
+    "bug": lambda: RuntimeError("boom: internal detail /Users/x/secret"),
+}
 
-    from paperpath.llm.registry import ProviderError
-    from paperpath.services.qa import error_message
 
-    cases = [
-        ProviderError("no AI provider configured: add one in Preferences → Providers"),
-        UsageLimitExceeded("x"),
-        ModelHTTPError(401, "m", None),
-        ModelHTTPError(429, "m", None),
-        ModelHTTPError(503, "m", None),
-        httpx.ConnectError("refused"),
-        TimeoutError(),
-        RuntimeError("boom"),
-    ]
-    for e in cases:
-        msg = error_message(e)
-        assert msg and type(e).__name__ not in msg and "boom" not in msg, msg
+def test_each_failure_reaches_the_reader_as_its_own_plain_sentence(
+    lib_client, paper, fake_ai, events, monkeypatch
+):
+    """A run that fails ends with a qa.error whose sentence depends on what failed (so the reader knows
+    whether to fix a key, wait, or start Ollama), never the raw exception; the run row records the error."""
+    rt = lib_client.app.app.state.runtime
+    messages: dict[str, str] = {}
+    for name, make in ERRORS.items():
+        exc = make()
+
+        def reply(_m, exc=exc):
+            raise exc
+
+        spy_model(monkeypatch, rt, reply)
+        r = lib_client.post(
+            "/api/qa/ask", json={"paper_id": paper, "mode": "thread", "question": f"Q {name}?"}
+        ).json()
+        ev = wait_for(events, r["run_id"])
+        assert ev["type"] == "qa.error", (name, ev)
+        msg = ev["message"]
+        assert msg and type(exc).__name__ not in msg and "boom" not in msg and "/Users" not in msg
+        messages[name] = msg
+        with rt.db.read() as c:
+            row = c.execute("SELECT status, error FROM agent_runs WHERE id = ?", (r["run_id"],)).fetchone()
+        assert row is not None and row[0] == "error" and type(exc).__name__ in row[1], (name, row)
+        # the learner's question is kept in the thread; no half answer is saved as if it were one
+        th = lib_client.get(f"/api/threads/{r['thread_id']}").json()
+        assert th["running"] is None and "assistant" not in [t["role"] for t in th["turns"]]
+    assert len(set(messages.values())) == len(ERRORS), messages  # one distinct sentence per cause
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: a second question sent while one is still running in the same thread is accepted (202) "
+    "and then fails with the generic 'Something went wrong' error (conversation revision conflict); "
+    "it should be refused up front (409) or answered after the first",
+)
+def test_a_second_question_in_a_busy_thread_is_refused_or_answered(
+    lib_client, paper, fake_ai, events, monkeypatch
+):
+    rt = lib_client.app.app.state.runtime
+    spy_model(monkeypatch, rt, lambda m: " ".join(["slow"] * 30), delay=0.02)
+    r1 = lib_client.post(
+        "/api/qa/ask", json={"paper_id": paper, "mode": "thread", "question": "First?"}
+    ).json()
+    tid = r1["thread_id"]
+    wait_for(events, r1["run_id"], types=("qa.delta",))
+    r2 = lib_client.post(
+        "/api/qa/ask", json={"paper_id": paper, "mode": "thread", "thread_id": tid, "question": "Second?"}
+    )
+    assert wait_for(events, r1["run_id"])["type"] == "qa.done"
+    if r2.status_code == 202:
+        assert wait_for(events, r2.json()["run_id"])["type"] == "qa.done"
+        expected = ["First?", "Second?"]
+    else:
+        assert r2.status_code == 409
+        expected = ["First?"]
+    turns = lib_client.get(f"/api/threads/{tid}").json()["turns"]
+    assert [t["text"] for t in turns if t["role"] == "user"] == expected
+    assert [t["role"] for t in turns] == ["user", "assistant"] * len(expected)
+
+
+def test_deleting_annotations_unlinks_cards_and_threads_without_losing_them(
+    lib_client, paper, pdfs, fake_ai, events, settings
+):
+    """DELETE /files/{id}/annotations/{aid}: the annotation (and an area's image) is gone; a review card made
+    from it stays reviewable and a thread pinned by it keeps its conversation, both just unlinked."""
+    from paperpath.ingest.pdf_text import extract
+
+    client = lib_client
+    rt = client.app.app.state.runtime
+    fid = client.get(f"/api/papers/{paper}/reader").json()["file"]["id"]
+    ex = extract(pdfs["gridpool"])
+    i = ex.pages[0].text.index("Running a deep network")
+    key_rects = ex.pages[0].span_box(i, i + len("Running a deep network"))
+    conf = client.post(
+        f"/api/files/{fid}/annotations",
+        json={"page": 1, "rects": method_rects(pdfs["gridpool"]), "tag": "confusing"},
+    ).json()
+    key = client.post(
+        f"/api/files/{fid}/annotations", json={"page": 0, "rects": key_rects, "tag": "key"}
+    ).json()
+    manual = client.post("/api/review/cards", json={"annotation_id": key["id"]}).json()["id"]
+    area = client.post(
+        f"/api/files/{fid}/annotations", json={"kind": "area", "page": 0, "rects": [[72, 400, 300, 500]]}
+    ).json()
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    assert client.post(f"/api/files/{fid}/annotations/{area['id']}/image", content=png).status_code == 201
+    image = settings.home / "attachments" / f"{area['id']}.png"
+    assert image.is_file()
+    r = client.post(
+        "/api/qa/ask",
+        json={
+            "paper_id": paper,
+            "mode": "thread",
+            "question": "Why?",
+            "anchor": {"page": 0, "rects": key_rects},
+        },
+    ).json()
+    assert wait_for(events, r["run_id"])["type"] == "qa.done"
+    tid = r["thread_id"]
+    pin = client.get(f"/api/threads/{tid}").json()["annotation_id"]
+    assert pin and pin not in (conf["id"], key["id"])
+    cards = {c["id"]: c for c in client.get("/api/review/due").json()["cards"]}
+    conf_card = next(cid for cid, c in cards.items() if c["kind"] == "highlight")
+    assert set(cards) == {conf_card, manual}
+
+    # another paper's file can't be used to delete this paper's annotation
+    other = upload(client, pdfs["nooutline"])["imported"][0]["paper_id"]
+    wait_idle(client)
+    other_fid = client.get(f"/api/papers/{other}/reader").json()["file"]["id"]
+    assert client.delete(f"/api/files/{other_fid}/annotations/{key['id']}").status_code == 404
+
+    for aid in (conf["id"], key["id"], area["id"], pin):
+        assert client.delete(f"/api/files/{fid}/annotations/{aid}").status_code == 204
+        assert client.delete(f"/api/files/{fid}/annotations/{aid}").status_code == 404  # already gone
+    assert client.get(f"/api/papers/{paper}/annotations").json() == []
+    assert not image.exists()
+    assert client.get(f"/api/files/{fid}/annotations/{area['id']}/image").status_code == 404
+
+    # both cards survive, unlinked, and can still be checked and rated
+    due = {c["id"]: c for c in client.get("/api/review/due").json()["cards"]}
+    assert set(due) == {conf_card, manual} and due[conf_card]["front"] == cards[conf_card]["front"]
+    with rt.db.read() as c:
+        assert (
+            c.execute("SELECT COUNT(*) FROM review_cards WHERE annotation_id IS NOT NULL").fetchone()[0] == 0
+        )
+        assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+    chk = client.post(f"/api/review/{conf_card}/check", json={"answer": "no idea"})
+    assert chk.status_code == 200 and chk.json()["has_back"] is False
+    assert client.post(f"/api/review/{manual}/rate", json={"rating": "good"}).status_code == 200
+
+    # the thread keeps its conversation; it just has no pin on the page any more
+    th = client.get(f"/api/threads/{tid}").json()
+    assert th["annotation_id"] is None and th["page"] is None
+    assert [t["role"] for t in th["turns"]] == ["user", "assistant"] and th["turns"][0]["text"] == "Why?"
+    listed = client.get(f"/api/papers/{paper}/threads").json()
+    assert [(x["id"], x["rects"]) for x in listed] == [(tid, None)]

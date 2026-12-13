@@ -46,7 +46,9 @@ def test_goal_grows_five_percent_over_the_median_of_active_days():
     hist = [h(p, goal=24) for p in (20, 22, 26, 30, 28, 0, 24)]  # median of active = 25
     g, why = streak.compute_goal(hist, 15, 60)
     assert why["median"] == 25 and g == round(25 * 1.05) == 26 and why["rule"] == "grow"
-    assert "25 × 1.05 = 26.2" in streak.why_text(why)
+    # the numbers the "why" panel shows: the unrounded growth and the step cap it stayed under
+    assert why["grown"] == 26.2 and why["cap"] == round(24 * 1.15, 1) and why["prev_goal"] == 24
+    assert why["goal"] == g
 
 
 def test_step_cap_and_ceiling_and_floor():
@@ -140,27 +142,47 @@ def test_seed_history_runs_through_the_real_rollover(c):
 
 
 # ---- FSRS and mastery ---------------------------------------------------------------------------
-def test_fsrs_cards_schedule_deterministically(c):
-    cid = fsrs.create(c, source_kind="quiz", source_id="q1", front="F", back="B", now=at(0))
-    assert fsrs.create(c, source_kind="quiz", source_id="q1", front="F", back="B", now=at(0)) is None
-    card = fsrs.get(c, cid)
-    assert fsrs.preview(card, now=at(0)) == {
-        "again": "1 min",
-        "hard": "6 min",
-        "good": "10 min",
-        "easy": "8 d",
-    }
-    assert fsrs.count_due(c, now=at(0)) == 1
-    out = fsrs.rate(c, cid, "easy", response="r", grade=0.9, now=at(0))
+def test_fsrs_ratings_order_the_next_due_and_preview_matches_the_rating(c):
+    t0 = at(0)
+    assert fsrs.create(c, source_kind="quiz", source_id="q-again", front="F", back="B", now=t0)
     assert (
-        out["interval"] == "8 d" and fsrs.count_due(c, now=at(1)) == 0 and fsrs.count_due(c, now=at(8)) == 1
-    )
-    assert [tuple(r) for r in c.execute("SELECT rating, grade FROM review_logs")] == [("easy", 0.9)]
+        fsrs.create(c, source_kind="quiz", source_id="q-again", front="F", back="B", now=t0) is None
+    )  # dedup
+    ids = {
+        r: fsrs.create(c, source_kind="quiz", source_id=f"q-{r}", front="F", back="B", now=t0)
+        for r in fsrs.RATINGS[1:]
+    }
+    ids["again"] = c.execute("SELECT id FROM review_cards WHERE source_id = 'q-again'").fetchone()[0]
+    assert fsrs.count_due(c, now=t0) == 4  # new cards are due at once
+    due = {}
+    for r in fsrs.RATINGS:
+        shown = fsrs.preview(fsrs.get(c, ids[r]), now=t0)
+        out = fsrs.rate(c, ids[r], r, grade=0.5, now=t0)
+        assert out["interval"] == shown[r]  # the button promised what rating it does
+        due[r] = datetime.fromisoformat(out["due_at"])
+        assert fsrs.get(c, ids[r])["due_at"] == out["due_at"]
+    assert due["again"] < due["hard"] < due["good"] < due["easy"] and due["again"] > t0
+    # the queue holds exactly the cards whose time has come, just before and at each due time
+    for d in due.values():
+        for t in (d - timedelta(seconds=1), d):
+            assert fsrs.count_due(c, now=t) == sum(x <= t for x in due.values())
+    assert [r[0] for r in c.execute("SELECT rating FROM review_logs ORDER BY rowid")] == list(fsrs.RATINGS)
+
+
+def test_fsrs_schedule_is_deterministic(c):
+    a = fsrs.create(c, source_kind="quiz", source_id="a", front="F", back="B", now=at(0))
+    b = fsrs.create(c, source_kind="quiz", source_id="b", front="F", back="B", now=at(0))
+    for rating, day in (("good", 0), ("good", 3), ("hard", 9), ("good", 30), ("easy", 90)):
+        ra = fsrs.rate(c, a, rating, now=at(day))
+        rb = fsrs.rate(c, b, rating, now=at(day))
+        assert ra["due_at"] == rb["due_at"]  # no fuzzing: same answers, same schedule
 
 
 @pytest.mark.parametrize(
-    ("score", "rating"), [(0, "again"), (0.3, "hard"), (0.6, "good"), (0.85, "easy"), (1, "easy")]
-)
+    ("score", "rating"),
+    [(0, "again"), (0.2999, "again"), (0.3, "hard"), (0.5999, "hard"), (0.6, "good"), (0.8499, "good"),
+     (0.85, "easy"), (1, "easy")],
+)  # fmt: skip
 def test_grade_suggests_a_rating(score, rating):
     assert fsrs.suggest(score) == rating
 

@@ -14,6 +14,7 @@ from paperpath.ingest.embed import FakeEmbedder
 from paperpath.ingest.openalex import OpenAlex
 from paperpath.llm.registry import _dev_fake_model
 from paperpath.pathbuilder.pipeline import STEPS, BuildOptions, PathBuild, StepError
+from paperpath.pathbuilder.score import Weights, base_score
 from paperpath.pathbuilder.source import OpenAlexScholar
 from paperpath.services.paths import build_steps, create_path
 
@@ -73,6 +74,13 @@ def _build(db, bus, agents, pid):
     )
 
 
+def _saved(c, pid, step):
+    r = c.execute(
+        "SELECT result_json FROM path_build_steps WHERE path_id = ? AND step = ?", (pid, step)
+    ).fetchone()
+    return json.loads(r[0]) if r and r[0] else None
+
+
 async def test_topic_build_makes_a_draft_with_concepts_and_notes(db, factory):
     pid = await _make(db, BuildOptions(topic="R-CNN and how object detection got fast", depth="overview"))
     bus, agents = Bus(), Agents(factory)
@@ -88,10 +96,12 @@ async def test_topic_build_makes_a_draft_with_concepts_and_notes(db, factory):
             "SELECT status, title, stages_json, source FROM paths WHERE id = ?", (pid,)
         ).fetchone()
         nodes = c.execute(
-            "SELECT p.title, n.stage_title, n.rationale, n.implementability, n.is_on_spine, n.focus_json "
-            "FROM path_nodes n JOIN papers p ON p.id = n.paper_id WHERE n.path_id = ? ORDER BY n.order_idx",
+            "SELECT n.paper_id, p.title, n.stage_idx, n.stage_title, n.rationale, n.implementability, "
+            "n.is_on_spine FROM path_nodes n JOIN papers p ON p.id = n.paper_id WHERE n.path_id = ? "
+            "ORDER BY n.order_idx",
             (pid,),
         ).fetchall()
+        intent, concepts, plan = (_saved(c, pid, s) for s in ("intent", "concepts", "pedagogy"))
         n_pc = c.execute("SELECT count(*) FROM paper_concepts").fetchone()[0]
         n_ce = c.execute("SELECT count(*) FROM concept_edges").fetchone()[0]
         why_not = c.execute(
@@ -99,18 +109,26 @@ async def test_topic_build_makes_a_draft_with_concepts_and_notes(db, factory):
             (pid,),
         ).fetchall()
     assert [s["step"] for s in steps] == [s for s, _ in STEPS] and all(s["status"] == "ok" for s in steps)
-    assert status == "draft" and src == "openalex" and title.startswith("R-CNN")
-    assert len(json.loads(stages)) == len(res.ordered.stages)
-    titles = [n[0] for n in nodes]
-    assert "Fast R-CNN" in titles and "Mask R-CNN" in titles
+    assert status == "draft" and src == "openalex" and title == intent["title"] == res.spec.title
+    # the nodes are the reading order, each carrying what the model steps said about that paper
+    key_of_db = {res.pool.cands[k].db_id: k for k in res.ordered.order}
+    keys = [key_of_db[n[0]] for n in nodes]
+    assert keys == res.ordered.order
+    assert json.loads(stages) == plan["stages"] and len(plan["stages"]) == len(res.ordered.stages)
+    for (_, _, stage, stage_title, why, impl, on_spine), k in zip(nodes, keys, strict=True):
+        assert why and why == plan["notes"][k]["why"]  # every node has its why note
+        assert stage_title == plan["stages"][stage]["title"]
+        assert impl == concepts["papers"][k]["implementability"]
+        assert bool(on_spine) == (k in res.ordered.spine)
+    titles = [n[1] for n in nodes]
     assert titles.index("Fast R-CNN") < titles.index("Mask R-CNN")
-    assert all(n[2] and n[2].startswith("Dev note") for n in nodes)  # every node has a why note
-    assert all(n[3] in ("full", "partial", "theory") for n in nodes)
-    assert all(n[1] and not n[1].startswith("Stage") for n in nodes)  # named by the pedagogy pass
     assert n_pc >= len(nodes) and n_ce > 0 and why_not
+    # OpenAlex has no influential-citation counts: scores use the renormalised weights
+    w = Weights().without_influence()
+    assert all(c.score == base_score(c, w) for c in res.pool.cands.values())
     kinds = {t for t, _ in bus.events}
     assert {"path.step", "path.status"} <= kinds
-    assert ("path.status", {"path_id": pid, "status": "draft"}) in bus.events
+    assert bus.events[-1] == ("path.status", {"path_id": pid, "status": "draft"})
 
 
 async def test_a_failed_step_is_reported_and_a_retry_reuses_saved_model_results(db, factory):
@@ -123,14 +141,22 @@ async def test_a_failed_step_is_reported_and_a_retry_reuses_saved_model_results(
         status, error = c.execute("SELECT status, error FROM paths WHERE id = ?", (pid,)).fetchone()
     assert status == "failed" and "model went away" in error
     assert steps["pedagogy"]["status"] == "error" and steps["concepts"]["status"] == "ok"
+    with db.read() as c:
+        before = {s: _saved(c, pid, s) for s in ("intent", "concepts", "pedagogy")}
+        n_nodes = c.execute("SELECT count(*) FROM path_nodes WHERE path_id = ?", (pid,)).fetchone()[0]
+    assert before["pedagogy"] is None and n_nodes == 0  # nothing half-saved
     retry = Agents(factory)
     await _build(db, Bus(), retry, pid).run()
     assert retry.calls == ["path_pedagogy"]  # intent and concepts came from the saved results
     with db.read() as c:
-        assert c.execute("SELECT status FROM paths WHERE id = ?", (pid,)).fetchone()[0] == "draft"
+        status, error = c.execute("SELECT status, error FROM paths WHERE id = ?", (pid,)).fetchone()
         steps = build_steps(c, pid)
+        after = {s: _saved(c, pid, s) for s in ("intent", "concepts", "pedagogy")}
+        n_nodes = c.execute("SELECT count(*) FROM path_nodes WHERE path_id = ?", (pid,)).fetchone()[0]
+    assert status == "draft" and error is None and n_nodes > 0
     assert all(s["status"] == "ok" for s in steps)
-    assert next(s for s in steps if s["step"] == "intent")["detail"].startswith("(saved)")
+    assert after["intent"] == before["intent"] and after["concepts"] == before["concepts"]
+    assert after["pedagogy"] is not None
 
 
 async def test_papers_input_makes_the_chosen_papers_anchors(db, factory):
@@ -159,5 +185,15 @@ async def test_papers_input_makes_the_chosen_papers_anchors(db, factory):
 
 async def test_papers_input_with_nothing_readable_fails_with_a_sentence(db, factory):
     pid = await _make(db, BuildOptions(kind="papers", paper_ids=[999], depth="overview"))
-    with pytest.raises(StepError, match="None of the chosen papers"):
-        await _build(db, Bus(), Agents(factory), pid).run()
+    bus, agents = Bus(), Agents(factory)
+    with pytest.raises(StepError) as e:
+        await _build(db, bus, agents, pid).run()
+    with db.read() as c:
+        status, error = c.execute("SELECT status, error FROM paths WHERE id = ?", (pid,)).fetchone()
+        steps = build_steps(c, pid)
+        n_nodes = c.execute("SELECT count(*) FROM path_nodes WHERE path_id = ?", (pid,)).fetchone()[0]
+    assert status == "failed" and error == str(e.value) and error.strip()
+    assert n_nodes == 0 and agents.calls == []  # it stops before any model is asked anything
+    # it fails before the first step starts, so no step claims to have run
+    assert not [s for s in steps if s["status"] in ("ok", "running")]
+    assert bus.events[-1] == ("path.status", {"path_id": pid, "status": "failed"})

@@ -70,11 +70,18 @@ def test_codex_chatgpt_login_detected(tmp_path, monkeypatch):
     assert reg.codex_login_status()["usable"]
 
 
-def test_config_validation():
-    with pytest.raises(ValueError):
-        reg.ProviderConfig(kind="api", name="x", model="m")  # no provider
-    with pytest.raises(ValueError):
-        reg.ProviderConfig(kind="ollama", name="x")  # no model
+@pytest.mark.parametrize(
+    ("kw", "field"),
+    [
+        ({"kind": "api", "model": "m"}, "provider"),
+        ({"kind": "api", "provider": "anthropic"}, "model"),
+        ({"kind": "ollama"}, "model"),
+    ],
+)
+def test_config_validation_names_the_missing_field(kw, field):
+    with pytest.raises(ValueError, match=f"needs `{field}`"):
+        reg.ProviderConfig(name="x", **kw)
+    reg.ProviderConfig(name="x", **{**kw, field: "filled"})  # supplying exactly that field fixes it
 
 
 def test_dev_test_provider_only_in_dev(monkeypatch):

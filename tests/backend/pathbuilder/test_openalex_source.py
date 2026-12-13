@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from tests.backend.pathbuilder.test_pipeline import DATES, SPEC, TODAY, WORLD
 
 from paperpath.ingest.embed import FakeEmbedder
 from paperpath.pathbuilder.builder import build
 from paperpath.pathbuilder.checks import run_checks
-from paperpath.pathbuilder.score import Weights
+from paperpath.pathbuilder.score import Weights, base_score
 from paperpath.pathbuilder.source import OpenAlexScholar
 
 ABSTRACT = {
@@ -94,14 +95,42 @@ async def test_openalex_route_builds_the_same_lineage(oa_result):
     assert all(ok for _, ok, _ in checks), checks
 
 
-async def test_no_influence_counts_means_no_influence_weight(oa_result):
-    c = oa_result.pool.cands["WC"]
-    assert c.scores["influence"] == 0.0
+async def test_without_influence_counts_the_build_scores_with_renormalised_weights(oa_result):
+    """OpenAlex has no influential-citation counts: its build spreads that weight over the other signals,
+    so a paper isn't marked down for a signal the source can't give."""
     w = Weights().without_influence()
-    assert w.influence == 0.0 and round(w.relevance + w.citations + w.centrality + w.coverage, 6) == 1.0
-    assert w.relevance / w.citations == pytest.approx(0.35 / 0.20)
+    cands = list(oa_result.pool.cands.values())
+    assert all(c.scores["influence"] == 0.0 for c in cands)
+    assert all(c.score == base_score(c, w) for c in cands)
+    # the renormalisation matters: the plain weights would score every scored paper lower
+    assert any(base_score(c, Weights()) < c.score for c in cands)
 
 
-def test_weights_without_influence_keep_proportions():
-    w = Weights(relevance=0.5, citations=0.2, influence=0.1, centrality=0.1, coverage=0.1).without_influence()
-    assert w.relevance == pytest.approx(0.5 / 0.9) and w.influence == 0.0
+async def test_with_influence_counts_the_build_keeps_the_plain_weights():
+    from tests.backend.pathbuilder.test_pipeline import FakeArxiv as S2Arxiv
+    from tests.backend.pathbuilder.test_pipeline import FakeOA, FakeS2
+
+    from paperpath.pathbuilder.source import S2Scholar
+
+    res = await build(SPEC, S2Scholar(FakeS2(), FakeOA()), S2Arxiv(), today=TODAY)
+    cands = list(res.pool.cands.values())
+    assert any(c.scores["influence"] > 0 for c in cands)
+    assert all(c.score == base_score(c, Weights()) for c in cands)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_without_influence_keeps_ratios_and_sums_to_one(seed):
+    rng = np.random.default_rng(seed)
+    raw = rng.dirichlet(np.ones(5))  # random weights summing to 1, influence included
+    if seed == 0:
+        raw = np.array([0.0, 0.0, 1.0, 0.0, 0.0])  # all weight on influence: nothing to spread it over
+    w = Weights(*map(float, raw))
+    r = w.without_influence()
+    others = ("relevance", "citations", "centrality", "coverage")
+    if sum(getattr(w, f) for f in others) == 0:
+        assert r == w  # left as is rather than dividing by zero
+        return
+    assert r.influence == 0.0
+    assert sum(getattr(r, f) for f in others) == pytest.approx(1.0)
+    for f in others:  # each signal keeps its share of the non-influence weight
+        assert getattr(r, f) == pytest.approx(getattr(w, f) / (1 - w.influence))

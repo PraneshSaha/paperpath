@@ -8,7 +8,7 @@ import { BusyPill, Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { get, post, put, type DataSources as DS } from "../../lib/api";
-import { webStatus } from "../../lib/dataSources";
+import { formatWebPlan, webPlan } from "../../lib/dataSources";
 
 interface S2Test {
   ok: boolean;
@@ -141,9 +141,7 @@ export function DataSources() {
           for your topic: reading lists, syllabi, surveys and recent work. Every paper it finds is matched to a real record in
           OpenAlex or Semantic Scholar, and the ones that don't match are left out. The path builder searches arXiv and OpenAlex either way.
         </p>
-        <p className="text-[13px] text-muted" data-testid="web-search-status">
-          {webStatus(ds.data.web_search)}
-        </p>
+        <WebSearchStatus w={ds.data.web_search} />
         <CheckboxField
           label="Let the provider search the web"
           checked={ds.data.path_web_search}
@@ -190,5 +188,15 @@ export function DataSources() {
         <code className="font-mono">paperpath config set openalex-email you@example.org</code>.
       </p>
     </div>
+  );
+}
+
+/** Who runs the web search, in a sentence; the plan's reason is on the element for tests and scenarios. */
+function WebSearchStatus({ w }: { w: DS["web_search"] }) {
+  const plan = webPlan(w);
+  return (
+    <p className="text-[13px] text-muted" data-testid="web-search-status" data-reason={plan.reason}>
+      {formatWebPlan(plan)}
+    </p>
   );
 }

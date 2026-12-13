@@ -56,7 +56,8 @@ describe("ProviderForm", () => {
     const user = userEvent.setup();
     render(<ProviderForm catalogue={catalogue} onSubmit={vi.fn()} onCancel={() => {}} />);
     await user.selectOptions(screen.getByLabelText("Kind"), "codex");
-    expect(screen.getByText(/choose ChatGPT/)).toBeInTheDocument();
+    // the CLI isn't usable, so the catalogue's hint for fixing it is shown
+    expect(screen.getByText(catalogue.codex.hint!, { exact: false })).toBeInTheDocument();
     expect(screen.getByLabelText("Model (optional)")).toHaveValue("gpt-5.6");
   });
 
@@ -64,8 +65,10 @@ describe("ProviderForm", () => {
     const user = userEvent.setup();
     render(<ProviderForm catalogue={catalogue} onSubmit={vi.fn()} onCancel={() => {}} />);
     await user.selectOptions(screen.getByLabelText("Kind"), "ollama");
-    expect(screen.getByText(/1 local models found/)).toBeInTheDocument();
-    expect(document.querySelector('datalist option[value="qwen3:1.7b"]')).not.toBeNull();
+    const opts = [...document.querySelectorAll("datalist#ollama-models option")].map((o) => o.getAttribute("value"));
+    expect(opts).toEqual(catalogue.ollama.models.map((m) => m.name));
+    // the model input is wired to that list, so the models are offered as suggestions
+    expect(screen.getByLabelText("Model")).toHaveAttribute("list", "ollama-models");
   });
 
   it("surfaces a server error from onSubmit", async () => {
@@ -83,9 +86,10 @@ describe("ProviderForm", () => {
     expect(screen.getByLabelText("Kind")).toHaveValue("api");
     expect(screen.getByLabelText("Make this the default provider")).toBeInTheDocument();
     expect(screen.queryByRole("note")).toBeNull();
-    for (const kind of ["claude_code", "codex"]) {
+    for (const kind of ["claude_code", "codex"] as const) {
       await user.selectOptions(screen.getByLabelText("Kind"), kind);
-      expect(screen.getByRole("note")).toHaveTextContent("Not recommended: subscription login");
+      // the warning shown is the catalogue's terms text for this kind
+      expect(screen.getByRole("note")).toHaveTextContent(catalogue.terms!.warning[kind]!);
       expect(screen.queryByLabelText("Make this the default provider")).toBeNull();
     }
   });

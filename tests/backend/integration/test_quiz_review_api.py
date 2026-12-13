@@ -14,6 +14,7 @@ from tests.backend.integration.test_library_reader import upload, wait_idle
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 
 from paperpath.db.connect import open_connection
+from paperpath.services.quiz import short_title
 
 NOW = "2026-03-01T00:00:00+00:00"
 
@@ -87,8 +88,13 @@ def test_quiz_is_written_at_70_percent_and_hides_its_key(client, world):
     p = client.get("/api/paths/P1").json()
     n1 = next(n for n in p["nodes"] if n["id"] == "n1")
     assert n1["status"] == "reading" and n1["quiz"]["status"] == "ready"
-    n2 = next(n for n in p["nodes"] if n["id"] == "n2")
-    assert n2["unlock_hint"].startswith("Unlocks when you finish the quiz on")
+    # what unlocks a locked paper names the paper whose quiz is in the way (A), not the locked paper itself
+    by_id = {n["id"]: n for n in p["nodes"]}
+    blocker = short_title(by_id["n1"]["title"])
+    assert by_id["n1"]["unlock_hint"] is None
+    for nid in ("n2", "n3"):
+        assert blocker in by_id[nid]["unlock_hint"]
+        assert short_title(by_id[nid]["title"]) not in by_id[nid]["unlock_hint"]
 
 
 def test_fail_completes_with_review_then_retake_passes(client, world):
@@ -120,12 +126,11 @@ def test_fail_completes_with_review_then_retake_passes(client, world):
     # completion (not a pass) unlocks the next spine paper and the branch
     st = {n["id"]: n["status"] for n in client.get("/api/paths/P1").json()["nodes"]}
     assert st == {"n1": "needs_review", "n2": "available", "n3": "available"}
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE kind = 'paper_fetch' AND payload_json LIKE '%902%'"
-        ).fetchone()[0]
-        == 1
-    )
+    # the branch's paper isn't in the library, so opening it queued exactly one download, for it
+    fetches = [
+        json.loads(r["payload_json"]) for r in conn.execute("SELECT * FROM jobs WHERE kind = 'paper_fetch'")
+    ]
+    assert [f["paper_id"] for f in fetches] == [902]
     assert client.post(f"/api/quiz/{q['id']}/submit", json={"answers": wrong}).status_code == 409
     assert client.get("/api/concepts/77").json()["mastery"]["level"] == "weak"
     # retake: fresh questions, a pass clears "needs review", no second set of quiz points
@@ -153,7 +158,8 @@ def test_require_a_pass_keeps_the_next_paper_locked(client, world):
     assert r["score"] == 0 and r["node"]["status"] == "retake"
     st = {n["id"]: n for n in client.get("/api/paths/P1").json()["nodes"]}
     assert st["n2"]["status"] == "locked" and st["n3"]["status"] == "locked"
-    assert "GridPool" in st["n2"]["unlock_hint"]
+    assert short_title(st["n1"]["title"]) in st["n2"]["unlock_hint"]  # still waiting on A's quiz
+    assert world["conn"].execute("SELECT COUNT(*) FROM jobs WHERE kind = 'paper_fetch'").fetchone()[0] == 0
 
 
 def test_locked_papers_have_no_quiz(client, world):
@@ -210,7 +216,11 @@ def test_review_cards_from_highlights_check_and_rate(client, world):
     legend = {x["kind"]: x["points"] for x in t["legend"]}
     assert legend["review"] == 0.5 and legend["note"] == 1
     assert t["due"]["review"] == 1 and t["path"]["id"] == "P1" and t["path"]["now"]["id"] == "n1"
-    assert len(t["heatmap"]["days"]) == 182 and t["why_text"]
+    # today's points (0.5 review + 1 for the 55-word note) land on today's cell and nowhere else
+    days = t["heatmap"]["days"]
+    assert t["points"] == 1.5 and days[-1]["day"] == t["day"] and days[-1]["points"] == 1.5
+    assert all(d["points"] == 0 for d in days[:-1])
+    assert [d["day"] for d in days] == sorted({d["day"] for d in days})  # one cell per day, in order
 
 
 def test_habit_settings_validate(client):
@@ -223,3 +233,176 @@ def test_habit_settings_validate(client):
         "/api/settings/habit", json={**h, "daily_goal_floor": 20, "reminder_enabled": True}
     ).json()
     assert ok["daily_goal_floor"] == 20 and ok["reminder_enabled"] is True
+
+
+def test_two_simultaneous_submits_grade_and_pay_once(client, world, monkeypatch):
+    """Double-click on Submit: both requests reach the grader before either saves; only one is recorded."""
+    import asyncio
+    import threading
+
+    conn = world["conn"]
+    q = client.post("/api/quiz/paper/n1").json()
+    wait_idle(client)
+    q = client.get(f"/api/quiz/{q['id']}").json()
+    k = keys(conn, q["id"])
+    answers = {
+        x["id"]: str((k[x["id"]]["correct"] + 1) % 4) if x["kind"] == "mcq" else "no idea"
+        for x in q["questions"]
+    }
+    rt = client.app.app.state.runtime
+    real_run = rt.factory.run
+    arrived = []
+
+    async def gated_run(agent_id, deps, **kw):
+        if agent_id == "quiz_grade":
+            arrived.append(agent_id)
+            for _ in range(100):  # wait (≤5 s) until the other submit is grading too
+                if len(arrived) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+        return await real_run(agent_id, deps, **kw)
+
+    monkeypatch.setattr(rt.factory, "run", gated_run)
+    out: list = []
+
+    def submit():
+        out.append(client.post(f"/api/quiz/{q['id']}/submit", json={"answers": answers}))
+
+    threads = [threading.Thread(target=submit) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert len(arrived) == 2, "both submits should have been grading at once"
+    assert sorted(r.status_code for r in out) == [200, 409]
+    ok = next(r.json() for r in out if r.status_code == 200)
+    n_q = len(q["questions"])
+    attempts = conn.execute(
+        "SELECT COUNT(*) FROM quiz_attempts a JOIN quiz_sessions s ON s.id = a.session_id WHERE s.quiz_id = ?",
+        (q["id"],),
+    ).fetchone()[0]
+    assert attempts == n_q
+    assert (
+        conn.execute("SELECT COUNT(*) FROM review_cards WHERE source_kind = 'quiz'").fetchone()[0]
+        == ok["cards_added"]
+        == n_q
+    )
+    quiz_events = conn.execute("SELECT points FROM activity_events WHERE kind = 'quiz'").fetchall()
+    assert [round(p, 3) for (p,) in quiz_events] == [round(ok["points"], 3)]
+    assert conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = 'paper_fetch'").fetchone()[0] == 1
+
+
+def test_unknown_and_cross_path_ids_are_404_and_change_nothing(client, world):
+    """Ids that don't exist, or that belong to another path, are refused without touching anything."""
+    conn = world["conn"]
+    with conn:
+        conn.execute(
+            "INSERT INTO paths(id, title, status, created_at, updated_at) VALUES ('P2', 'Draft', 'draft', ?, ?)",
+            (NOW, NOW),
+        )
+        conn.execute(
+            "INSERT INTO path_nodes(id, path_id, paper_id, kind, stage_idx, order_idx, is_on_spine, is_anchor, "
+            "status) VALUES ('m1','P2',901,'paper',0,0,0,0,'available')"
+        )
+    snapshot = lambda: conn.execute("SELECT * FROM path_nodes ORDER BY id").fetchall()  # noqa: E731
+    before = snapshot()
+    # a node of P1 addressed through P2, and P2's node through P1
+    assert client.patch("/api/paths/P2/nodes/n1", json={"implementability": "theory"}).status_code == 404
+    assert client.patch("/api/paths/P1/nodes/m1", json={"implementability": "theory"}).status_code == 404
+    for method, url in [
+        ("get", "/api/paths/nope"),
+        ("get", "/api/quiz/node/nope"),
+        ("post", "/api/quiz/paper/nope"),
+        ("get", "/api/quiz/nope"),
+        ("post", "/api/quiz/nope/retake"),
+        ("put", "/api/paths/nope/require-pass"),
+        ("get", "/api/threads/nope"),
+        ("delete", "/api/threads/nope"),
+        ("get", "/api/library/papers/999999"),
+        ("delete", "/api/library/papers/999999"),
+        ("get", "/api/papers/999999/reader"),
+        ("post", "/api/library/papers/999999/retry"),
+        ("get", "/api/concepts/999999"),
+        ("get", "/api/jobs/nope"),
+        ("get", "/api/impl/levels/nope"),
+        ("get", "/api/impl/runs/nope"),
+        ("post", "/api/review/nope/rate"),
+        ("post", "/api/review/nope/check"),
+        ("post", "/api/review/cards"),
+        ("patch", "/api/providers/nope"),
+    ]:
+        body = {
+            "/api/paths/nope/require-pass": {"value": True},
+            "/api/review/nope/rate": {"rating": "good"},
+            "/api/review/nope/check": {"answer": "x"},
+            "/api/review/cards": {"annotation_id": "an-000000000000"},
+            "/api/providers/nope": {"name": "x"},
+        }.get(url)
+        r = getattr(client, method)(url, **({"json": body} if body is not None else {}))
+        assert r.status_code == 404, (method, url, r.status_code, r.text)
+    r = client.post("/api/quiz/nope/submit", json={"answers": {}})
+    assert r.status_code == 404
+    assert snapshot() == before
+    assert conn.execute("SELECT COUNT(*) FROM quizzes").fetchone()[0] == 0
+
+
+def test_review_count_and_streak_follow_the_rollover_hour(client, world, monkeypatch):
+    """Days roll over at 04:00 local: reviews done at 03:30 count for the day before, and that day closes
+    (met → streak 1) only once 04:00 passes. Due cards are counted against the clock."""
+    from paperpath.ingest.pdf_text import extract
+
+    def at(iso: str) -> None:
+        monkeypatch.setenv("PAPERPATH_DEV", "1")
+        monkeypatch.setenv("PAPERPATH_NOW", iso)
+
+    h = client.get("/api/settings/habit").json()
+    assert (
+        client.put(
+            "/api/settings/habit", json={**h, "daily_goal_floor": 1, "day_rollover_hour": 4}
+        ).status_code
+        == 200
+    )
+    at("2027-03-09T22:00:00+00:00")
+    s = client.get("/api/streak").json()
+    assert s["day"] == "2027-03-09" and s["goal"] == 1 and s["streak"]["current"] == 0
+
+    f = client.get(f"/api/papers/{world['a']}/reader").json()["file"]
+    ex = extract(world["pdf"])
+    cards = []
+    for page, phrase in ((0, "Running a deep network"), (1, "GridPool divides every region")):
+        i = ex.pages[page].text.index(phrase)
+        rects = ex.pages[page].span_box(i, i + len(phrase))
+        a = client.post(
+            f"/api/files/{f['id']}/annotations", json={"page": page, "rects": rects, "tag": "key"}
+        )
+        assert a.status_code == 201, a.text
+        cards.append(client.post("/api/review/cards", json={"annotation_id": a.json()["id"]}).json()["id"])
+    assert client.get("/api/review/count").json() == {"due": 2}
+
+    at("2027-03-10T03:30:00+00:00")  # after midnight, before the rollover: still the 9th
+    assert client.get("/api/review/count").json() == {"due": 2}
+    for cid in cards:
+        assert client.post(f"/api/review/{cid}/rate", json={"rating": "good"}).json()["points"] == 0.5
+    assert client.get("/api/review/count").json() == {"due": 0}
+    s = client.get("/api/streak").json()
+    assert s["day"] == "2027-03-09" and s["points"] == 1.0 and s["met"] and s["streak"]["current"] == 1
+
+    at("2027-03-10T04:30:00+00:00")  # past the rollover: the 9th is closed as met, the 10th is empty
+    s = client.get("/api/streak").json()
+    assert s["day"] == "2027-03-10" and s["points"] == 0 and not s["met"]
+    assert s["streak"]["current"] == 1 and s["streak"]["longest"] == 1
+    days = {d["day"]: d["points"] for d in client.get("/api/streak/heatmap").json()["days"]}
+    assert days["2027-03-09"] == 1.0 and days["2027-03-10"] == 0
+
+    at("2027-03-12T05:00:00+00:00")  # the 10th and 11th were missed and there is no freeze
+    s = client.get("/api/streak").json()
+    assert s["day"] == "2027-03-12" and s["streak"]["current"] == 0 and s["streak"]["longest"] == 1
+    # the cards come back once the clock passes their next due time, not before
+    nxt = client.get("/api/review/due").json()["next_due"]
+    from datetime import datetime, timedelta
+
+    due_at = datetime.fromisoformat(nxt)
+    at((due_at - timedelta(minutes=1)).isoformat())
+    assert client.get("/api/review/count").json()["due"] < 2
+    at((due_at + timedelta(days=1)).isoformat())
+    assert client.get("/api/review/count").json() == {"due": 2}

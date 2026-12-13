@@ -46,6 +46,31 @@ describe("api", () => {
     await expect(api("/x")).rejects.toThrow("field required; bad email");
   });
 
+  it("lets a network failure reject as is, without a token refresh or retry", async () => {
+    const boom = new TypeError("Failed to fetch");
+    fetchMock.mockRejectedValue(boom);
+    const err = await api("/settings").catch((e: unknown) => e);
+    expect(err).toBe(boom);
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns a 500 with a non-JSON body into an ApiError carrying the status and raw body", async () => {
+    fetchMock.mockResolvedValue(new Response("Internal Server Error\n<traceback>", { status: 500, headers: { "content-type": "text/plain" } }));
+    const err = (await api("/library").catch((e: unknown) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(500);
+    expect(err.body).toBe("Internal Server Error\n<traceback>");
+    expect(err.message).toMatch(/500/);
+    // a 500 is not a token problem: no refresh round-trip
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 500 with an empty body still rejects", async () => {
+    fetchMock.mockResolvedValue(new Response("", { status: 500 }));
+    await expect(api("/x")).rejects.toMatchObject({ status: 500, body: undefined });
+  });
+
   it("explains a stale token", async () => {
     fetchMock.mockImplementation(async () => res(403, { error: "bad_token" })); // page has no new token either
     const err = (await api("/x").catch((e: unknown) => e)) as ApiError;

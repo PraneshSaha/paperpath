@@ -183,7 +183,6 @@ QUERIES: list[Q] = [
     ),
     Q("resolver.by_arxiv", "BG", 5, "SELECT id FROM papers WHERE arxiv_id=?", ("1110.00010",)),
     Q("resolver.by_title_year", "BG", 5, "SELECT id FROM papers WHERE title_norm=? AND year=?", ("x", 2014)),
-    Q("reader.annotations", "UI", 20, "SELECT * FROM annotations WHERE paper_id=? ORDER BY page", (PAPER,)),
     Q(
         "reader.threads",
         "UI",
@@ -199,7 +198,7 @@ QUERIES: list[Q] = [
         (THREAD,),
     ),
     Q(
-        "reader.bib_entries",
+        "reader.bib_entry_links",
         "UI",
         20,
         "SELECT marker,resolved_paper_id,dest_page FROM bib_entries WHERE paper_file_id=?",

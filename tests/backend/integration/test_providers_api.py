@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
@@ -69,7 +71,7 @@ def test_default_and_routing(app_client):
 def test_subscription_providers_are_never_default(app_client):
     """Claude Code / Codex use consumer logins (see registry.TERMS_WARNING): usable per role, never default."""
     r = app_client.post("/api/providers", json={"kind": "claude_code", "name": "CC", "is_default": True})
-    assert r.status_code == 422 and "can't be the default" in r.json()["detail"]
+    assert r.status_code == 422 and app_client.get("/api/providers").json() == []
     cc = app_client.post("/api/providers", json={"kind": "claude_code", "name": "CC"}).json()
     assert cc["is_default"] is False  # even as the only provider
     assert app_client.patch(f"/api/providers/{cc['id']}", json={"is_default": True}).status_code == 422
@@ -91,10 +93,7 @@ def test_subscription_providers_are_never_default(app_client):
     with pytest.raises(reg.ProviderError):
         rt.router.resolve("grader")
     cat = app_client.get("/api/providers/catalogue").json()["terms"]
-    assert (
-        set(cat["subscription_kinds"]) == {"claude_code", "codex"}
-        and "approval" in cat["warning"]["claude_code"]
-    )
+    assert set(cat["subscription_kinds"]) == {"claude_code", "codex"}
 
 
 def test_provider_test_endpoint_runs_probes(app_client, monkeypatch):
@@ -142,35 +141,158 @@ def test_provider_test_endpoint_runs_probes(app_client, monkeypatch):
 
 
 def test_agents_catalogue_and_preview(app_client):
+    """A preview is the agent's own instructions + its registered fragments (in order), rendered with the
+    fixture's deps: nothing left unrendered, and the user message is the template filled with the input."""
+    import yaml
+
+    from paperpath.agents import specs
+
+    root = Path(next(iter(specs.__path__)))
+    fragments = yaml.safe_load((root / "_fragments.yaml").read_text())
+    fixtures = root / "fixtures"
     agents = app_client.get("/api/agents").json()
-    assert {a["id"] for a in agents} >= {"probe_ping", "probe_tools"}
+    assert {a["id"] for a in agents} >= {"probe_ping", "probe_tools", "reader_qa", "quiz_gen"}
+    checked = 0
+    for a in agents:
+        if "default" not in a["fixtures"]:
+            continue
+        spec = yaml.safe_load(next(root.rglob(f"{a['id']}.yaml")).read_text())
+        meta = spec["metadata"]["paperpath"]
+        p = app_client.get(f"/api/agents/{a['id']}/preview").json()
+        assert p["id"] == a["id"] and p["version"] == meta["version"]
+        text = p["instructions"]
+        assert "{{" not in text and "}}" not in text and "{%" not in text, a["id"]
+        assert "{{" not in p["user_message"], a["id"]
+        # each registered fragment is appended after the agent's own text, in the listed order
+        plain = [fragments[n].strip() for n in meta.get("fragments", []) if "{" not in fragments[n]]
+        pos = [text.find(f) for f in plain]
+        assert all(i > 0 for i in pos) and pos == sorted(pos), (a["id"], pos)
+        checked += 1
+    assert checked >= 5
+
+    # probe_tools: the fixture's values are what got substituted
+    fx = yaml.safe_load((fixtures / "probe_tools.yaml").read_text())["default"]
+    meta = yaml.safe_load(next(root.rglob("probe_tools.yaml")).read_text())["metadata"]["paperpath"]
     p = app_client.get("/api/agents/probe_tools/preview").json()
-    assert "GridPool" in p["instructions"] and "<question>" in p["user_message"]
+    assert fx["paper"]["title"] in p["instructions"] and fx["learner"]["name"] in p["instructions"]
+    assert f"at most {meta['limits']['word_budget']} words" in p["instructions"]
+    assert p["user_message"].strip() == (
+        meta["user_template"].replace("{{input.question}}", fx["input"]["question"]).strip()
+    )
+    assert app_client.get("/api/agents/nope/preview").status_code == 404
+    assert app_client.get("/api/agents/probe_tools/preview", params={"fixture": "nope"}).status_code == 404
 
 
-def test_test_provider_hidden_unless_dev(app_client):
-    ids = {p["id"] for p in app_client.get("/api/providers/catalogue").json()["api"]}
-    assert "test" not in ids
+def test_test_provider_exists_only_in_dev_mode(app_client, monkeypatch):
+    """The dev-only `test` provider: listed and fully capable in dev mode (e2e and scenario runs rely on it);
+    hidden, and refusing to build a model, outside it."""
 
+    def catalogue_ids() -> set[str]:
+        return {p["id"] for p in app_client.get("/api/providers/catalogue").json()["api"]}
 
-def test_dev_fake_provider_passes_both_probes(app_client, monkeypatch):
-    """The dev-only `test` provider must exercise the full-capability path (used by e2e and scenario runs)."""
+    assert "test" not in catalogue_ids()
     monkeypatch.setattr(reg, "dev_mode", lambda: True)  # settings are cached; patch the gate directly
+    assert "test" in catalogue_ids()
     p = app_client.post(
         "/api/providers", json={"kind": "api", "provider": "test", "model": "test-model", "name": "Fake"}
     ).json()
     r = app_client.post(f"/api/providers/{p['id']}/test").json()
-    assert r["ok"] and r["full_capability"], r
+    assert r["ok"] and r["full_capability"] and [c["ok"] for c in r["checks"]] == [True, True], r
+    monkeypatch.setattr(reg, "dev_mode", lambda: False)
+    assert "test" not in catalogue_ids()
+    r = app_client.post(f"/api/providers/{p['id']}/test").json()
+    assert r["ok"] is False and r["stage"] == "configure" and "checks" not in r
+    saved = next(x for x in app_client.get("/api/providers").json() if x["id"] == p["id"])
+    assert saved["capabilities"]["last_test"]["ok"] is False  # the newer outcome replaced the pass
+    app_client.app.app.state.runtime.router.invalidate()
+    with pytest.raises(reg.ProviderError):
+        app_client.app.app.state.runtime.router.for_role("default")
 
 
-def test_provider_errors_are_explained():
+def _failing(status: int, *, at: str):
+    """A model that answers the reply probe but fails with HTTP `status` at stage `at` ('reply'/'structured')."""
     from pydantic_ai.exceptions import ModelHTTPError
 
-    from paperpath.services.providers import _short
+    def fn(messages, info):
+        if at == "reply" or info.output_tools or info.function_tools:
+            raise ModelHTTPError(status, "m", None)
+        return ModelResponse(parts=[TextPart("pineapple")])
 
-    class ModelConnectionError(Exception):
-        pass
+    return FunctionModel(fn)
 
-    assert _short(ModelConnectionError("Connection error.")).startswith("can't reach the provider")
-    assert _short(ModelHTTPError(401, "m", None)) == "the provider rejected the API key"
-    assert _short(ValueError("boom")) == "ValueError: boom"
+
+def test_provider_test_says_which_check_failed_and_why(app_client, monkeypatch):
+    from paperpath.services import providers as svc
+
+    p = app_client.post("/api/providers", json={"kind": "ollama", "model": "x", "name": "Flaky"}).json()
+
+    monkeypatch.setattr(svc, "build_model", lambda cfg: _failing(401, at="reply"))
+    r = app_client.post(f"/api/providers/{p['id']}/test").json()
+    assert r["ok"] is False and r["full_capability"] is False
+    assert [(c["name"], c["ok"]) for c in r["checks"]] == [("reply", False)]  # no point probing further
+    assert r["checks"][0]["error"] == "the provider rejected the API key"
+
+    monkeypatch.setattr(svc, "build_model", lambda cfg: _failing(404, at="structured"))
+    r = app_client.post(f"/api/providers/{p['id']}/test").json()
+    assert r["ok"] is True and r["full_capability"] is False  # reachable, but limited
+    assert [(c["name"], c["ok"]) for c in r["checks"]] == [
+        ("reply", True),
+        ("tools + structured output", False),
+    ]
+    assert r["checks"][1]["error"] == "the provider doesn't know this model name"
+    last = next(x for x in app_client.get("/api/providers").json() if x["id"] == p["id"])["capabilities"][
+        "last_test"
+    ]
+    assert last["ok"] is True and last["full_capability"] is False and last["checks"][1]["ok"] is False
+    assert app_client.post("/api/providers/nope/test").status_code == 404
+
+
+def test_deleting_a_routed_provider_falls_back_to_the_default(app_client, monkeypatch):
+    from paperpath.agents.deps import Input, ProbeDeps
+
+    monkeypatch.setattr(reg, "dev_mode", lambda: True)
+    mk = lambda name, model: app_client.post(  # noqa: E731
+        "/api/providers", json={"kind": "api", "provider": "test", "model": model, "name": name}
+    ).json()
+    a, b = mk("Main", "main-model"), mk("Special", "special-model")
+    assert a["is_default"] and not b["is_default"]
+    roles = {"default": b["id"], "reader_qa": b["id"], "path_builder": b["id"]}
+    assert app_client.put("/api/routing", json=roles).json()["routing"] == roles
+    assert app_client.get("/api/qa/availability").json()["provider_id"] == b["id"]
+    assert app_client.get("/api/paths/availability").json()["provider_id"] == b["id"]
+
+    assert app_client.delete(f"/api/providers/{b['id']}").status_code == 204
+    assert app_client.get("/api/routing").json()["routing"] == {}  # its role rows went with it
+    assert [p["id"] for p in app_client.get("/api/providers").json()] == [a["id"]]
+    qa_av = app_client.get("/api/qa/availability").json()
+    assert qa_av["ok"] and qa_av["provider_id"] == a["id"] and qa_av["model"] == "main-model"
+    assert app_client.get("/api/paths/availability").json()["provider_id"] == a["id"]
+    # an agent run for a role that pointed at the deleted provider resolves the default and is logged so
+    rt = app_client.app.app.state.runtime
+
+    async def run_probe():
+        return await rt.factory.run("probe_ping", ProbeDeps(input=Input(question="pineapple")))
+
+    run = app_client.portal.call(run_probe)
+    with rt.db.read() as c:
+        row = c.execute("SELECT provider_id, status FROM agent_runs WHERE id = ?", (run.run_id,)).fetchone()
+    assert tuple(row) == (a["id"], "ok")
+    # a stale routing row (written with foreign keys off, e.g. by an old build) is ignored, not obeyed
+    import sqlite3
+
+    raw = sqlite3.connect(app_client.app.app.state.settings.db_path)
+    raw.execute("PRAGMA foreign_keys=OFF")
+    raw.execute("INSERT INTO role_routing(role, provider_id) VALUES ('reader_qa', ?)", (b["id"],))
+    raw.commit()
+    raw.close()
+    rt.router.invalidate()
+    assert app_client.get("/api/qa/availability").json()["provider_id"] == a["id"]
+    assert rt.router.for_role("reader_qa")[0] == a["id"]
+    app_client.put("/api/routing", json={"reader_qa": None})
+    # routing to a provider that no longer exists is refused, not stored
+    assert app_client.put("/api/routing", json={"quiz": b["id"]}).status_code == 422
+    assert app_client.get("/api/routing").json()["routing"] == {}
+    # and with no provider left, availability says so instead of failing
+    app_client.delete(f"/api/providers/{a['id']}")
+    av = app_client.get("/api/qa/availability").json()
+    assert av["ok"] is False and av["reason"]

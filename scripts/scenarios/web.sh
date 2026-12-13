@@ -64,21 +64,47 @@ down)
   server_down
   ;;
 W)  # the fake planner reports a web search, like DeepSeek's deepseek-flash or an Anthropic/OpenAI key
-  go /preferences/data-sources; sleep 1.5
+  go /preferences/data-sources
   check W1 "Data sources: a web search card, on by default, naming the provider that will search" '
-    const c = await waitFor(()=>webCard()); const t = norm(c?.innerText);
-    const box = c?.querySelector("input[type=checkbox]");
-    return [/on · Fake planner/.test(t) && /Fake planner \(planner\) can search the web/.test(t) && box?.checked === true
-      && /matched to a real record/.test(t), t.slice(0,200)];'
+    const c = await waitFor(()=>webCard()?.querySelector("[data-testid=web-search-status][data-reason]") && webCard());
+    if (!c) return [false, "no web search card"];
+    const ds = (await api("/settings/data-sources")).body; const w = ds.web_search;
+    const box = c.querySelector("input[type=checkbox]"); const reason = c.querySelector("[data-testid=web-search-status]").dataset.reason;
+    const pill = norm(c.querySelector("h2")?.parentElement?.parentElement?.innerText);
+    // server: on, and the routed Fake planner searches itself; page: the switch, the plan and the pill follow it
+    return [ds.path_web_search === true && w.available && !w.fallback && !w.chosen && w.provider === "Fake planner"
+      && box?.checked === true && reason === "self" && pill.includes(w.provider), JSON.stringify(w)+" · reason "+reason];'
   $AB scrollintoview '[aria-labelledby="web-h"]' >/dev/null 2>&1; shot W1-data-sources-on
   buildTopic "R-CNN and how object detection got fast" 90
-  check W2 "the topic step searched the paper database before answering, and the log says what it searched" '
-    const t = stepTxt("intent"); return [/searched 1×: OpenAlex: region-based object detection \(\d+\)/.test(t), t.slice(0,220)];'
-  check W3 "a new “Search the web” step names the provider and what it found" '
-    const t = stepTxt("web"); return [/Search the web/.test(t) && /searched the web: 4 papers recommended/.test(t) && /Focal loss/.test(t), t.slice(0,260)];'
-  check W4 "web finds are matched to real records: 3 of 4 matched, the made-up one is named and left out" '
-    const t = stepTxt("seeds"); return [/3 of 4 papers from the web matched in OpenAlex/.test(t) && /✗ A field guide to imaginary detectors \(no matching record; left out\)/.test(t), t.slice(0,300)];'
   PID=$(sql "select id from paths order by created_at desc limit 1")
+  # what the steps stored (result_json), to compare the log against
+  stepJson() { sql "select coalesce(result_json,'null') from path_build_steps where path_id='$PID' and step='$1'"; }
+  INTENT=$(stepJson intent); WEB=$(stepJson web)
+  check W2 "the topic step searched the paper database before answering, and the log says what it searched" '
+    const r = '"${INTENT:-null}"'; const s = (r && r.searches) || [];
+    const st = (await api("/paths/'"$PID"'")).body.steps.find(x=>x.step==="intent");
+    const li = q("[aria-label=\"Build log\"] [data-step=intent]");
+    // one search, against OpenAlex, stored by the step; the log shows exactly what was stored
+    return [s.length === 1 && /^OpenAlex:/.test(s[0]) && st?.status === "ok" && li?.dataset.status === "ok"
+      && norm(li.querySelector(".det")?.innerText) === norm(st.detail) && st.detail.includes(s[0]), JSON.stringify(s)];'
+  check W3 "a new “Search the web” step names the provider and what it found" '
+    const r = '"${WEB:-null}"'; const ps = (r && r.papers) || [];
+    const li = q("[aria-label=\"Build log\"] [data-step=web]"); const d = norm(li?.querySelector(".det")?.innerText);
+    // the step (2nd in the log) ran on the Fake planner by itself, found 4 papers incl. Focal loss, and the log lists each
+    const idx = qa("[aria-label=\"Build log\"] [data-step]").map(e=>e.dataset.step).indexOf("web");
+    return [li?.dataset.status === "ok" && idx === 1 && r.provider === "Fake planner (planner)" && !r.for && !r.chosen
+      && ps.length === 4 && ps.some(p=>/focal loss/i.test(p.title)) && ps.every(p=>d.includes(norm(p.title).slice(0,40))) && d.includes(r.provider),
+      (r ? r.provider : "no result")+" · "+ps.map(p=>p.title.slice(0,30)).join(" | ")];'
+  check W4 "web finds are matched to real records: 3 of 4 matched, the made-up one is named and left out" '
+    const r = '"${WEB:-null}"'; const ps = (r && r.papers) || [];
+    const st = (await api("/paths/'"$PID"'")).body.steps.find(x=>x.step==="seeds");
+    // (landmark lines use the same ✓/✗ marks, so only lines naming a web paper count)
+    const miss = (st?.detail||"").split("\n").filter(l=>l.startsWith("✗ "));
+    const left = ps.filter(p=>miss.some(l=>l.includes(p.title.slice(0,40))));
+    // of the 4 web papers, the made-up one is the only one left out; the other 3 resolved
+    return [st?.status === "ok" && ps.length === 4 && left.length === 1 && /imaginary/i.test(left[0].title)
+      && norm(q("[aria-label=\"Build log\"] [data-step=seeds] .det")?.innerText) === norm(st.detail),
+      (ps.length - left.length)+" of "+ps.length+" matched; left out: "+left.map(p=>p.title).join(", ")];'
   check W5 "the draft is built, and the made-up paper is nowhere in it" '
     const p = (await api("/paths/'"$PID"'")).body;
     const titles = (p.nodes||[]).map(n=>n.title);

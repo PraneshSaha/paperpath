@@ -54,6 +54,9 @@ def test_run_dirs_must_look_like_run_dirs(tmp_path):
         workspace.make_run_dir(tmp_path / "somewhere", user_files={}, tests={})
     with pytest.raises(ValueError):
         workspace.make_run_dir(tmp_path / "runs" / "..", user_files={}, tests={})
+    with pytest.raises(ValueError):
+        workspace.make_run_dir(tmp_path / "runs" / "run-0123456789AB", user_files={"x.py": "1"}, tests={})
+    assert list(tmp_path.iterdir()) == []  # refused before anything was created (or wiped)
 
 
 def test_env_hash_is_order_and_spacing_insensitive_and_adds_pytest():
@@ -61,10 +64,11 @@ def test_env_hash_is_order_and_spacing_insensitive_and_adds_pytest():
     b = envs.env_hash(["torch==2.15.0 ", "numpy==2.5.5"])
     assert a == b and len(a) == 16
     assert envs.env_hash(["numpy==2.5.4"]) != envs.env_hash(["numpy==2.5.5"])
-    assert envs.normalise(["numpy==2.5.5"]) == ["numpy==2.5.5", "pytest==9.2.0"]
+    assert envs.normalise(["numpy==2.5.5"]) == ["numpy==2.5.5", envs.PYTEST_PIN]
+    assert envs.env_hash(["numpy==2.5.5"]) == envs.env_hash(["numpy==2.5.5", envs.PYTEST_PIN])
     # options, URLs and paths never reach uv
     assert envs.normalise(["--index-url http://evil", "git+https://x/y", "./local", "-e ."]) == [
-        "pytest==9.2.0"
+        envs.PYTEST_PIN
     ]
 
 
@@ -211,18 +215,26 @@ def test_subsets_are_deterministic_and_respect_classes():
 
 def test_catalog_lookup_clamp_and_estimate():
     e = ds.find("cifar10")
-    assert e is not None and e.name == "CIFAR-10"
-    p = ds.clamp(e, ds.SubsetParams(n=10**9))
-    assert p.n == 50000
+    assert e is not None and ds.find("CIFAR-10") is e and ds.find("no such set") is None
+    train = e.samples["train"]
+    assert ds.clamp(e, ds.SubsetParams(n=10**9)).n == train  # never more than the split has
+    assert ds.clamp(e, ds.SubsetParams(n=0)).n == 1 and ds.clamp(e, ds.SubsetParams(n=-5)).n == 1
+    picked = ds.clamp(e, ds.SubsetParams(n=10, classes=(e.classes[1], e.classes[0])))
+    assert picked.classes == tuple(sorted(e.classes[:2])) and picked.n == 10
     with pytest.raises(ValueError):
         ds.clamp(e, ds.SubsetParams(split="validation"))
     with pytest.raises(ValueError):
         ds.clamp(e, ds.SubsetParams(classes=("dragon",)))
-    est = ds.estimate(e, ds.SubsetParams(n=5000, classes=("cat", "dog")))
-    assert est["download_bytes"] == 170_000_000 and est["fraction"] == 0.1
+    whole = ds.estimate(e, ds.SubsetParams(n=train))
+    assert whole["fraction"] == 1.0 and whole["subset_bytes"] == whole["download_bytes"] > 0
+    # a class filter can only shrink the subset: two classes out of all of them, whatever n asks for
+    two = ds.estimate(e, ds.SubsetParams(n=train, classes=tuple(e.classes[:2])))
+    assert two["fraction"] == round(2 / len(e.classes), 4) and two["subset_bytes"] < whole["subset_bytes"]
+    assert two["download_bytes"] == whole["download_bytes"]  # the one-off download is the whole set
     gated = ds.find("ImageNet")
     assert gated is not None and gated.gated and ds.estimate(gated, ds.SubsetParams())["download_bytes"] == 0
     assert ds.SubsetParams(classes=("b", "a")).key() == ds.SubsetParams(classes=("a", "b")).key()
+    assert ds.SubsetParams(seed=1).key() != ds.SubsetParams(seed=2).key()
 
 
 def test_download_estimate_reads_pinned_wheels():

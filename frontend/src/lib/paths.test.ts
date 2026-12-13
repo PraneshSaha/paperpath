@@ -10,11 +10,16 @@ describe("paths helpers", () => {
     expect(s.map((x) => [x.step, x.status])).toEqual([["intent", "ok"], ["seeds", "ok"]]);
     expect(s[1].detail).toBe("6 seeds");
   });
-  it("lists the eleven build steps", () => {
-    expect(STEP_ORDER).toHaveLength(11);
-    expect(STEP_ORDER[1]).toBe("web");
-    expect(STEP_ORDER[0]).toBe("intent");
-    expect(STEP_ORDER.at(-1)).toBe("done");
+  it("keeps every step once, in build order, however the events arrive", () => {
+    // events for every known step, delivered in reverse and with a duplicate
+    let s: Step[] = [];
+    const evs = STEP_ORDER.map((step, idx) => ({ step, idx, status: "ok" as Step["status"], detail: "" })).reverse();
+    for (const ev of evs) s = upsertStep(s, ev);
+    s = upsertStep(s, { ...evs[3], status: "error" as Step["status"], detail: undefined as unknown as string });
+    expect(s.map((x) => x.step)).toEqual(STEP_ORDER);
+    expect(s.filter((x) => x.status === "error")).toHaveLength(1);
+    // a missing detail is normalised, not left undefined
+    expect(s.find((x) => x.status === "error")?.detail).toBe("");
   });
   it("totals a score from breakdown × weights", () => {
     const w = { relevance: 0.5, citations: 0.25, influence: 0, centrality: 0.125, coverage: 0.125 };

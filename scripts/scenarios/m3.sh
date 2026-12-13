@@ -69,11 +69,11 @@ N)  # the new-path form, before and after a model is set up
   check N3 "tabs Topic / Papers / Folder; depth Quick ~5 / Standard ~12 / Deep 20+" '
     const t = norm(q("form[aria-label=\"New path\"]").innerText);
     return [/Topic\s*Papers\s*Folder/.test(t) && /Quick · ~5/.test(t) && /Standard · ~12/.test(t) && /Deep · 20\+/.test(t), t.slice(0,140)];'
-  check N4 "side branches on; open problems shown disabled (M6); frontier window 12/24/36, default 24" '
+  check N4 "side branches on; frontier window 12/24/36, default 24 (open problems are automatic since M6: no switch)" '
     const s = q("select[aria-label=\"Frontier window\"]");
-    const op = qa("label").find(l=>/open problems/.test(l.innerText))?.querySelector("input");
-    const sb = qa("label").find(l=>/side branches/.test(l.innerText))?.querySelector("input");
-    return [sb?.checked && op?.disabled && [...s.options].map(o=>o.value).join()==="12,24,36" && s.value==="24", "branches="+sb?.checked+" openProblems.disabled="+op?.disabled+" window="+s.value];'
+    const sb = qa("label").find(l=>/side branches/i.test(l.innerText))?.querySelector("input");
+    const op = qa("label").find(l=>/open problems/i.test(l.innerText));
+    return [sb?.checked && !op && [...s.options].map(o=>o.value).join()==="12,24,36" && s.value==="24", "branches="+sb?.checked+" openProblemsSwitch="+!!op+" window="+s.value];'
   seg "Start from" Papers
   check N5 "Papers tab: a library picker and PDF upload" 'return [!!q("ul[aria-label=\"Library papers\"]") && qa("button").some(b=>/Upload PDFs/.test(b.innerText)), norm(q("form").innerText).slice(0,160)];'
   shot N5-papers-tab
@@ -92,12 +92,13 @@ B)  # build from a topic: the log fills in live, then Review draft
     await waitFor(()=>stepOf("done")?.dataset.status==="ok", 30000);
     const seen = window.__seen; const running = seen.filter(x=>x.endsWith(":running")).length;
     const order = seen.filter(x=>x.endsWith(":ok")).map(x=>x.split(":")[0]);
-    return [steps().length===10 && running>=3 && order.join()==="intent,seeds,expand,score,select,concepts,order,pedagogy,impl,done", steps().length+" steps; "+running+" seen running; done in order: "+(order.join()==="intent,seeds,expand,score,select,concepts,order,pedagogy,impl,done")];'
+    const dom = steps().map(s=>s.dataset.step);  // the step list the page shows, in its order
+    return [dom.length>=10 && dom[0]==="intent" && dom.at(-1)==="done" && running>=3 && order.join()===dom.join(), dom.length+" steps; "+running+" seen running; done in order: "+(order.join()===dom.join())];'
   check B2 "every step done, each with its detail line (intent shows the TopicSpec)" '
     const ok = steps().filter(s=>s.dataset.status==="ok").length;
     const d = norm(stepOf("intent")?.querySelector(".det")?.innerText);
     const noDet = steps().filter(s=>s.dataset.step!=="done" && !norm(s.querySelector(".det")?.innerText)).map(s=>s.dataset.step);
-    return [ok===10 && /^TopicSpec\{core:/.test(d) && noDet.length===0, ok+" ok · "+d.slice(0,80)+(noDet.length?" · missing detail: "+noDet:"")];'
+    return [ok===steps().length && /^TopicSpec\{core:/.test(d) && noDet.length===0, ok+"/"+steps().length+" ok"+(noDet.length?" · missing detail: "+noDet:"")];'
   check B3 "seeds and expand say what was found (landmarks matched, pool size)" '
     const s = norm(stepOf("seeds").innerText), e = norm(stepOf("expand").innerText);
     return [/4 of 4 landmarks matched/.test(s) && /✓ Fast R-CNN/.test(s) && /pool: \d+ papers, \d+ citation edges/.test(e), (s.match(/\d of \d landmarks matched/)||[""])[0]+" · "+(e.match(/pool:[^\n]*/)||[""])[0]];'
@@ -117,7 +118,10 @@ F)  # a failed step says why; Retry reuses what the model already did
   check F1 "the failing step is marked, and the reason is a sentence" '
     const s = stepOf("pedagogy"); const t = norm(q("[aria-label=\"Build log\"]").innerText);
     return [s?.dataset.status==="error" && /dropped the connection/.test(t) && qa("button").some(b=>norm(b.innerText)==="Retry"), "pedagogy="+s?.dataset.status+" · "+(t.match(/RuntimeError[^.]*|dropped[^.]*/)||[""])[0]];'
-  check F2 "steps before the failure stay done" 'const ok = steps().filter(s=>s.dataset.status==="ok").map(s=>s.dataset.step); return [ok.join()==="intent,seeds,expand,score,select,concepts,order", ok.join()];'
+  check F2 "steps before the failure stay done; the failing step is pedagogy; nothing after it ran" '
+    const all = steps().map(s=>[s.dataset.step, s.dataset.status]); const i = all.findIndex(([,st])=>st==="error");
+    const before = all.slice(0, i).every(([,st])=>st==="ok"), after = all.slice(i+1).every(([,st])=>st!=="ok");
+    return [i>0 && all[i][0]==="pedagogy" && before && after, all.map(x=>x.join(":")).join(" ")];'
   shot F2-failed
   P_FAIL=$(pathId failed)
   before=$(sql "select group_concat(agent||'='||n) from (select agent, count(*) n from agent_runs where agent in ('path_intent','path_concepts') group by agent order by agent)")
@@ -182,8 +186,9 @@ D)  # the detail card
     return [!!d && /not yet seen/i.test(t) && /Introduced by|Used by/i.test(t) && /On your paths/i.test(t), t.slice(0,140)];'
   shot D5-concept-card
   $AB press Escape >/dev/null; sleep 0.5
-  check D6 "Read/Quiz/Implement: Quiz and Implement wait for M4/M5; Read waits for finalise" '
-    const b = (n)=>btnIn(detail(),n); return [b("Read")?.disabled && b("Quiz")?.disabled && b("Implement")?.disabled && /M4/.test(b("Quiz").title) && /M5/.test(b("Implement").title), "Read: "+b("Read")?.title+" · Quiz: "+b("Quiz")?.title];'
+  check D6 "on a draft, Read/Quiz/Implement are all off until the path is finalised" '
+    const b = (n)=>btnIn(detail(),n); const st = (await P()).status;
+    return [st==="draft" && ["Read","Quiz","Implement"].every(n=>b(n)?.disabled), "status "+st+" · disabled: "+["Read","Quiz","Implement"].filter(n=>b(n)?.disabled)];'
   ;;
 
 E)  # draft edits: remove, add back, move, implementability, add by DOI, regenerate
@@ -196,10 +201,13 @@ E)  # draft edits: remove, add back, move, implementability, add by DOI, regener
   js 'btnIn(detail(),"Remove from path").click(); return 1;' >/dev/null; sleep 2
   check E1 "Remove: the paper leaves the graph and is listed under Why weren't these included?" "
     const p = await P(); const gone = !p.nodes.some(n=>n.title.startsWith('${BR:0:30}'));
-    q('details summary')?.click(); await sleep(400);
-    const w = qa('details li').find(li=>li.innerText.startsWith('${BR:0:30}'));
+    q('details summary')?.click();
+    const w = await waitFor(()=>q('details')?.open && qa('details li').find(li=>li.innerText.startsWith('${BR:0:30}')), 3000);
     return [gone && nodes().length===$N0-1 && !!w, 'nodes '+nodes().length+'; why-not reason: '+norm(w?.querySelector('.text-xs')?.innerText).slice(0,80)];"
-  check E2 "every why-not entry has a reason sentence" 'const r = qa("details li .text-xs").map(x=>norm(x.innerText)); return [r.length>0 && r.every(x=>x.length>15), r.length+" reasons; e.g. "+r[1]?.slice(0,90)];'
+  check E2 "every why-not entry has a reason sentence" 'const w = (await P()).why_not; const r = qa("details li .text-xs").map(x=>norm(x.innerText));
+    // each entry shows the reason the server stored for that paper, in the same order; reasons are per paper, not one boilerplate line
+    const same = w.length>0 && r.length===w.length && w.every((x,i)=>!!norm(x.reason) && norm(x.reason)===r[i]);
+    return [same && new Set(w.map(x=>x.reason)).size>1, w.length+" api / "+r.length+" shown; e.g. "+r[1]?.slice(0,90)];'
   shot E2-why-not
   js "btnIn(qa('details li').find(li=>li.innerText.startsWith('${BR:0:30}')),'Add as branch').click(); return 1;" >/dev/null; sleep 2
   check E3 "Add as branch puts it back on the path" "const p = await P(); return [p.nodes.some(n=>n.title.startsWith('${BR:0:30}')) && nodes().length===$N0, nodes().length+' nodes'];"
@@ -259,7 +267,11 @@ X)  # finalise
   shot X2-finalised
   LOCK=$(js 'const n=(await P()).nodes.find(n=>n.status==="locked"); return n.title;')
   clickNode "^${LOCK:0:25}"
-  check X3 "a locked paper says what unlocks it" 'const t = norm(detail().innerText); return [/locked · unlocks after stage \d/.test(t) && /Unlocks when you finish stage \d/.test(t), (t.match(/Unlocks when[^.]*/)||[""])[0]];'
+  check X3 "a locked paper names the earlier spine paper whose quiz unlocks it" '
+    const t = norm(detail().innerText); const p = await P();
+    const own = norm(detail().querySelector("h2,h3")?.innerText);
+    const earlier = p.nodes.filter(n=>n.spine && norm(n.title)!==own).map(n=>norm(n.title)).filter(x=>t.includes(x));
+    return [/locked/i.test(t) && earlier.length>0, (t.match(/Unlocks when[^.]*/)||[""])[0]];'
   check X4 "draft-only controls are gone (Remove, Add paper, Regenerate)" 'return [!btnIn(detail(),"Remove from path") && !qa("button").some(b=>/Add paper|Regenerate stage|Finalise/.test(b.innerText)), "ok"];'
   ;;
 

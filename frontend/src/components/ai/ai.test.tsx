@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Composer } from "./composer";
@@ -56,5 +56,29 @@ describe("Composer", () => {
     expect(stop).toHaveBeenCalledOnce();
     rerender(<Composer onSend={send} disabled disabledReason="Set up an AI provider" />);
     expect(screen.getByRole("textbox", { name: "Question" })).toBeDisabled();
+  });
+
+  it("never sends from a disabled or running composer, nor a blank message", async () => {
+    const send = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<Composer onSend={send} onStop={() => {}} />);
+    const box = screen.getByRole("textbox", { name: "Question" }) as HTMLTextAreaElement;
+    // blank / whitespace-only: Enter does nothing and Send stays disabled
+    await user.type(box, "   {Enter}");
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    await user.clear(box);
+    await user.type(box, "draft");
+    // the provider goes away with a draft in the box: Enter must not send it
+    rerender(<Composer onSend={send} disabled disabledReason="Set up an AI provider" />);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Question" }), { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    // and while an answer is running, Enter doesn't queue a second question
+    rerender(<Composer onSend={send} onStop={() => {}} running />);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Question" }), { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    // the draft survives both
+    expect((screen.getByRole("textbox", { name: "Question" }) as HTMLTextAreaElement).value).toBe("draft");
   });
 });

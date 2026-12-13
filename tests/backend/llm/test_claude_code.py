@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import claude_agent_sdk as sdk
 import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -122,7 +120,6 @@ def test_render_history_replay():
     s = render_history(msgs)
     assert s.index("first q") < s.index("first a") < s.index("second q") and "last <user> turn" in s
     assert render_history(msgs[:1]) == "first q"
-    json.dumps(s)
 
 
 async def test_streaming_text_deltas(factory, tmp_path, monkeypatch):

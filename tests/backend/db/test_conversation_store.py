@@ -6,7 +6,7 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.conversation import Conversation
 from pydantic_ai.conversation_store import ConversationConflict
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
 from paperpath.db.conversations import SqliteConversationStore
@@ -24,6 +24,26 @@ def agent():
 @pytest.fixture()
 def store(db):
     return SqliteConversationStore(db)
+
+
+def _prompts(messages):
+    return [
+        p.content
+        for m in messages
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, UserPromptPart)
+    ]
+
+
+def _replies(messages):
+    return [
+        p.content
+        for m in messages
+        if isinstance(m, ModelResponse)
+        for p in m.parts
+        if isinstance(p, TextPart)
+    ]
 
 
 async def _turn(agent, store, cid, prompt, scope=None):
@@ -47,7 +67,16 @@ async def test_load_with_limit_uses_tail(agent, store):
     for p in ("a", "b", "c"):
         await _turn(agent, store, "c1", p)
     conv = await store.load("c1", limit=2)
-    assert len(conv.messages) == 2
+    assert conv is not None and len(conv.messages) == 2
+    # the newest two, oldest first: the last question and its answer
+    assert _prompts(conv.messages) == ["c"] and _replies(conv.messages) == ["reply #5"]
+    assert isinstance(conv.messages[0], ModelRequest) and isinstance(conv.messages[1], ModelResponse)
+    full = await store.load("c1")
+    assert full is not None and _prompts(full.messages) == [
+        "a",
+        "b",
+        "c",
+    ]  # limit doesn't drop anything stored
 
 
 async def test_fork_shares_entries_and_survives_parent_delete(agent, store):
@@ -86,7 +115,10 @@ async def test_branch_keeps_old_history_reachable(agent, store):
     rec = await store.read_record("c1")
     assert len(rec.branches) == 1
     old = await store.read_history(rec.branches[0])
-    assert len(old) == 4
+    assert len(old) == 4 and _prompts([e.message for e in old]) == ["q1", "q2"]
+    live = await store.load("c1")
+    assert live is not None and _prompts(live.messages) == ["q1", "q2-edited"]
+    assert _replies(live.messages) == ["reply #1", "reply #3"]
 
 
 async def test_conflicts(agent, store):
@@ -96,6 +128,27 @@ async def test_conflicts(agent, store):
         await store.delete_record("c1", expected_revision="stale")
     with pytest.raises(ConversationConflict):
         await store.write_record(rec, expected_revision=None)  # already exists
+
+
+async def test_two_saves_from_the_same_revision_conflict(agent, store):
+    await _turn(agent, store, "c1", "q1")
+    # two tabs load the same conversation and both answer a follow-up
+    tab_a = await store.load("c1")
+    tab_b = await store.load("c1")
+    base = await store.read_record("c1")
+    res_a = await agent.run("from tab A", conversation=tab_a)
+    res_b = await agent.run("from tab B", conversation=tab_b)
+    await store.save(res_a)
+    with pytest.raises(ConversationConflict):
+        await store.save(res_b)  # its base revision is stale now
+    # the store itself re-checks inside the write transaction (a race past the pre-check still conflicts)
+    with pytest.raises(ConversationConflict):
+        await store.write_record(base, expected_revision=base.revision)
+    live = await store.load("c1")
+    assert live is not None and _prompts(live.messages) == [
+        "q1",
+        "from tab A",
+    ]  # A's turn was not overwritten
 
 
 async def test_update_title_metadata_not_undone_by_save(agent, store):

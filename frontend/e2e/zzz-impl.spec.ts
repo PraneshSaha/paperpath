@@ -35,6 +35,9 @@ test("implement: write level 1 → confirm and install its env → edit in Monac
   await page.getByTestId("run-tests").click();
   await expect(page.getByTestId("run-summary")).toContainText("6 / 6 passing", { timeout: 60_000 });
   await expect(page.getByTestId("lvl-1")).toHaveClass(/done/);
+  // passing level 1 is worth 4 points on the server, and Today shows that number
+  const today = await (await page.request.get("/api/today", { headers: h })).json();
+  expect(today.legend.find((l: { kind: string }) => l.kind === "impl")?.points).toBe(4);
   await page.goto("/");
-  await expect(page.locator('[data-testid=legend] [data-kind=impl]')).toContainText("4");
+  await expect(page.locator("[data-testid=legend] [data-kind=impl] b")).toHaveText("4");
 });

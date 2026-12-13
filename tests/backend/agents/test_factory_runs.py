@@ -5,9 +5,9 @@ from __future__ import annotations
 import zlib
 
 import pytest
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.models.test import TestModel
 from tests.backend.agents.conftest import good
 
 from paperpath.agents.deps import ProbeDeps
@@ -70,11 +70,58 @@ async def test_tool_budget_stops_runaway_tool_loops(factory, db):
     assert calls["n"] == 7  # 6 allowed + the one refused
 
 
-async def test_structured_output_with_testmodel(factory):
-    run = await factory.run(
-        "probe_structured", _deps(factory, "probe_structured"), model=TestModel(call_tools=[])
-    )
-    assert isinstance(run.output, ProbePaperFacts)
+def _facts(year: int) -> dict:
+    return {
+        "title": "A fixture paper",
+        "year": year,
+        "authors": [{"name": "Ada Example"}],
+        "key_contributions": ["first idea", "second idea"],
+    }
+
+
+def _output_caller(years: list[int], seen: list[list]):
+    """Answers each request with an output-tool call carrying the next year; records, per request, the
+    fields the validation errors sent back to the model named."""
+
+    def fn(messages, info: AgentInfo):
+        out = info.output_tools[0].name
+        errors = [
+            [tuple(e["loc"]) for e in p.content]
+            for m in messages
+            for p in getattr(m, "parts", [])
+            if p.part_kind in ("tool-return", "retry-prompt")
+            and p.tool_name == out
+            and isinstance(p.content, list)
+        ]
+        seen.append(errors)
+        year = years.pop(0) if len(years) > 1 else years[0]
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, _facts(year))])
+
+    return fn
+
+
+async def test_malformed_structured_output_is_retried_then_accepted(factory, db):
+    seen: list[list] = []
+    model = FunctionModel(_output_caller([3000, 2017], seen))  # year 3000 breaks the schema (le=2100)
+    run = await factory.run("probe_structured", _deps(factory, "probe_structured"), model=model)
+    assert isinstance(run.output, ProbePaperFacts) and run.output.year == 2017
+    assert seen == [[], [[("year",)]]]  # the second request carried the year's validation error back
+    with db.read() as c:
+        rows = c.execute("SELECT id, status, error FROM agent_runs").fetchall()
+    assert [(r[0], r[1], r[2]) for r in rows] == [(run.run_id, "ok", None)]
+
+
+async def test_structured_output_that_never_validates_fails_and_is_recorded(factory, db):
+    seen: list[list] = []
+    model = FunctionModel(_output_caller([3000], seen))
+    with pytest.raises(UnexpectedModelBehavior):
+        await factory.run("probe_structured", _deps(factory, "probe_structured"), model=model)
+    retries = factory.definition("probe_structured").raw["retries"]
+    assert len(seen) == retries + 1  # the spec's retry budget, then give up
+    with db.read() as c:
+        status, error, agent = c.execute("SELECT status, error, agent FROM agent_runs").fetchone()
+    assert (status, agent) == ("error", "probe_structured")
+    assert error.startswith("UnexpectedModelBehavior")
 
 
 async def test_failed_run_is_recorded(factory, db):
@@ -95,7 +142,7 @@ async def test_wrong_deps_type_rejected(factory):
         await factory.run("probe_ping", BaseDeps())
 
 
-async def test_streaming(factory):
+async def test_streaming_delivers_every_delta_and_records_the_run(factory, db):
     async def streamer(messages, info):
         for w in ["one ", "two ", "three ", "four ", "five ", "six"]:
             yield w
@@ -106,23 +153,88 @@ async def test_streaming(factory):
         async for delta in s.stream_text(delta=True):
             chunks.append(delta)
     assert "".join(chunks) == "one two three four five six"
+    with db.read() as c:
+        rows = c.execute("SELECT agent, status, error, output_tokens FROM agent_runs").fetchall()
+    assert len(rows) == 1
+    agent, status, error, out_tokens = rows[0]
+    assert (agent, status, error) == ("probe_stream", "ok", None)
+    assert out_tokens and out_tokens > 0  # usage of the streamed answer is kept
 
 
-async def test_conversational_agent_persists_turns(specs, db):
+async def test_an_error_mid_stream_is_recorded_as_a_failed_run(factory, db):
+    async def dies(messages, info):
+        yield "partial "
+        raise RuntimeError("connection reset")
+
+    got = []
+    with pytest.raises(RuntimeError, match="connection reset"):
+        async with factory.run_stream(
+            "probe_stream", _deps(factory, "probe_stream"), model=FunctionModel(stream_function=dies)
+        ) as s:
+            async for delta in s.stream_text(delta=True):
+                got.append(delta)
+    with db.read() as c:
+        rows = c.execute("SELECT status, error FROM agent_runs").fetchall()
+    assert len(rows) == 1 and rows[0][0] == "error" and "connection reset" in rows[0][1]
+
+
+def _chat_factory(specs, db, fn):
     body = good(name="t_chat").replace("    output: text\n", "    output: text\n    conversation: thread\n")
     specs.write("t_chat", body)
-
-    def echo(messages, info):
-        return ModelResponse(parts=[TextPart(f"turn with {len(messages)} messages")])
-
     f = AgentFactory(
-        StaticRouter(FunctionModel(echo)), specs_dir=specs.path, conversations=SqliteConversationStore(db)
+        StaticRouter(FunctionModel(fn)),
+        specs_dir=specs.path,
+        conversations=SqliteConversationStore(db),
+        recorder=DbRunRecorder(db),
     )
     f.load_all()
+    return f
+
+
+def _user_texts(messages) -> list[str]:
+    return [p.content for m in messages for p in getattr(m, "parts", []) if p.part_kind == "user-prompt"]
+
+
+async def test_conversation_turns_persist_per_thread_only(specs, db):
     from paperpath.agents.deps import Input
 
-    r1 = await f.run("t_chat", ProbeDeps(input=Input(question="q1")), conversation_id="thread-1")
-    r2 = await f.run("t_chat", ProbeDeps(input=Input(question="q2")), conversation_id="thread-1")
-    assert r1.output == "turn with 1 messages" and r2.output == "turn with 3 messages"
+    seen: list[list[str]] = []
+
+    def echo(messages, info):
+        seen.append(_user_texts(messages))
+        return ModelResponse(parts=[TextPart(f"answer {len(seen)}")])
+
+    f = _chat_factory(specs, db, echo)
+    q = lambda s: ProbeDeps(input=Input(question=s))  # noqa: E731
+    await f.run("t_chat", q("a1"), conversation_id="thread-a")
+    await f.run("t_chat", q("b1"), conversation_id="thread-b")
+    await f.run("t_chat", q("a2"), conversation_id="thread-a")
+    assert seen[1] == ["<question>b1</question>"]  # thread b never sees thread a
+    assert seen[2] == ["<question>a1</question>", "<question>a2</question>"]
     with pytest.raises(ValueError):
         await f.run("t_chat", ProbeDeps())  # needs a conversation id
+
+
+async def test_a_failed_turn_is_not_persisted(specs, db):
+    from paperpath.agents.deps import Input
+
+    seen: list[list[str]] = []
+    fail = {"on": False}
+
+    def maybe(messages, info):
+        seen.append(_user_texts(messages))
+        if fail["on"]:
+            raise RuntimeError("provider down")
+        return ModelResponse(parts=[TextPart("ok")])
+
+    f = _chat_factory(specs, db, maybe)
+    await f.run("t_chat", ProbeDeps(input=Input(question="q1")), conversation_id="t")
+    fail["on"] = True
+    with pytest.raises(RuntimeError):
+        await f.run("t_chat", ProbeDeps(input=Input(question="lost")), conversation_id="t")
+    fail["on"] = False
+    await f.run("t_chat", ProbeDeps(input=Input(question="q2")), conversation_id="t")
+    assert seen[-1] == ["<question>q1</question>", "<question>q2</question>"]  # the failed turn left no trace
+    with db.read() as c:
+        statuses = [r[0] for r in c.execute("SELECT status FROM agent_runs ORDER BY rowid")]
+    assert statuses == ["ok", "error", "ok"]

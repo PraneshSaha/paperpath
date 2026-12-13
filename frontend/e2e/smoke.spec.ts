@@ -48,6 +48,12 @@ test("data sources and agents tabs render from the API", async ({ page }) => {
   await page.getByRole("textbox", { name: "Email" }).fill("reader@example.org");
   await page.getByRole("button", { name: "Save email" }).click();
   await expect(page.getByRole("heading", { name: "OpenAlex contact email" }).locator("..").getByText("set", { exact: true })).toBeVisible();
+  // persisted on the server, and shown again after a reload
+  const tok = (await page.locator('meta[name="paperpath-token"]').getAttribute("content")) ?? "";
+  const ds = await (await page.request.get("/api/settings/data-sources", { headers: { "x-paperpath-token": tok } })).json();
+  expect(ds.openalex_email).toBe("reader@example.org");
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "Email" })).toHaveValue("reader@example.org");
 
   await page.goto("/preferences/agents");
   await page.getByRole("button", { name: /probe_tools/ }).click();
@@ -56,7 +62,23 @@ test("data sources and agents tabs render from the API", async ({ page }) => {
 });
 
 test("spike B viewer renders and warns when no S2 key is set (no network calls)", async ({ page }) => {
+  // any request to Semantic Scholar from the page fails the test; so does starting a job on load
+  const s2: string[] = [];
+  await page.route(/semanticscholar\.org/, (r) => {
+    s2.push(r.request().url());
+    return r.abort();
+  });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && new URL(r.url()).pathname.startsWith("/api/")) posts.push(r.url());
+  });
   await page.goto("/paths/spike");
   await expect(page.getByRole("heading", { name: /Spike B/ })).toBeVisible();
+  const tok = (await page.locator('meta[name="paperpath-token"]').getAttribute("content")) ?? "";
+  const ds = await (await page.request.get("/api/settings/data-sources", { headers: { "x-paperpath-token": tok } })).json();
+  expect(ds.s2_key_masked).toBeNull();
+  // the warning the user must see when no key is set
   await expect(page.getByText(/No Semantic Scholar key is set/)).toBeVisible();
+  expect(s2).toEqual([]);
+  expect(posts).toEqual([]);
 });

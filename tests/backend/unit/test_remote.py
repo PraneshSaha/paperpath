@@ -62,28 +62,105 @@ def test_pod_targets_accept_new_keys_into_their_own_file(tmp_path):
     assert "StrictHostKeyChecking=accept-new" in opts and f"UserKnownHostsFile={tmp_path / 'kh'}" in opts
 
 
-def test_run_ids_and_quoting():
-    for bad in ("run-xyz", "../run-0123456789ab", "run-0123456789ab;x", ""):
+def test_run_ids_are_checked():
+    for bad in (
+        "run-xyz",
+        "../run-0123456789ab",
+        "run-0123456789ab;x",
+        "run-0123456789AB",
+        "",
+    ):
         with pytest.raises(remote.RemoteError):
             remote.check_run(bad)
-    assert remote.check_run("val-0123456789ab")
-    t = remote.Target(host="h", remote_dir="/data/my folder" if False else "/data/pp")
-    assert remote.qbase(t) == "/data/pp"
+    assert remote.check_run("val-0123456789ab") == "val-0123456789ab"
 
 
-def test_ssh_errors_are_sentences():
-    t = remote.Target(host="box", port=22)
-    e = remote.ssh_error(remote.Out(255, "", "Host key verification failed.\n"), t)
-    assert "host key isn't known" in e and "ssh -p 22 box" in e
-    assert "refused the key" in remote.ssh_error(
-        remote.Out(255, "", "me@box: Permission denied (publickey).\n"), t
-    )
-    assert "Couldn't connect" in remote.ssh_error(
-        remote.Out(255, "", "connect to host box port 22: Connection refused"), t
-    )
-    assert "changed" in remote.ssh_error(
-        remote.Out(255, "", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"), t
-    )
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: _RUN uses re.match with '$', which also matches before a trailing newline, so "
+    "'run-0123456789ab\\n' passes check_run and is then pasted unquoted into remote shell commands",
+)
+def test_a_run_id_with_a_trailing_newline_is_refused():
+    with pytest.raises(remote.RemoteError):
+        remote.check_run("run-0123456789ab\n")
+
+
+@pytest.mark.parametrize("bad", ["/data/my folder", "/data/'pp'", '/data/"pp"', "/data/`id`", "/data/pp\nrm", "/a|b",
+                                 "/a&b", "/a>b", "/a*", "~root/x", "/a\\b"])  # fmt: skip
+def test_remote_folders_with_shell_metacharacters_are_refused(bad):
+    with pytest.raises(remote.RemoteError):
+        remote.Target(host="h", remote_dir=bad)
+
+
+@pytest.mark.parametrize(
+    ("folder", "words"),
+    [
+        ("/data/pp", ["/data/pp"]),
+        ("/data/x-y_z.v2/runs", ["/data/x-y_z.v2/runs"]),
+        ("~/a.b/c-d", ["$HOME/a.b/c-d"]),
+        ("rel/dir", ["$HOME/rel/dir"]),
+    ],
+)
+def test_accepted_folders_reach_the_shell_as_one_word(folder, words):
+    t = remote.Target(host="h", remote_dir=folder)
+    q = remote.qbase(t)
+    assert shlex.split(q) == words
+    # appended paths stay a single word too (this is how every remote command is built)
+    assert shlex.split(f"test -f {q}/envs/0123456789abcdef/.ok") == [
+        "test",
+        "-f",
+        words[0] + "/envs/0123456789abcdef/.ok",
+    ]
+
+
+def test_rsync_ssh_command_survives_spaces_in_key_and_known_hosts_paths(tmp_path, monkeypatch):
+    monkeypatch.delenv("PAPERPATH_SSH_CONFIG", raising=False)
+    d = tmp_path / "my keys; $(touch pwned)"
+    d.mkdir()
+    key = d / "id ed25519"
+    key.write_text("x")
+    t = remote.Target(host="h", key_path=str(key), known_hosts=str(d / "known hosts"), host_keys="accept-new")
+    e = t.rsync_argv("/local/", t.remote("x/"))[3]
+    # rsync hands -e to a shell-like splitter: it must come back as exactly ssh + the options, unchanged
+    assert shlex.split(e) == ["ssh", *t.ssh_opts()]
+    assert str(key) in shlex.split(e) and f"UserKnownHostsFile={d / 'known hosts'}" in shlex.split(e)
+
+
+def test_ssh_errors_fall_into_distinct_actionable_categories():
+    t = remote.Target(host="box", port=22, user="me")
+    err = {
+        name: remote.ssh_error(remote.Out(rc, "", stderr), t)
+        for name, rc, stderr in [
+            ("unknown_key", 255, "Host key verification failed.\n"),
+            (
+                "unknown_key_ed",
+                255,
+                "No ED25519 host key is known for box and you have requested strict checking.",
+            ),
+            ("changed_key", 255, "@@@\nWARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n@@@"),
+            ("denied", 255, "me@box: Permission denied (publickey).\n"),
+            ("dns", 255, "ssh: Could not resolve hostname box: nodename nor servname provided"),
+            ("refused", 255, "connect to host box port 22: Connection refused"),
+            ("timed_out", 255, "connect to host box port 22: Operation timed out"),
+            ("local_timeout", 124, "timed out"),
+            ("other", 1, "kex_exchange_identification: read: Connection reset by peer\nlast line here"),
+            ("silent", 7, ""),
+        ]
+    }
+    # same cause → same message; different causes → different messages
+    assert err["unknown_key"] == err["unknown_key_ed"]
+    assert err["refused"] == err["timed_out"] == err["local_timeout"]
+    categories = ["unknown_key", "changed_key", "denied", "dns", "refused", "other", "silent"]
+    assert len({err[c] for c in categories}) == len(categories)
+    # the parts you act on: the exact command to accept the key, the key to remove, the real stderr
+    assert err["unknown_key"].endswith("ssh -p 22 me@box")
+    assert "ssh-keygen -R box" in err["changed_key"]
+    assert "last line here" in err["other"] and "Connection reset" not in err["other"]
+    assert "exit 7" in err["silent"]
+    # without a port the accept-command has no -p
+    assert remote.ssh_error(
+        remote.Out(255, "", "Host key verification failed."), remote.Target(host="box")
+    ).endswith("ssh box")
 
 
 def test_plan_run_budget_cap_and_deadline():

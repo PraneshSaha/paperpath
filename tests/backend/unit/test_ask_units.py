@@ -12,10 +12,70 @@ def test_rrf_rewards_agreement():
     assert rrf([], []) == []
 
 
+def test_rrf_ties_break_on_the_smaller_id_and_each_id_appears_once():
+    # equal rank in different lists → equal score; the order must not depend on which list came first
+    assert rrf([9], [4]) == [4, 9] == rrf([4], [9])
+    assert rrf([7, 2], [2, 7]) == [2, 7]  # 1st+2nd for both: a tie, smaller id wins
+    fused = rrf([1, 2, 3], [3, 2, 1], [2])
+    assert fused[0] == 2 and sorted(fused) == [1, 2, 3]  # 2 is the only id in all three lists
+    # an id seen in both lists is reported once with the summed score, ahead of single-list ids
+    assert rrf([10, 11], [12, 10]) == [10, 12, 11]
+
+
 def test_fts_query_quotes_words_and_drops_operators():
     q = fts_query('pooling NEAR(grid) OR "x" -drop * ^col:')
     assert q == '"pooling" OR "NEAR" OR "grid" OR "OR" OR "drop" OR "col"'
     assert fts_query("?? !") == ""
+
+
+def test_fts_query_keeps_only_the_first_twelve_words():
+    words = [f"w{i:02d}" for i in range(20)]
+    assert fts_query(" ".join(words)) == " OR ".join(f'"{w}"' for w in words[:12])
+    # single letters don't count towards the cap
+    assert fts_query("a b c " + " ".join(words[:12])) == " OR ".join(f'"{w}"' for w in words[:12])
+
+
+NASTY = [
+    'pooling NEAR(grid) OR "x" -drop * ^col:',
+    'text:"unbalanced',
+    "AND OR NOT",
+    "(((( ))))",
+    "NEAR/3 roi*",
+    "'; DROP TABLE chunks; --",
+    "région d'intérêt — 池化 🚀",
+    '"" "" ""',
+    "x" * 5000,
+    "a:b c:d {e f} [g] h^2 i+j",
+]
+
+
+def test_fts_query_output_never_breaks_a_real_match(tmp_path):
+    from paperpath.db.connect import open_connection
+    from paperpath.db.migrate import migrate
+
+    db = tmp_path / "f.db"
+    c = open_connection(db)
+    migrate(c, db_path=db)
+    now = "2026-11-24T00:00:00Z"
+    c.execute(
+        "INSERT INTO papers(id,title,created_at,updated_at,title_norm) VALUES (1,'P',?,?,'p')", (now, now)
+    )
+    c.execute(
+        "INSERT INTO paper_files(id,paper_id,path,source,sha256,parse_status,created_at) "
+        "VALUES (1,1,'/a.pdf','managed','x','parsed',?)",
+        (now,),
+    )
+    c.execute("INSERT INTO chunks(id,paper_file_id,page,text) VALUES (1,1,0,'grid pooling of roi features')")
+    try:
+        for text in NASTY:
+            q = fts_query(text)
+            if q:  # an empty query is skipped by the callers
+                c.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", (q,)).fetchall()
+        # and words survive sanitising well enough to still find the passage
+        hits = c.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", (fts_query(NASTY[0]),))
+        assert [r[0] for r in hits] == [1]
+    finally:
+        c.close()
 
 
 SECS = [

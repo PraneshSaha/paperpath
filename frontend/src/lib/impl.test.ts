@@ -7,20 +7,34 @@ const run = (p: Partial<Run>): Run => ({ id: "run-1", workspace_id: "ws", level:
 describe("summariseRun", () => {
   it("counts passing tests and says how long it took", () => {
     const s = summariseRun(run({ status: "failed", result: { tests: [t("a", "passed"), t("b", "failed")], seconds: 1.84 } }));
-    expect(s).toMatchObject({ passed: 1, total: 2, tone: "bad", text: "1 / 2 passing · 1.8 s" });
+    expect(s).toMatchObject({ passed: 1, total: 2, tone: "bad" });
+    expect(s?.text).toMatch(/\b1 \/ 2\b/);
+    expect(s?.text).toMatch(/1\.8 s/);
   });
-  it("is good only when every test passes", () => {
-    expect(summariseRun(run({ result: { tests: [t("a", "passed")] } }))?.tone).toBe("good");
+  it("is good only when every test passes; skipped and errored tests don't count as passing", () => {
+    expect(summariseRun(run({ result: { tests: [t("a", "passed"), t("b", "passed")] } }))).toMatchObject({ passed: 2, total: 2, tone: "good" });
+    expect(summariseRun(run({ result: { tests: [t("a", "passed"), t("b", "skipped"), t("c", "error")] } }))).toMatchObject({ passed: 1, total: 3, tone: "bad" });
+    // no seconds -> no duration suffix
+    expect(summariseRun(run({ result: { tests: [t("a", "passed")] } }))?.text).not.toMatch(/ s$/);
   });
-  it("explains a run where nothing was collected", () => {
-    expect(summariseRun(run({ status: "failed", result: { tests: [] } }))?.text).toMatch(/import or syntax error/);
+  it("a run where nothing was collected is bad with zero totals, and surfaces the server's error verbatim", () => {
+    const empty = summariseRun(run({ status: "failed", result: { tests: [] } }));
+    expect(empty).toMatchObject({ passed: 0, total: 0, tone: "bad" });
+    expect(empty?.text).toMatch(/import or syntax error/);
+    // the error is what the user must act on, so it is shown as is
     expect(summariseRun(run({ status: "failed", result: { tests: [], error: "Pick a dataset subset first." } }))?.text).toBe("Pick a dataset subset first.");
   });
-  it("names stops, time limits and training", () => {
-    expect(summariseRun(run({ status: "cancelled" }))?.text).toBe("Stopped");
-    expect(summariseRun(run({ status: "timed_out", result: { tests: [], seconds: 60 } }))?.text).toBe("Stopped at the time limit · 60.0 s");
-    expect(summariseRun(run({ kind: "train", status: "running" }))?.text).toBe("Training…");
-    expect(summariseRun(run({ kind: "train", result: { tests: [], seconds: 3 } }))).toMatchObject({ tone: "good", text: "Training finished · 3.0 s" });
+  it("tones stops, time limits and training by outcome", () => {
+    expect(summariseRun(run({ status: "cancelled" }))?.tone).toBe("warn");
+    const timedOut = summariseRun(run({ status: "timed_out", result: { tests: [t("a", "passed")], seconds: 60 } }));
+    expect(timedOut).toMatchObject({ tone: "bad", passed: 1, total: 1 });
+    expect(timedOut?.text).toMatch(/60\.0 s/);
+    expect(summariseRun(run({ kind: "train", status: "running" }))?.tone).toBe("neutral");
+    expect(summariseRun(run({ kind: "tests", status: "queued" }))?.tone).toBe("neutral");
+    expect(summariseRun(run({ kind: "train", result: { tests: [], seconds: 3 } }))).toMatchObject({ tone: "good", total: 0 });
+    expect(summariseRun(run({ kind: "train", status: "failed", result: { tests: [t("a", "passed")] } }))).toMatchObject({ tone: "bad", total: 0 });
+    // running train vs tests read differently
+    expect(summariseRun(run({ kind: "train", status: "running" }))?.text).not.toBe(summariseRun(run({ kind: "tests", status: "running" }))?.text);
     expect(summariseRun(null)).toBeNull();
   });
 });

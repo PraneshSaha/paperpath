@@ -108,7 +108,8 @@ W)  # workspace: tabs, tests read-only, autosave, reload, reset, refused paths
   shcheck W3 "typing autosaves (800 ms debounce) to the workspace on disk" $(head -1 "$WS/ops.py" | grep -q "my attempt" && echo 1 || echo 0) "$(head -1 "$WS/ops.py") · $WS/ops.py"
   go "$(IMPL 1)"; sleep 2
   check W4 "a reload keeps the edit" '
-    const ed = await waitFor(()=>window.__ppEditor && q("[data-testid=code-editor]") && window.__ppEditor); await sleep(800);
+    const ed = await waitFor(()=>window.__ppEditor && q("[data-testid=code-editor]") && window.__ppEditor);
+    await waitFor(()=>/^# my attempt/.test(ed.getValue()), 5000);
     return [/^# my attempt/.test(ed.getValue()), ed.getValue().split("\n")[0]];'
   click '[data-testid=reset-file]'; sleep 1.5
   check W5 "Reset file brings the skeleton back (with a toast)" '
@@ -186,7 +187,7 @@ H)  # hints and the solution on level 2 (whose first draft fails validation)
   click '[data-testid=confirm-solution]'
   waitJs 10 'q("[data-testid=ftab-solution]")'
   check H4 "the solution opens read-only in its own tab and the level is marked assisted" '
-    const ed = await waitFor(()=>window.__ppEditor); await sleep(600); const v = await lvl("'$L2'");
+    const ed = await waitFor(()=>window.__ppEditor); await waitFor(()=>ed.getRawOptions().readOnly===true && /def roi_pool/.test(ed.getValue()), 5000); const v = await lvl("'$L2'");
     return [v.solution_seen && v.assisted && ed.getRawOptions().readOnly===true && /def roi_pool/.test(ed.getValue()) && /assisted/.test(txt("[data-testid=lvl-2]")), "assisted "+v.assisted];'
   shot H4-solution
   SOL2=$(solution 2)
@@ -197,7 +198,7 @@ H)  # hints and the solution on level 2 (whose first draft fails validation)
   click '[data-testid=run-tests]'
   waitJs 60 'q("[data-testid=run-summary]") && /4 \/ 4/.test(txt("[data-testid=run-summary]"))'
   check H5 "passing an assisted level earns half: +3 instead of 6" '
-    await sleep(800); const v = await lvl("'$L2'"); return [v.passed && v.points_awarded===3, "awarded "+v.points_awarded];'
+    const v = await waitFor(async()=>{ const x = await lvl("'$L2'"); return x.passed && x; }, 5000) || await lvl("'$L2'"); return [v.passed && v.points_awarded===3, "awarded "+v.points_awarded];'
   ;;
 
 H2)  # re-check H2 on the hints already given
@@ -270,7 +271,7 @@ B)  # TensorBoard: training writes scalars, the embedded board shows them, idle 
   click '[data-testid=run-tests]'
   waitJs 120 'q("[data-testid=run-summary]") && /2 \/ 2/.test(txt("[data-testid=run-summary]"))'
   check B6 "level 3 tests (the sanity threshold) pass: +10" '
-    await sleep(800); const v = await lvl("'$L3'"); return [v.passed && v.points_awarded===10, txt("[data-testid=run-summary]")+" · +"+v.points_awarded];'
+    const v = await waitFor(async()=>{ const x = await lvl("'$L3'"); return x.passed && x; }, 5000) || await lvl("'$L3'"); return [v.passed && v.points_awarded===10, txt("[data-testid=run-summary]")+" · +"+v.points_awarded];'
   ;;
 
 C)  # Preferences → Compute
@@ -281,8 +282,8 @@ C)  # Preferences → Compute
   waitJs 30 'q("[data-testid=compute-test-result]")'
   check C2 "Test: the local runner works and names the device torch would use (cpu here: no torch in these envs)" '
     return [/Local runner works\. Device: (cpu|mps|cuda)/.test(txt("[data-testid=compute-test-result]")), txt("[data-testid=compute-test-result]")];'
-  check C3 "SSH and RunPod are shown as M6, and Clean is off while every env is in use" '
-    return [/SSH runner/.test(document.body.innerText) && /RunPod runner/.test(document.body.innerText) && q("[data-testid=compute-clean]").disabled, "clean disabled: "+q("[data-testid=compute-clean]").disabled];'
+  check C3 "Clean is off while every env is in use (and no M6 placeholder remains)" '
+    return [q("[data-testid=compute-clean]").disabled && !/Coming in M\d/i.test(document.body.innerText), "clean disabled: "+q("[data-testid=compute-clean]").disabled];'
   # the folder is a local path: mask it before the screenshot goes into the repo
   js 'qa(".kv dd code").forEach(c=>c.textContent="$HOMEDIR/envs"); return "ok";' >/dev/null
   shot C1-compute

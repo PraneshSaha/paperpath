@@ -21,7 +21,6 @@ describe("Menu", () => {
     const trigger = screen.getByRole("button", { name: "Add" });
     await user.click(trigger);
     expect(screen.getByRole("menuitem", { name: /Later/ })).toBeDisabled();
-    expect(screen.getByRole("menuitem", { name: /Later/ })).toHaveAttribute("title", "Coming in M2");
     expect(screen.getByRole("menuitem", { name: "Alpha" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Beta" })).toHaveFocus();

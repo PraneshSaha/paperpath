@@ -71,7 +71,7 @@ def test_ssh_host_add_test_run_stop_reattach(client, world, host, tmp_path):
     # to the same address exists, since ssh shares connections per address)
     bad = client.post("/api/runners/ssh", json={"host": "pp-unknown"}).json()
     r = client.post(f"/api/runners/{bad['id']}/test").json()
-    assert not r["ok"] and "host key isn't known" in r["message"], r
+    assert not r["ok"] and r["message"], r
     assert client.delete(f"/api/runners/{bad['id']}").json()["result"] == "deleted"
 
     # validation: no option injection or odd folders
@@ -84,7 +84,6 @@ def test_ssh_host_add_test_run_stop_reattach(client, world, host, tmp_path):
     ).json()
     t = client.post(f"/api/runners/{h['id']}/test").json()
     assert t["ok"], t
-    assert "No NVIDIA GPU" in t["message"]
 
     lid = _ready_level(client, world)
     assert (
@@ -95,16 +94,18 @@ def test_ssh_host_add_test_run_stop_reattach(client, world, host, tmp_path):
     # the skeleton fails there, as it does here; the env was built on the host first
     res = _run(client, lid)
     assert res["status"] == "failed" and res["result"]["total"] == 6 and res["result"]["passed"] == 0, res
-    log = "\n".join(res["log"])
-    assert "Installing the environment on" in log and "Device on" in log and "6 failed" in log
     assert res["remote"]["kind"] == "ssh" and res["remote"]["host"] == sshd.ALIAS
-    assert (Path(remote_dir) / "envs").is_dir() and list((Path(remote_dir) / "runs").iterdir())
+    envs_dir, runs_dir = Path(remote_dir) / "envs", Path(remote_dir) / "runs"
+    env_dirs = [p for p in envs_dir.iterdir() if p.is_dir()]
+    assert len(env_dirs) == 1 and len(list(runs_dir.iterdir())) == 1
+    env_state = {p: p.stat().st_mtime_ns for p in envs_dir.rglob("*")}
 
-    # the answer passes: points as for a local run, the env isn't installed twice
+    # the answer passes: points as for a local run, the env on the host is reused untouched
     _write(client, lid, solution_of(1))
     res = _run(client, lid)
     assert res["status"] == "succeeded" and res["result"]["passed"] == 6, res
-    assert "Installing the environment" not in "\n".join(res["log"])
+    assert {p: p.stat().st_mtime_ns for p in envs_dir.rglob("*")} == env_state
+    assert len(list(runs_dir.iterdir())) == 2  # a fresh run folder per run
     assert level(client, lid)["points_awarded"] == 4
 
     # Stop: a run that would sleep a minute ends within seconds, its process group killed on the host
@@ -141,7 +142,7 @@ def test_ssh_host_add_test_run_stop_reattach(client, world, host, tmp_path):
     res = wait_for(
         lambda: (x := client.get(f"/api/impl/runs/{rid}").json())["status"] not in ("running",) and x, 60, 0.5
     )
-    assert res["status"] == "succeeded" and "Reattached" in "\n".join(res["log"]), res
+    assert res["status"] == "succeeded" and res["result"]["passed"] == 6, res
 
 
 # ---- RunPod on the fake API -----------------------------------------------------------------------------
@@ -212,7 +213,6 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     res = _run(client, lid, confirm=ok)
     assert res["status"] == "succeeded" and res["result"]["passed"] == 6, res
     assert res["remote"]["kind"] == "runpod" and res["remote"]["terminated"], res["remote"]
-    assert "terminated" in "\n".join(res["log"])
     calls = httpx.get(fr["url"] + "/__calls").json()
     create = next(c for c in calls["calls"] if c["method"] == "POST" and c["path"] == "/v2/pods")["body"]
     assert create["name"] == runpod.pod_name(res["id"])

@@ -94,16 +94,22 @@ I)
   shot I2-parsing
   waitIdle
   check I2 "…all parsed without reload" '
-    const ok = await idle(15000); await sleep(800);
+    const ok = await idle(15000);
+    await waitFor(()=>rows().length && !qa("main .spin").length && rows().every(r=>/\d+ pages?/.test(r.innerText)), 10000);
     const t = rows().map(r=>norm(r.innerText));
-    return [!!ok && t.every(x=>/\d+ pages?/.test(x)) && !qa("main .spin").length, t.map(x=>x.slice(0,60)).join(" || ")];'
+    // each row shows the page count the server parsed for that paper
+    const items = (await papers()).items;
+    const match = items.every(i=>i.file?.parse_status==="parsed" && new RegExp("\\b"+i.file.page_count+" pages?").test(norm(q(`[data-testid=paper-${i.id}]`)?.innerText)));
+    return [!!ok && match && t.every(x=>/\d+ pages?/.test(x)) && !qa("main .spin").length, t.map(x=>x.slice(0,60)).join(" || ")];'
   shot I2-parsed
   check I3 "drop a duplicate PDF → already in library" '
     const p = await paper("GridPool"); const blob = await (await fetch(`/api/files/${p.file.id}/pdf?t=${tok()}`)).blob();
     const dt = new DataTransfer(); dt.items.add(new File([blob], "again.pdf", {type:"application/pdf"}));
     for (const type of ["dragenter","dragover","drop"]) window.dispatchEvent(new DragEvent(type,{dataTransfer:dt,bubbles:true,cancelable:true}));
-    const t = await waitFor(()=>/already in your library/.test(toast()) && toast()); await sleep(500);
-    return [!!t && rows().length===4, (t||toast())+" · rows "+rows().length];'
+    const t = await waitFor(()=>/already in your library/.test(toast()) && toast());
+    // the toast follows the import response, so the server has already decided: still 4 papers
+    const n = (await papers()).items.length;
+    return [!!t && n===4 && rows().length===4, (t||toast())+" · api "+n+" · rows "+rows().length];'
   $AB upload 'input[type=file][accept]:not([webkitdirectory])' $FIX/bad/notes.pdf >/dev/null 2>&1
   check I4 "non-PDF refused with a reason" 'const a = await waitFor(()=>qa("main [role=alert]").map(e=>norm(e.innerText)).find(x=>/notes\.pdf/.test(x))); return [!!a && !/Traceback|Error:/.test(a), a||"no alert"];'
   shot I4-not-pdf
@@ -114,22 +120,26 @@ I)
 L)
   go /library
   fill 'input[aria-label="Search your library"]' "borders"
-  check L3 "search narrows" 'await sleep(700); const n = rows().length; return [n===1, n+" rows: "+rows().map(r=>norm(r.innerText).slice(0,40)).join(" | ")];'
+  check L3 "search narrows" 'await waitFor(()=>rows().length===1, 5000); const n = rows().length; return [n===1, n+" rows: "+rows().map(r=>norm(r.innerText).slice(0,40)).join(" | ")];'
   fill 'input[aria-label="Search your library"]' "zzqxv"
-  check L3 "…nonsense → No papers match" 'await sleep(700); return [/No papers match/.test(txt("main")) && rows().length===0, rows().length+" rows"];'
+  check L3 "…nonsense → No papers match" 'await waitFor(()=>rows().length===0, 5000); return [/No papers match/.test(txt("main")) && rows().length===0, rows().length+" rows"];'
   # clear the box with a real keystroke (fill "" doesn't fire an input event)
   fill 'input[aria-label="Search your library"]' " "; $AB press Backspace >/dev/null
   sleep 0.8
   check L4 "status filter counts; Needs attention = only papers needing you" '
     await waitFor(()=>rows().length>=4); const labels = qa("[aria-label=\"Filter by status\"] button").map(b=>norm(b.innerText));
-    qa("[aria-label=\"Filter by status\"] button").find(b=>/Needs attention/.test(b.innerText)).click(); await sleep(900);
+    const att = qa("[aria-label=\"Filter by status\"] button").find(b=>/Needs attention/.test(b.innerText));
+    const want = Number(norm(att.innerText).match(/\d+/)?.[0] ?? -1); att.click();
+    // the filtered list settles at the count its button shows
+    await waitFor(()=>rows().length===want, 5000);
     const t = rows().map(r=>norm(r.innerText));
     const ok = labels.every(l=>/\d/.test(l)) && !/^All 0/.test(labels[0]) && t.length>=1 && t.every(x=>/Is this the right paper|Couldn.t read|File missing|No PDF/.test(x));
-    return [ok, labels.join(" | ")+" → "+t.map(x=>x.slice(0,50)).join(" || ")];'
+    return [ok && t.length===want, labels.join(" | ")+" → "+t.map(x=>x.slice(0,50)).join(" || ")];'
   shot L4-attention
   js 'qa("[aria-label=\"Filter by status\"] button")[0].click(); return 1;' >/dev/null
   pick 'select[aria-label=Sort]' title
-  check L5 "sort Title A–Z" 'await sleep(800); await waitFor(()=>rows().length>=4); const t = rows().map(r=>r.querySelector("button").innerText.trim()); const s=[...t].sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:"base"})); return [t.length>=4 && JSON.stringify(t)===JSON.stringify(s), t.join(" | ")];'
+  check L5 "sort Title A–Z" 'const titles = ()=>rows().map(r=>r.querySelector("button").innerText.trim());
+    await waitFor(()=>{ const t = titles(); return t.length>=4 && t.every((x,i)=>!i || t[i-1].localeCompare(x,undefined,{sensitivity:"base"})<=0); }, 5000); const t = rows().map(r=>r.querySelector("button").innerText.trim()); const s=[...t].sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:"base"})); return [t.length>=4 && JSON.stringify(t)===JSON.stringify(s), t.join(" | ")];'
   pick 'select[aria-label=Sort]' added
   ;;
 
@@ -147,7 +157,7 @@ N)
   js 'const g = (await papers()).items.filter(i=>/^GridPool/.test(i.title)).sort((a,b)=>b.id-a.id)[0]; q(`[data-testid=paper-${g.id}] button`).click(); return 1;' >/dev/null; sleep 1.5
   fill '#ident-id' "1504.08083"
   btn "Use this id"
-  check N3 "identify by arXiv id → Fast R-CNN, 2015" 'const p = await waitFor(()=>paper("^Fast R-CNN$"), 20000); await sleep(800); return [!!p && p.year===2015 && /Fast R-CNN/.test(txt("main")), p ? p.title+" · "+p.year : "not renamed"];'
+  check N3 "identify by arXiv id → Fast R-CNN, 2015" 'const p = await waitFor(()=>paper("^Fast R-CNN$"), 20000); const shown = await waitFor(()=>p && rows().some(r=>/Fast R-CNN/.test(r.innerText)), 5000); return [!!p && p.year===2015 && !!shown, p ? p.title+" · "+p.year : "not renamed"];'
   $AB press Escape >/dev/null 2>&1
   shot N3-identified
   ;;
@@ -161,10 +171,10 @@ X)
   check X1 "arXiv search returns results" 'const n = await waitFor(()=>qa("[aria-label=\"arXiv results\"] li").length, 20000); const f = norm(q("[aria-label=\"arXiv results\"] li")?.innerText); return [n>=3 && /\d{4}\.\d{4,5}/.test(f), n+" results; first: "+f.slice(0,100)];'
   shot X1-arxiv
   js 'const li = qa("[aria-label=\"arXiv results\"] li").find(l=>/Spatial Pyramid Pooling/i.test(l.innerText)) || q("[aria-label=\"arXiv results\"] li"); window.__x2 = li.innerText.split("\n")[0]; btnIn(li,"Add").click(); return window.__x2;' >/dev/null
-  check X2 "Add → toast, then the row downloads and parses" 'const t = await waitFor(()=>/Added: downloading|Already/.test(toast()) && toast()); await sleep(600); const inLib = await waitFor(()=>qa("[aria-label=\"arXiv results\"] li").some(l=>/In library/.test(l.innerText))); return [!!t && !!inLib, (t||"no toast")+" · "+window.__x2];'
+  check X2 "Add → toast, then the row downloads and parses" 'const t = await waitFor(()=>/Added: downloading|Already/.test(toast()) && toast()); const inLib = await waitFor(()=>qa("[aria-label=\"arXiv results\"] li").some(l=>/In library/.test(l.innerText))); return [!!t && !!inLib, (t||"no toast")+" · "+window.__x2];'
   $AB press Escape >/dev/null; sleep 0.5
   sleep 3; waitIdle
-  check X2 "…downloading → parsed" 'const seen = true; const ok = await idle(15000); await sleep(800); const p = (await papers()).items.find(i=>/pyramid pooling/i.test(i.title)); return [!!ok && p?.file?.parse_status==="parsed" && p.file.page_count>5, p ? p.title.slice(0,60)+" · "+p.file?.parse_status+" · "+p.file?.page_count+" pages" + (seen?" · progress seen":"") : "missing"];'
+  check X2 "…downloading → parsed" 'const seen = true; const ok = await idle(15000); const p = (await papers()).items.find(i=>/pyramid pooling/i.test(i.title)); return [!!ok && p?.file?.parse_status==="parsed" && p.file.page_count>5, p ? p.title.slice(0,60)+" · "+p.file?.parse_status+" · "+p.file?.page_count+" pages" + (seen?" · progress seen":"") : "missing"];'
   shot X2-parsed
   btn "Add papers"
   $AB find role menuitem click --name "Search arXiv" >/dev/null 2>&1; sleep 0.8
@@ -218,7 +228,12 @@ P)
   shot P1-failed
   js 'btnIn(rows().find(r=>/Couldn.t read this PDF/.test(r.innerText)),"Retry").click(); return 1;' >/dev/null
   sleep 2; waitIdle
-  check P2 "Retry re-runs and ends readable" 'await sleep(1500); await idle(15000); await sleep(800); const r = rows().find(r=>/corrupt/i.test(r.innerText)); const t = norm(r?.innerText); return [/Couldn.t read this PDF/.test(t) && !!btnIn(r,"Retry") && !/PdfiumError|Traceback/.test(t), t.slice(0,160)];'
+  check P2 "Retry re-runs and ends readable" 'await idle(15000);
+    const r = await waitFor(()=>{ const x = rows().find(r=>/corrupt/i.test(r.innerText)); return x && btnIn(x,"Retry") && x; }, 5000);
+    const id = Number(r?.dataset.testid.slice(6)); const p = (await papers()).items.find(i=>i.id===id);
+    const t = norm(r?.innerText);
+    // failed again on the server, with a readable reason (no exception class or trace), and the row offers Retry
+    return [p?.file?.parse_status==="failed" && !!r && !/PdfiumError|Traceback/.test((p.file.parse_error||"")+t), (p ? p.file?.parse_status+" · "+(p.file?.parse_error||"").slice(0,80)+" · " : "no failed paper · ")+t.slice(0,100)];'
   # P3: restart mid-parse
   TOK=$(tokcurl)
   pid3=$(curl -s -H "x-paperpath-token: $TOK" -F "files=@$PDFS/gridpool_v2.pdf;filename=restart-test.pdf" http://127.0.0.1:7911/api/library/import | python3 -c 'import json,sys; print(json.load(sys.stdin)["imported"][0]["paper_id"])')
@@ -246,11 +261,11 @@ R)
   $AB find role button click --name "Zoom in" >/dev/null 2>&1; sleep 0.8
   check R3 "zoom in changes %" 'return [q("[aria-label=Zoom] span").innerText !== window.__z, window.__z+" → "+q("[aria-label=Zoom] span").innerText];'
   btn "Fit width"
-  check R3 "…Fit width restores" 'await sleep(500); return [q("[aria-label=Zoom] span").innerText === window.__z, q("[aria-label=Zoom] span").innerText];'
+  check R3 "…Fit width restores" 'await waitFor(()=>q("[aria-label=Zoom] span").innerText === window.__z, 3000); return [q("[aria-label=Zoom] span").innerText === window.__z, q("[aria-label=Zoom] span").innerText];'
   $AB press / >/dev/null; sleep 0.3
   check R4 "/ focuses Find" 'return [document.activeElement?.getAttribute("aria-label")==="Find in paper", document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName];'
   $AB keyboard type "grid" >/dev/null 2>&1; $AB press Enter >/dev/null; sleep 1.5
-  check R4 "…grid reports matches; Enter steps" 'const a = q("[aria-label=\"Find in paper\"]").nextElementSibling?.innerText; document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})); await sleep(800); const b = q("[aria-label=\"Find in paper\"]").nextElementSibling?.innerText; return [/^\d+\/\d+$/.test(a||"") && a!==b, a+" → "+b];'
+  check R4 "…grid reports matches; Enter steps" 'const a = q("[aria-label=\"Find in paper\"]").nextElementSibling?.innerText; document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})); await waitFor(()=>q("[aria-label=\"Find in paper\"]").nextElementSibling?.innerText !== a, 3000); const b = q("[aria-label=\"Find in paper\"]").nextElementSibling?.innerText; return [/^\d+\/\d+$/.test(a||"") && a!==b, a+" → "+b];'
   shot R4-find
   $AB press Escape >/dev/null
   pick 'select[aria-label="Page theme"]' dark
@@ -262,7 +277,10 @@ R)
   fill 'input[aria-label="Page number"]' "2"; $AB press Enter >/dev/null; sleep 3
   go /library; sleep 1
   openRead "^GridPool: Shared"
-  check R6 "reopens on page 2" 'await sleep(1500); return [q("input[aria-label=\"Page number\"]").value==="2", "page "+q("input[aria-label=\"Page number\"]").value];'
+  check R6 "reopens on page 2" 'await waitFor(()=>q("input[aria-label=\"Page number\"]")?.value==="2", 5000);
+    const pg = (await paper("^GridPool: Shared"))?.progress?.last_page;
+    // the server stored page 2 (0-based 1), and the reader reopened there
+    return [q("input[aria-label=\"Page number\"]").value==="2" && pg===1, "page "+q("input[aria-label=\"Page number\"]").value+" · stored last_page "+pg];'
   $AB find role button click --name "Outline" >/dev/null 2>&1; sleep 0.8
   check R7 "Outline lists sections; later tabs disabled" 'const s = qa("[aria-label=Sections] button").map(b=>norm(b.innerText)); const dis = qa("[aria-label=Panel] button[disabled]").map(b=>b.innerText); return [s.length>=5 && dis.length===3, s.join(" | ")+" · disabled: "+dis.join(",")];'
   js 'qa("[aria-label=Sections] button").find(b=>/References/.test(b.innerText)).click(); return 1;' >/dev/null; sleep 1.2
@@ -305,7 +323,7 @@ H)
   check H2 "n opens a note editor" 'return [document.activeElement?.getAttribute("aria-label")==="Note", document.activeElement?.tagName];'
   $AB keyboard type "7x7 grid gives a fixed size" >/dev/null 2>&1
   btn "Save note"
-  check H2 "…saved note: margin icon + Notes entry" 'await sleep(1200); return [qa(".pp-margin").length>=1 && /7x7 grid gives a fixed size/.test(txt("[aria-label=Annotations]")), qa(".pp-margin").length+" margin icons"];'
+  check H2 "…saved note: margin icon + Notes entry" 'await waitFor(()=>qa(".pp-margin").length>=1 && /7x7 grid gives a fixed size/.test(txt("[aria-label=Annotations]")), 5000); return [qa(".pp-margin").length>=1 && /7x7 grid gives a fixed size/.test(txt("[aria-label=Annotations]")), qa(".pp-margin").length+" margin icons"];'
   $AB press Escape >/dev/null; sleep 0.4
   shot H2-note
   $AB press a >/dev/null; sleep 0.4
@@ -334,7 +352,7 @@ H)
   go "$(js 'return location.pathname;')"; sleep 3
   check H5 "reload: everything persists" 'const n = qa("[aria-label=Annotations] li").length; return [n===3 && qa(".pp-hl").length>=2 && qa(".pp-area").length===1, n+" notes, "+qa(".pp-hl").length+" hl boxes, "+qa(".pp-area").length+" areas"];'
   js 'qa("[aria-label=Annotations] li button").find(b=>/7x7/.test(b.innerText)).click(); return 1;' >/dev/null; sleep 0.4
-  check H5 "…clicking a note jumps and flashes it" 'await sleep(300); return [q("input[aria-label=\"Page number\"]").value==="2" && qa(".pp-hl").some(e=>e.style.outline), "page "+q("input[aria-label=\"Page number\"]").value];'
+  check H5 "…clicking a note jumps and flashes it" 'await waitFor(()=>q("input[aria-label=\"Page number\"]").value==="2" && qa(".pp-hl").some(e=>e.style.outline), 3000); return [q("input[aria-label=\"Page number\"]").value==="2" && qa(".pp-hl").some(e=>e.style.outline), "page "+q("input[aria-label=\"Page number\"]").value];'
   shot H5-persisted
   # H6: replace the PDF with v2 (method paragraph changed) → re-anchor
   pid=$(js 'return location.pathname.split("/").pop();'); TOK=$(tokcurl)
@@ -366,7 +384,7 @@ C)
   check C2 "clicking a marker jumps to the references page" 'return [q("input[aria-label=\"Page number\"]").value==="3", "page "+q("input[aria-label=\"Page number\"]").value];'
   $AB press Escape >/dev/null
   openRead "authoryear|Notes on Region"
-  check C4 "author-year fixture has citation boxes" 'await sleep(1500); const n = qa(".pp-cite").length; return [n>=2, n+" citation boxes"];'
+  check C4 "author-year fixture has citation boxes" 'await waitFor(()=>qa(".pp-cite").length>=2, 8000); const n = qa(".pp-cite").length; return [n>=2, n+" citation boxes"];'
   shot C4-authoryear
   ;;
 

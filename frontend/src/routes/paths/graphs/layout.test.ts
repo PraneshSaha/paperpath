@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Path, PathNode } from "../../../lib/paths";
-import { citationLayout, conceptLayout, edgePath, NODE_W, shortTitle, spineLayout, wrapTitle } from "./layout";
+import { citationLayout, conceptLayout, edgePath, NODE_H, NODE_W, shortTitle, spineLayout, wrapTitle } from "./layout";
 
 function node(id: string, order: number, stage: number, spine: boolean, year: number, extra: Partial<PathNode> = {}): PathNode {
   return {
@@ -81,8 +81,36 @@ describe("labels and edges", () => {
     expect(shortTitle("Rich feature hierarchies for accurate object detection").endsWith("…")).toBe(true);
     expect(wrapTitle("one two three four five six", 9, 2)).toEqual(["one two", "three…"]);
   });
-  it("draws a curve forward and a straight drop when boxes overlap in x", () => {
-    expect(edgePath({ x: 0, y: 0 }, { x: 300, y: 0 })).toMatch(/^M150,23 C/);
-    expect(edgePath({ x: 0, y: 0 }, { x: 10, y: 100 })).toMatch(/^M75,46 L85,100$/);
+  // the numbers in an SVG path, as [x, y] pairs, and its command letters
+  const coords = (d: string) => {
+    const n = d.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    return Array.from({ length: n.length / 2 }, (_, i) => [n[2 * i], n[2 * i + 1]] as [number, number]);
+  };
+  const cmds = (d: string) => d.replace(/[^A-Za-z]/g, "");
+
+  it("curves forward from the source's right-middle to the target's left-middle", () => {
+    const a = { x: 0, y: 0 };
+    const b = { x: 300, y: 80 };
+    const d = edgePath(a, b);
+    expect(cmds(d)).toBe("MC");
+    const pts = coords(d);
+    expect(pts[0]).toEqual([a.x + NODE_W, a.y + NODE_H / 2]);
+    expect(pts.at(-1)).toEqual([b.x, b.y + NODE_H / 2]);
+    // control points sit between the boxes, so the curve leaves and arrives horizontally
+    for (const [x] of pts.slice(1, -1)) {
+      expect(x).toBeGreaterThan(a.x + NODE_W);
+      expect(x).toBeLessThan(b.x);
+    }
+    expect(pts[1][1]).toBe(pts[0][1]);
+    expect(pts[2][1]).toBe(pts.at(-1)![1]);
+  });
+  it("drops straight between box edges when they overlap in x, in either direction", () => {
+    const down = coords(edgePath({ x: 0, y: 0 }, { x: 10, y: 100 }));
+    expect(cmds(edgePath({ x: 0, y: 0 }, { x: 10, y: 100 }))).toBe("ML");
+    expect(down[0]).toEqual([NODE_W / 2, NODE_H]); // bottom-centre of source
+    expect(down[1]).toEqual([10 + NODE_W / 2, 100]); // top-centre of target
+    const up = coords(edgePath({ x: 10, y: 100 }, { x: 0, y: 0 }));
+    expect(up[0]).toEqual([10 + NODE_W / 2, 100]); // top-centre of source
+    expect(up[1]).toEqual([NODE_W / 2, NODE_H]); // bottom-centre of target
   });
 });

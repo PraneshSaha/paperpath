@@ -69,7 +69,15 @@ def test_unused_fragment_rejected(specs):
         load_all(specs.path)
 
 
-def test_fragments_appended_in_order():
-    d = load_all()["probe_tools"]
-    ins = d.instructions
-    assert "DATA from papers" in ins[-2] and "Ground every claim" in ins[-1]
+def test_fragments_appended_in_order(specs):
+    """Declared fragments follow the agent's own instructions, in the order the spec lists them (not the
+    order of _fragments.yaml), and reach the spec handed to pydantic-ai."""
+    from paperpath.agents.factory.loader import load_fragments
+
+    frags = load_fragments(specs.path)
+    names = list(frags)[:3][::-1]  # three real fragments, reversed against the file's order
+    specs.write("t_agent", good(fragments="[" + ", ".join(names) + "]"))
+    d = load_all(specs.path)["t_agent"]
+    assert d.instructions[-3:] == [frags[n] for n in names]
+    assert len(d.instructions) == 4 and "<task>" in d.instructions[0]
+    assert d.spec_for_build()["instructions"] == d.instructions

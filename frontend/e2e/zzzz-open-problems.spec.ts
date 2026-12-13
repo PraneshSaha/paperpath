@@ -20,7 +20,10 @@ test("open problems: locked → unlocked → debate → I'm done → assessment 
   await expect(page).toHaveURL(new RegExp(`/paths/${pathId}/open-problems$`));
   await expect(page.getByText("Opens when the spine is done")).toBeVisible();
 
-  // finish the spine (the quizzes themselves are covered by zz-learn)
+  // finish the spine (the quizzes themselves are covered by zz-learn). Raw SQL on purpose: the API has no
+  // way to set a node's status (PATCH /paths/:id/nodes/:node takes only stage and implementability); a node
+  // is completed only by submitting its quiz, and writing + grading one per spine paper here would
+  // re-test zz-learn and make this spec several times slower.
   const db = join(process.env.PAPERPATH_E2E_HOME!, "paperpath.db");
   execFileSync("sqlite3", [db, `UPDATE path_nodes SET status='done' WHERE path_id='${pathId}' AND is_on_spine=1`]);
   await page.reload();
@@ -48,9 +51,23 @@ test("open problems: locked → unlocked → debate → I'm done → assessment 
 
   // a problem becomes a new path, linked back to this one
   await page.getByTestId("op-extend").first().click();
-  await expect(page).toHaveURL(/\/paths\/(?!.*open-problems)/);
-  await expect(page.getByTestId("lineage")).toContainText("Extended from", { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/paths\/path-[^/?#]+$/, { timeout: 30_000 });
+  const newId = new URL(page.url()).pathname.split("/").pop()!;
+  expect(newId).not.toBe(pathId);
+  await expect(page.getByTestId("lineage")).toBeVisible({ timeout: 30_000 });
+  // on the server the new path is an open-problem extension whose parent is the original, and the
+  // original lists it as a child
+  const child = await (await page.request.get(`/api/paths/${newId}`, { headers: h })).json();
+  expect(child.parent?.id).toBe(pathId);
+  expect(child.extension_kind).toBe("open_problem");
+  const parent = await (await page.request.get(`/api/paths/${pathId}`, { headers: h })).json();
+  expect(parent.children.map((c: { id: string }) => c.id)).toContain(newId);
+  // the lineage banner links back to the original
+  await expect(page.getByTestId("lineage").locator(`a[href$="/paths/${pathId}"]`)).toBeVisible();
 
+  // the assessment's points reached Today
+  const today = await (await page.request.get("/api/today", { headers: h })).json();
+  expect(today.legend.find((l: { kind: string }) => l.kind === "open_problems")?.points).toBe(15);
   await page.goto("/");
-  await expect(page.locator("[data-testid=legend] [data-kind=open_problems]")).toContainText("15");
+  await expect(page.locator("[data-testid=legend] [data-kind=open_problems] b")).toHaveText("15");
 });

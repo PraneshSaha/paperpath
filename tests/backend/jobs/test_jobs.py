@@ -10,7 +10,7 @@ import pytest
 from paperpath.db.session import Database
 from paperpath.jobs import queue
 from paperpath.jobs.events import EventBus
-from paperpath.jobs.registry import HANDLERS, job
+from paperpath.jobs.registry import job
 from paperpath.jobs.worker import Worker
 
 CALLS: list[str] = []
@@ -59,6 +59,18 @@ async def slow(ctx):
         await ctx.progress(i / 100)
         await asyncio.sleep(0.02)
     return {}
+
+
+@job("test_boom")
+async def boom(ctx):
+    await ctx.progress(0.3, "about to fail")
+    raise ValueError("bad input: " + "x" * 5000)
+
+
+@job("test_record")
+async def record(ctx):
+    CALLS.append(ctx.payload["name"])
+    return {"name": ctx.payload["name"]}
 
 
 @pytest.fixture
@@ -138,16 +150,71 @@ async def test_cancel_running_and_queued(env):
     await w.stop()
 
 
-async def test_shutdown_leaves_job_running_for_resume(env):
+async def test_shutdown_leaves_job_running_and_the_next_boot_finishes_it(env):
     db, bus = env
     async with db.write() as c:
         jid = queue.enqueue(c, "test_slow", {})
     w = Worker(db, bus, poll_s=0.05)
     await w.start()
     await _wait(db, jid, ("running",))
-    await w.stop()
+    await asyncio.wait_for(w.stop(), 10)  # a worker that swallowed the shutdown would never stop
     with db.read() as c:
-        assert queue.get(c, jid)["status"] in ("running", "cancelled")
+        j = queue.get(c, jid)
+    assert j["status"] == "running" and j.get("ended_at") is None  # not cancelled, not failed: resumable
+    w2 = Worker(db, bus, poll_s=0.05)  # next boot
+    await w2.start()
+    j = await _wait(db, jid, ("succeeded", "failed", "cancelled"), timeout=15)
+    await w2.stop()
+    assert j["status"] == "succeeded" and j["progress"] == 1.0
+
+
+async def test_a_handler_exception_fails_the_job_with_a_capped_error(env):
+    db, bus = env
+    async with bus.subscribe() as q:
+        async with db.write() as c:
+            jid = queue.enqueue(c, "test_boom", {})
+        w = Worker(db, bus, poll_s=0.05)
+        await w.start()
+        j = await _wait(db, jid, ("failed", "succeeded"))
+        await w.stop()
+        evs = [q.get_nowait() for _ in range(q.qsize())]
+    assert j["status"] == "failed" and j["ended_at"] and j.get("result") is None
+    assert len(j["error"]) == 2000 and j["error"].startswith("ValueError: bad input: xxx")
+    assert j["progress"] == 0.3  # progress stays where it got to
+    final = [e for e in evs if e["type"] == "job.status" and e["job_id"] == jid][-1]
+    assert final["status"] == "failed" and final["error"] == j["error"]
+    # the worker survives a failing job and runs the next one
+    CALLS.clear()
+    async with db.write() as c:
+        nxt = queue.enqueue(c, "test_record", {"name": "after"})
+    w = Worker(db, bus, poll_s=0.05)
+    await w.start()
+    assert (await _wait(db, nxt, ("succeeded", "failed")))["status"] == "succeeded"
+    await w.stop()
+
+
+async def test_jobs_run_first_in_first_out_and_a_cancelled_queued_job_never_runs(env):
+    db, bus = env
+    CALLS.clear()
+    ids = {}
+    for n in ("a", "b", "c", "d"):  # separate requests, a few ms apart
+        async with db.write() as c:
+            ids[n] = queue.enqueue(c, "test_record", {"name": n})
+        await asyncio.sleep(0.003)
+    with db.read() as c:
+        assert queue.next_queued(c)["id"] == ids["a"]
+    w = Worker(db, bus, poll_s=0.05)
+    assert await w.cancel(ids["b"])  # cancelled while still queued, before the worker starts
+    with db.read() as c:
+        assert queue.next_queued(c)["id"] == ids["a"]  # still the oldest
+    await w.start()
+    for n in ("a", "c", "d"):
+        await _wait(db, ids[n], ("succeeded",))
+    await w.stop()
+    assert CALLS == ["a", "c", "d"]
+    with db.read() as c:
+        assert queue.get(c, ids["b"])["status"] == "cancelled" and queue.next_queued(c) is None
+    assert not await w.cancel(ids["b"])  # nothing left to cancel
 
 
 async def test_unknown_kind_fails_cleanly(env):
@@ -161,19 +228,27 @@ async def test_unknown_kind_fails_cleanly(env):
     assert "no handler" in j["error"]
 
 
-async def test_bus_overflow_marks_gap():
-    bus = EventBus()
+async def test_bus_overflow_drops_the_oldest_and_marks_the_gap(monkeypatch):
     import paperpath.jobs.events as ev
 
-    old, ev.QUEUE_MAX = ev.QUEUE_MAX, 3
-    try:
-        async with bus.subscribe() as q:
-            for i in range(5):
-                bus.publish("x", i=i)
-            got = [q.get_nowait() for _ in range(q.qsize())]
-    finally:
-        ev.QUEUE_MAX = old
-    assert any(g["type"] == "overflow" for g in got) and got[-1]["i"] == 4
+    monkeypatch.setattr(ev, "QUEUE_MAX", 4)
+    bus = ev.EventBus()
+    async with bus.subscribe() as slow, bus.subscribe() as fast:
+        for i in range(10):
+            bus.publish("x", i=i)
+            while not fast.empty():  # a client that keeps up never sees a gap
+                assert fast.get_nowait()["i"] == i
+            assert slow.qsize() <= 4  # bounded however far behind the client is
+        got = [slow.get_nowait() for _ in range(slow.qsize())]
+    kept = [g["i"] for g in got if g["type"] == "x"]
+    assert kept == list(range(10 - len(kept), 10)) and kept[-1] == 9  # the newest survive, in order
+    # the client learns it lost events: the stream it reads starts with a gap marker, and every marker is
+    # followed by a real event
+    assert got[0]["type"] == "overflow"
+    marks = [k for k, g in enumerate(got) if g["type"] == "overflow"]
+    assert all(got[k + 1]["type"] == "x" for k in marks)
+    assert [g["seq"] for g in got] == sorted(g["seq"] for g in got)
+    assert bus.subscriber_count == 0
 
 
 async def test_sse_endpoint_streams_bus_events_in_order():
@@ -205,23 +280,39 @@ async def test_sse_endpoint_streams_bus_events_in_order():
     await gen.aclose()
 
 
-def test_jobs_api(app_client):
-    assert app_client.post("/api/jobs", json={"kind": "test_slow"}).status_code == 422  # not API-startable
-    r = app_client.post("/api/jobs", json={"kind": "path_build_spike", "payload": {"topic": "../etc"}})
-    assert r.status_code == 202
-    jid = r.json()["id"]
+def _settle(app_client, jid):
     import time
 
-    for _ in range(100):
+    for _ in range(200):
         j = app_client.get(f"/api/jobs/{jid}").json()
-        if j["status"] in ("failed", "succeeded"):
-            break
+        if j["status"] in queue.TERMINAL:
+            return j
         time.sleep(0.05)
-    assert j["status"] == "failed" and "unknown spike topic" in j["error"]
-    assert any(x["id"] == jid for x in app_client.get("/api/jobs").json())
-    assert app_client.get("/api/agent-runs").json() == []
+    raise AssertionError(f"job {jid} stuck in {j['status']}")
+
+
+def test_jobs_api_only_starts_api_kinds(app_client):
+    for kind in ("test_slow", "paper_parse", "no_such_kind"):  # registered, internal, unknown
+        assert app_client.post("/api/jobs", json={"kind": kind}).status_code == 422
+    assert app_client.post("/api/jobs", json={"payload": {}}).status_code == 422
+    assert app_client.get("/api/jobs").json() == []  # nothing was queued
+
+
+def test_jobs_api_start_list_get_and_cancel(app_client):
+    r = app_client.post("/api/jobs", json={"kind": "path_build_spike", "payload": {"topic": "../etc"}})
+    assert r.status_code == 202 and r.json()["status"] == "queued"
+    jid = r.json()["id"]
+    j = _settle(app_client, jid)
+    # a bad topic fails the job (the handler got the payload), it doesn't break the API or the worker
+    assert j["status"] == "failed" and j["error"] and j["payload"] == {"topic": "../etc"}
+    assert j["kind"] == "path_build_spike" and isinstance(j["events"], list)
+    listed = app_client.get("/api/jobs").json()
+    assert [x["id"] for x in listed] == [jid] and listed[0]["status"] == "failed"
+    assert app_client.get("/api/jobs/job-000000000000").status_code == 404
+    # cancelling a finished or unknown job is a conflict and changes nothing
     assert app_client.post(f"/api/jobs/{jid}/cancel").status_code == 409
-    assert "test_two_steps" in HANDLERS
+    assert app_client.post("/api/jobs/job-000000000000/cancel").status_code == 409
+    assert app_client.get(f"/api/jobs/{jid}").json()["status"] == "failed"
 
 
 async def test_a_step_that_returned_nothing_is_not_repeated_on_resume(env):

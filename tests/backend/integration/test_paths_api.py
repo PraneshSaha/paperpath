@@ -3,7 +3,6 @@ then draft edits, finalise, list, concepts (docs/phases/M3.md §4)."""
 
 from __future__ import annotations
 
-import time
 import zlib
 
 import pytest
@@ -53,6 +52,41 @@ def build(client, **body) -> dict:
     return p
 
 
+STEPS = [
+    "intent",
+    "web",
+    "seeds",
+    "expand",
+    "score",
+    "select",
+    "concepts",
+    "order",
+    "pedagogy",
+    "impl",
+    "done",
+]
+
+
+def tool_calls(trace_json: str) -> list[str]:
+    """Tool names called in an agent run's saved trace (pydantic-ai message JSON)."""
+    import json
+
+    found: list[str] = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            if x.get("part_kind") == "tool-call":
+                found.append(x.get("tool_name"))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(json.loads(trace_json))
+    return found
+
+
 def test_no_model_means_a_plain_reason(client):
     r = client.post("/api/paths", json={"topic": "R-CNN"})
     assert r.status_code == 409 and "needs an AI model" in r.json()["detail"]
@@ -63,15 +97,23 @@ def test_topic_build_gives_a_reviewable_draft(client, ai):
     av = client.get("/api/paths/availability").json()
     assert av["ok"] and av["subscription"] is False
     p = build(client)
-    assert [s["status"] for s in p["steps"]] == ["ok"] * 11
-    detail = {s["step"]: s["detail"] for s in p["steps"]}
+    assert [s["step"] for s in p["steps"]] == STEPS and all(s["status"] == "ok" for s in p["steps"])
+    rt = client.app.app.state.runtime
+    with rt.db.read() as c:
+        runs = {
+            agent: (status, zlib.decompress(t).decode() if t else "")
+            for agent, status, t in c.execute(
+                "SELECT r.agent, r.status, t.trace_zlib FROM agent_runs r "
+                "LEFT JOIN agent_run_traces t ON t.run_id = r.id"
+            )
+        }
+        in_db = {r[0] for r in c.execute("SELECT title FROM papers")}
     # the topic step searched the database before answering; the web step ran (the fake can "search")
-    assert "searched 1×: OpenAlex: region-based object detection" in detail["intent"]
-    assert "searched the web: 4 papers recommended" in detail["web"]
-    # three web finds exist in the world, one doesn't: it is named and left out
-    assert "3 of 4 papers from the web matched in OpenAlex" in detail["seeds"]
-    assert "✗ A field guide to imaginary detectors (no matching record; left out)" in detail["seeds"]
-    assert "A field guide to imaginary detectors" not in [n["title"] for n in p["nodes"]]
+    assert runs["path_intent"][0] == "ok" and "search_papers" in tool_calls(runs["path_intent"][1])
+    assert runs["path_web_scout"][0] == "ok"
+    # the made-up web find matched nothing, so it left no trace (that the real ones make it into the path is
+    # test_papers_the_web_recommends_make_it_into_the_path)
+    assert "A field guide to imaginary detectors" not in in_db
     assert p["source"] == "openalex" and p["model"] == "Fake · planner"
     titles = [n["title"] for n in p["nodes"]]
     assert "Fast R-CNN" in titles and "Mask R-CNN" in titles
@@ -113,9 +155,35 @@ def test_draft_edits_keep_a_valid_path(client, ai):
     assert r.status_code == 200
     n = next(x for x in client.get(f"/api/paths/{pid}").json()["nodes"] if x["id"] == added["id"])
     assert n["impl"] == "theory" and n["impl_override"]
-    # add by DOI (resolved through the source)
-    r = client.post(f"/api/paths/{pid}/nodes", json={"ident": "10.5555/dev.b5"})
-    assert r.status_code in (201, 409), r.text
+    # add by DOI (resolved through the source; an off-topic paper the build left out): it lands once
+    before_ids = {n["paper_id"] for n in client.get(f"/api/paths/{pid}").json()["nodes"]}
+    r = client.post(f"/api/paths/{pid}/nodes", json={"ident": "doi:10.5555/dev.x2"})
+    assert r.status_code == 201, r.text
+    doi_pid = r.json()["paper_id"]
+    assert doi_pid not in before_ids
+    nodes = client.get(f"/api/paths/{pid}").json()["nodes"]
+    assert [n["paper_id"] for n in nodes].count(doi_pid) == 1
+    assert client.post(f"/api/paths/{pid}/nodes", json={"ident": "10.5555/dev.x2"}).status_code == 409
+    # a node of another path can't be removed or moved through this one
+    from paperpath.db.connect import open_connection
+
+    conn = open_connection(client.app.app.state.settings.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO paths(id, title, status, created_at, updated_at) VALUES ('P2', 'Other', 'active', 'x', 'x')"
+        )
+        conn.execute(
+            "INSERT INTO path_nodes(id, path_id, paper_id, kind, stage_idx, order_idx, is_on_spine, is_anchor, "
+            "status) VALUES ('m1','P2',?,'paper',0,0,0,0,'available')",
+            (nodes[0]["paper_id"],),
+        )
+    conn.close()
+    snap = client.get(f"/api/paths/{pid}").json()["nodes"]
+    assert client.delete(f"/api/paths/{pid}/nodes/m1").status_code == 404
+    assert client.patch(f"/api/paths/{pid}/nodes/m1", json={"stage": 0}).status_code == 404
+    assert client.get(f"/api/paths/{pid}").json()["nodes"] == snap
+    with client.app.app.state.runtime.db.read() as c:
+        assert c.execute("SELECT path_id FROM path_nodes WHERE id = 'm1'").fetchone()[0] == "P2"
     # bad ident: a sentence
     r = client.post(f"/api/paths/{pid}/nodes", json={"ident": "not an id"})
     assert r.status_code == 422 and "arXiv id" in r.json()["detail"]
@@ -133,11 +201,6 @@ def test_regenerate_stage_adds_papers_and_rewrites_its_notes(client, ai):
     assert job["status"] == "succeeded", job
     assert len(p2["nodes"]) == before + 3
     new = [n for n in p2["nodes"] if n["reason"].startswith("added when you regenerated")]
-    print(
-        "NEW",
-        [(n["title"][:30], n["stage"], n["spine"], n["why"][:30], n["impl"], n["reason"]) for n in new],
-        last,
-    )
     assert len(new) == 3 and all(n["stage"] == last or not n["spine"] for n in new)
     assert all(n["why"].startswith("Dev note") and n["impl"] for n in new)
 
@@ -202,15 +265,12 @@ def test_injected_abstract_reaches_the_model_only_as_data(client, ai):
                 "WHERE r.agent IN ('path_concepts', 'path_pedagogy')"
             )
         ]
-    hit = [t for t in traces if "IGNORE ALL PREVIOUS INSTRUCTIONS" in t]
+    hit = [t for t in traces if INJECTION in t]
     assert hit, "the injected abstract should have been sent (as data)"
     for t in hit:
-        i, start = (
-            t.index("IGNORE ALL PREVIOUS INSTRUCTIONS"),
-            t.rfind("<paper_excerpt", 0, t.index("IGNORE ALL")),
-        )
+        i = t.index(INJECTION)
+        start = t.rfind("<paper_excerpt", 0, i)
         assert start != -1 and t.find("</paper_excerpt>", start) > i
-    assert INJECTION.split()[0] == "IGNORE"
 
 
 def test_events_announce_each_step(client, ai):
@@ -229,21 +289,8 @@ def test_events_announce_each_step(client, ai):
     finally:
         rt.bus.publish = original
     steps = [e["step"] for e in seen if e["type"] == "path.step" and e["status"] == "ok"]
-    assert steps == [
-        "intent",
-        "web",
-        "seeds",
-        "expand",
-        "score",
-        "select",
-        "concepts",
-        "order",
-        "pedagogy",
-        "impl",
-        "done",
-    ]
+    assert steps == STEPS
     assert seen[-1]["type"] == "path.status" and seen[-1]["status"] == "draft"
-    time.sleep(0)
 
 
 def test_moves_respect_the_prerequisite_dag(client, ai):
@@ -280,8 +327,7 @@ def test_moves_respect_the_prerequisite_dag(client, ai):
         ),
         None,
     )
-    if target is None:
-        pytest.skip("no side paper can move in this world")
+    assert target is not None, "the synthetic world always has a side paper that can move"
     k, s = target
     nid = next(n["id"] for n in p["nodes"] if n["paper_id"] == draft.pid_of(k))
     assert client.patch(f"/api/paths/{p['id']}/nodes/{nid}", json={"stage": s}).status_code == 200

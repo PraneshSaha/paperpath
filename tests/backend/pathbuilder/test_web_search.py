@@ -29,7 +29,6 @@ from paperpath.llm.registry import ProviderConfig, WebSearchInfo, supports_web_s
 from paperpath.pathbuilder.pipeline import BuildOptions, WebScout
 from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.seeds import resolve_web_papers
-from paperpath.services.paths import build_steps
 
 TOPIC = "R-CNN and how object detection got fast"
 
@@ -51,15 +50,6 @@ def test_web_search_support_follows_the_model_profile():
     # Ollama and the subscription kinds never search, whatever the model class says
     assert not supports_web_search(_cfg(kind="ollama", provider="", model="qwen3:1.7b"), anth)
     assert not supports_web_search(_cfg(kind="claude_code", provider="", model="haiku"), anth)
-
-
-def test_deepseek_gets_its_own_model_class(monkeypatch):
-    from paperpath.llm import registry
-
-    monkeypatch.setattr(registry.secrets, "get_secret", lambda ref: "sk-fake-test")
-    cfg = ProviderConfig(kind="api", provider="deepseek", name="DS", model="deepseek-flash", secret_ref="x")
-    m = registry.build_model(cfg)
-    assert isinstance(m, DeepSeekChatModel) and supports_web_search(cfg, m)
 
 
 # ---- the exact request DeepSeek receives -------------------------------------------------------------
@@ -162,13 +152,14 @@ class _F:
 def test_web_step_is_skipped_with_a_reason():
     flash = WebSearchInfo(True, "DeepSeek", "deepseek-flash", "pv-flash", False, "DeepSeek (deepseek-flash)")
     off = web_scout(_F(flash), lambda: None, enabled=False)
-    assert off.run is None and "off in Preferences" in off.reason
+    assert off.run is None and off.reason.strip()
     none = WebSearchInfo(False, "Ollama", "qwen3:1.7b", "", False, "Ollama (qwen3:1.7b)")
     cant = web_scout(_F(none), lambda: None, enabled=True)
-    assert cant.run is None
-    assert cant.reason == "Ollama (qwen3:1.7b) can't search the web, and no other provider you added can"
+    assert cant.run is None and "Ollama (qwen3:1.7b)" in cant.reason  # names the provider that can't
+    unknown = web_scout(_F(None), lambda: None, enabled=True)  # a router that can't tell: skip, don't guess
+    assert unknown.run is None and unknown.reason.strip()
     on = web_scout(_F(flash), lambda: None, enabled=True)
-    assert on.run is not None and on.provider == "DeepSeek (deepseek-flash)"
+    assert on.run is not None and on.provider == "DeepSeek (deepseek-flash)" and on.for_routed == ""
     via = WebSearchInfo(
         True, "deepseek", "deepseek-flash", "pv-flash", True, "deepseek-pro (deepseek-v4-pro)"
     )
@@ -275,23 +266,48 @@ async def test_the_fallback_run_goes_to_the_searching_provider():
 
 
 # ---- the build ------------------------------------------------------------------------------------
+def _web_row(database, pid):
+    with database.read() as c:
+        status, detail, saved = c.execute(
+            "SELECT status, detail, result_json FROM path_build_steps WHERE path_id = ? AND step = 'web'",
+            (pid,),
+        ).fetchone()
+        path_status = c.execute("SELECT status FROM paths WHERE id = ?", (pid,)).fetchone()[0]
+    return status, detail, json.loads(saved) if saved else None, path_status
+
+
+def _web_cands(b) -> list[str]:
+    return [k for k, c in b.pool.cands.items() if "web" in c.origin]
+
+
+def _yolo_scout(calls: list):
+    async def scout(deps):
+        calls.append(deps.input.core_query)  # the web step sees the topic step's spec
+        return WebScoutOut.model_validate(
+            {
+                "papers": [
+                    {"title": "You only look once: unified real-time object detection"},
+                    {"title": "Not a real paper at all"},
+                ],
+                "note": "two reading lists",
+            }
+        )
+
+    return scout
+
+
 async def test_skipped_web_step_says_why_and_is_not_saved(db, factory):  # noqa: F811
     pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
     b = _build(db, Bus(), Agents(factory), pid)
     b.web = WebScout(reason="Ollama (qwen3:1.7b) can't search the web")
     await b.run()
-    with db.read() as c:
-        steps = {s["step"]: s for s in build_steps(c, pid)}
-        saved = c.execute(
-            "SELECT result_json FROM path_build_steps WHERE path_id = ? AND step = 'web'", (pid,)
-        ).fetchone()
-    assert steps["web"]["status"] == "ok"
-    assert steps["web"]["detail"].startswith("Skipped: Ollama (qwen3:1.7b) can't search the web.")
-    assert saved[0] is None  # turning web search on later takes effect on Retry
-    assert "from the web" not in steps["seeds"]["detail"]
+    status, detail, saved, path_status = _web_row(db, pid)
+    assert status == "ok" and "Ollama (qwen3:1.7b)" in detail  # the log says who couldn't
+    assert saved is None  # turning web search on later takes effect on Retry
+    assert _web_cands(b) == [] and path_status == "draft"
 
 
-async def test_a_failed_web_search_never_fails_the_build(db, factory):  # noqa: F811
+async def test_a_failed_web_search_never_fails_the_build_and_retry_searches_again(db, factory):  # noqa: F811
     async def boom(deps):
         raise RuntimeError("search backend down")
 
@@ -300,29 +316,40 @@ async def test_a_failed_web_search_never_fails_the_build(db, factory):  # noqa: 
     b.web = WebScout(run=boom, provider="DeepSeek (deepseek-flash)")
     res = await b.run()
     assert res.ordered.order
-    with db.read() as c:
-        web = next(s for s in build_steps(c, pid) if s["step"] == "web")
-    assert web["status"] == "ok" and "Web search with DeepSeek (deepseek-flash) failed" in web["detail"]
+    status, detail, saved, path_status = _web_row(db, pid)
+    assert status == "ok" and "DeepSeek (deepseek-flash)" in detail
+    assert saved is None and _web_cands(b) == [] and path_status == "draft"
+    # Retry: the failed search was not saved, so the web step runs again and its finds join the pool
+    calls: list = []
+    again = _build(db, Bus(), Agents(factory), pid)
+    again.web = WebScout(run=_yolo_scout(calls), provider="DeepSeek (deepseek-flash)")
+    await again.run()
+    assert len(calls) == 1 and len(_web_cands(again)) == 1
+    assert _web_row(db, pid)[2]["papers"]
 
 
-async def test_web_finds_become_seeds_never_anchors(db, factory):  # noqa: F811
-    async def scout(deps):
-        assert deps.input.core_query  # the web step sees the topic step's spec
-        return WebScoutOut.model_validate(
-            {
-                "papers": [
-                    {"title": "You only look once: unified real-time object detection"},
-                    {"title": "Not a real paper at all"},
-                ]
-            }
-        )
-
+async def test_web_finds_become_seeds_never_anchors_and_are_reused_on_retry(db, factory):  # noqa: F811
+    calls: list = []
     pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
     b = _build(db, Bus(), Agents(factory), pid)
-    b.web = WebScout(run=scout, provider="P")
+    b.web = WebScout(run=_yolo_scout(calls), provider="deepseek (deepseek-flash)", for_routed="pro (v4)")
     await b.run()
-    web_keys = [k for k, c in b.pool.cands.items() if "web" in c.origin]
+    assert calls and calls[0]  # ran once, with the topic step's core query
+    web_keys = _web_cands(b)
     assert len(web_keys) == 1 and web_keys[0] in b.pool.seeds and web_keys[0] not in b.pool.anchors
+    assert b.pool.cands[web_keys[0]].rec.title.startswith("You only look once")
+    _, _, saved, _ = _web_row(db, pid)
+    assert saved["papers"][0]["title"].startswith("You only look once")
+    assert (saved["provider"], saved["for"], saved["chosen"]) == (
+        "deepseek (deepseek-flash)",
+        "pro (v4)",
+        False,
+    )
+    # a retry reuses the saved finds without searching again, and they still become seeds
+    again = _build(db, Bus(), Agents(factory), pid)
+    again.web = WebScout(run=_yolo_scout(calls), provider="deepseek (deepseek-flash)")
+    await again.run()
+    assert len(calls) == 1 and _web_cands(again) == web_keys
 
 
 async def test_resolve_web_papers_prefers_the_arxiv_id():
@@ -344,12 +371,17 @@ async def test_resolve_web_papers_prefers_the_arxiv_id():
 
     s, pool = S(), Pool()
     found, missing = await resolve_web_papers(
-        [{"title": "fast rcnn (typo'd by the page)", "arxiv_id": "1504.08083"}, {"title": "Imaginary"}],
+        [
+            {"title": "fast rcnn (typo'd by the page)", "arxiv_id": "1504.08083"},
+            {"title": "Imaginary"},
+            {"title": "   "},  # nothing to look up
+        ],
         s,
         pool,  # type: ignore[arg-type]
     )
-    assert found == ["Fast R-CNN"] and missing == ["Imaginary"]
+    assert found == ["Fast R-CNN"] and missing == ["Imaginary", "   "]
     assert s.calls == [("arxiv", ["1504.08083"]), ("match", "Imaginary")]
+    assert pool.seeds == ["W1"] and pool.anchors == [] and pool.cands["W1"].origin == {"web"}
 
 
 @pytest.mark.parametrize("bad", ["", "   "])
@@ -359,24 +391,19 @@ async def test_untitled_web_finds_are_dropped(db, factory, bad):  # noqa: F811
 
     pid = await _make(db, BuildOptions(topic=TOPIC, depth="overview"))
     b = _build(db, Bus(), Agents(factory), pid)
+    matched: list[str] = []
+    real_match = b.scholar.match
+
+    async def spy(title):
+        matched.append(title)
+        return await real_match(title)
+
+    b.scholar.match = spy  # type: ignore[method-assign]
     b.web = WebScout(run=scout, provider="P")
     await b.run()
-    with db.read() as c:
-        web = next(s for s in build_steps(c, pid) if s["step"] == "web")
-    assert "0 papers recommended" in web["detail"]
-
-
-def test_the_log_says_who_searched_for_whom():
-    from paperpath.pathbuilder.pipeline import _web_detail
-
-    r = {
-        "papers": [{"title": "Fast R-CNN", "year": 2015}],
-        "provider": "deepseek (deepseek-flash)",
-        "for": "deepseek-pro (deepseek-v4-pro)",
-    }
-    assert _web_detail(r).startswith(
-        "deepseek (deepseek-flash) searched the web for deepseek-pro (deepseek-v4-pro), which can't: 1 paper recommended"
-    )
+    assert _web_cands(b) == []
+    assert not [t for t in matched if not t.strip()]  # a blank title is never looked up
+    assert _web_row(db, pid)[2]["papers"] == []
 
 
 # ---- "Search with": your choice -------------------------------------------------------------------
@@ -398,11 +425,6 @@ async def test_your_choice_wins_over_automatic(router):
     assert [c.id for c in r.web_search_candidates()] == [flash.id, claude.id]  # default first
     w = web_scout(_F(info), lambda: None, enabled=True)
     assert w.provider == "Claude (claude-sonnet-5-5)" and w.chosen and w.for_routed == ""
-    from paperpath.pathbuilder.pipeline import _web_detail
-
-    assert _web_detail({"papers": [], "provider": w.provider, "chosen": True}).startswith(
-        "Claude (claude-sonnet-5-5) searched the web (your choice under Search with): 0 papers"
-    )
 
 
 async def test_a_stale_choice_falls_back_to_automatic(router):

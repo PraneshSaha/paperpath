@@ -149,6 +149,7 @@ async def test_branches_never_precede_their_prerequisites(result):
     for u, v in result.ordered.dag.edges:
         assert idx[u] < idx[v], (u, v)
     assert set(result.ordered.order) == set(result.selected)
+    assert len(result.ordered.order) == len(result.selected)  # each paper once
 
 
 async def test_persist_writes_draft_path(result, tmp_path):
@@ -172,13 +173,90 @@ async def test_persist_writes_draft_path(result, tmp_path):
     assert c.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-async def test_report_renders(result):
-    from paperpath.pathbuilder.report import render_report
+class _Node:
+    def __init__(self, tag: str, attrs: dict[str, str]) -> None:
+        self.tag, self.attrs, self.children, self.text = tag, attrs, [], ""
 
-    h = render_report(result, TODAY)
-    assert h.startswith("<!doctype html>") and "Quality checks" in h and "Mask R-CNN" in h
-    assert "Protein folding" in h and "Less related to this topic" in h  # rejected with a reason
-    assert "prelude to" in h
+    def all(self, tag: str) -> list[_Node]:
+        out = []
+        for ch in self.children:
+            if ch.tag == tag:
+                out.append(ch)
+            out += ch.all(tag)
+        return out
+
+    @property
+    def classes(self) -> set[str]:
+        return set(self.attrs.get("class", "").split())
+
+    def full_text(self) -> str:
+        return self.text + "".join(ch.full_text() for ch in self.children)
+
+
+def _parse(doc: str) -> _Node:
+    from html.parser import HTMLParser
+
+    root = _Node("root", {})
+    stack = [root]
+    void = {"meta", "br", "img", "link", "input", "hr"}
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            n = _Node(tag, {k: v or "" for k, v in attrs})
+            stack[-1].children.append(n)
+            if tag not in void:
+                stack.append(n)
+
+        def handle_endtag(self, tag):
+            while len(stack) > 1:
+                if stack.pop().tag == tag:
+                    break
+
+        def handle_data(self, data):
+            stack[-1].text += data
+
+    P().feed(doc)
+    return root
+
+
+async def test_report_renders_the_path_rejections_and_checks(result):
+    import dataclasses
+
+    from paperpath.pathbuilder.report import render_report
+    from paperpath.pathbuilder.whynot import reason
+
+    o, pool = result.ordered, result.pool
+    doc = _parse(render_report(result, TODAY))
+    cards = [d for d in doc.all("div") if "card" in d.classes]
+    # one card per selected paper, in reading order, branch/prelude styling where the order puts them
+    assert [c.all("b")[0].full_text() for c in cards] == [pool.cands[k].rec.title for k in o.order]
+    for card, k in zip(cards, o.order, strict=True):
+        if k not in o.branches:
+            assert card.classes == {"card"}
+            continue
+        parent = pool.cands[o.branches[k]].rec.title[:40]
+        before_parent = o.order.index(k) < o.order.index(o.branches[k])
+        assert card.classes == {"card", "prelude" if before_parent else "branch"}
+        assert any(parent in t.full_text() for t in card.all("span") if "tag" in t.classes)
+    assert any("prelude" in c.classes for c in cards)  # this world has a prelude
+    tables = doc.all("table")
+    checks, rejected = tables[0], tables[1]
+    # rejected papers: never a selected one, each with its why-not reason; the off-topic paper is there
+    rows = [[td.full_text() for td in tr.all("td")] for tr in rejected.all("tr")][1:]
+    by_title = {pool.cands[k].rec.title: k for k in pool.cands}
+    assert rows and not {r[0] for r in rows} & {pool.cands[k].rec.title for k in result.selected}
+    for title, _year, _score, why in rows:
+        assert why == reason(pool.cands[by_title[title]], pool, list(result.selected), TODAY)
+    assert "X" in {by_title[r[0]] for r in rows}
+    cells = [tr.all("td") for tr in checks.all("tr")]
+    assert cells and all("ok" in r[0].classes for r in cells)  # every check passes on this world
+    # a failing check is rendered as failed
+    broken = dataclasses.replace(
+        result, spec=result.spec.model_copy(update={"must_include": [*result.spec.must_include, "Nope"]})
+    )
+    rows = [tr.all("td") for tr in _parse(render_report(broken, TODAY)).all("table")[0].all("tr")]
+    failed = [r[1].full_text() for r in rows if "bad" in r[0].classes]
+    assert failed == ["must-include papers on the spine"]
 
 
 async def test_paths_api_reads_a_persisted_path(result, app_client):

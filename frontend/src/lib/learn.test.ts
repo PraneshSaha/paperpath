@@ -30,8 +30,26 @@ describe("heatColumns", () => {
 describe("sparkPath", () => {
   it("scales into the box and needs two points", () => {
     expect(sparkPath([5], 100, 20)).toBe("");
-    const d = sparkPath([10, 20], 100, 20);
-    expect(d).toBe("M2.0,18.0 L98.0,2.0");
+    const pts = (d: string) => d.split(" ").map((seg) => seg.slice(1).split(",").map(Number) as [number, number]);
+    const d = pts(sparkPath([10, 30, 20, 5], 100, 20));
+    expect(d).toHaveLength(4);
+    // every point stays inside the 2px padding box
+    for (const [x, y] of d) {
+      expect(x).toBeGreaterThanOrEqual(2);
+      expect(x).toBeLessThanOrEqual(98);
+      expect(y).toBeGreaterThanOrEqual(2);
+      expect(y).toBeLessThanOrEqual(18);
+    }
+    // spans the full width, left to right
+    expect(d[0][0]).toBeCloseTo(2);
+    expect(d.at(-1)![0]).toBeCloseTo(98);
+    for (let i = 1; i < d.length; i++) expect(d[i][0]).toBeGreaterThan(d[i - 1][0]);
+    // max touches the top, min the bottom (SVG y grows downwards)
+    expect(d[1][1]).toBeCloseTo(2);
+    expect(d[3][1]).toBeCloseTo(18);
+    expect(d[2][1]).toBeGreaterThan(d[1][1]);
+    // a flat series doesn't divide by zero
+    for (const [, y] of pts(sparkPath([7, 7, 7], 100, 20))) expect(Number.isFinite(y)).toBe(true);
   });
 });
 

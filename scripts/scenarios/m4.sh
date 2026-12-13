@@ -232,7 +232,10 @@ T)  # Today
     return [pc.includes("of "+t.goal+" pts") && quiz.points>=5 && /Reading/.test(lg) && /Reviews/.test(lg) && /Path finalised/.test(lg), "points "+t.points+" / goal "+t.goal+" · "+lg];'
   js 'q("[data-testid=why-goal] summary").click(); return 1;' >/dev/null; sleep 0.5
   check T3 "Why is today's goal N? explains the rule in a sentence" '
-    const d = q("[data-testid=why-goal]"); return [d.open && /median|onboarding|plateau|missed/i.test(d.innerText), norm(d.innerText).slice(0,160)];'
+    const d = q("[data-testid=why-goal]"); const t = (await api("/today")).body; const w = t.why || {};
+    // the seeded 40+ day streak is past onboarding, so a history rule set the goal; the page shows the explanation and number from the server
+    return [d.open && ["grow","plateau","ease_off"].includes(w.rule) && w.goal===t.goal && norm(d.querySelector("summary").innerText).includes(String(t.goal))
+      && norm(d.innerText).includes(norm(t.why_text)), "rule "+w.rule+" · goal "+t.goal+" · "+norm(d.innerText).slice(0,120)];'
   shot T3-today
   check T4 "heatmap: 26 weeks, coloured by points against that day's goal" '
     const cells = qa(".heat i[data-day]"); const lv = cells.map(c=>c.dataset.l); const h = (await api("/streak/heatmap")).body;
@@ -265,13 +268,14 @@ H)  # Preferences → Habit
   pick '#h-hour' "3"
   btn "Save"
   check H2 "floor, ceiling and day start are saved" '
-    await sleep(800); const s = (await api("/settings/habit")).body;
+    const s = await waitFor(async()=>{ const x = (await api("/settings/habit")).body; return x.daily_goal_floor===12 && x; }, 5000) || (await api("/settings/habit")).body;
     return [s.daily_goal_floor===12 && s.daily_goal_ceiling===90 && s.day_rollover_hour===3, JSON.stringify({floor:s.daily_goal_floor,ceil:s.daily_goal_ceiling,hour:s.day_rollover_hour})];'
   js 'const l = qa("label").find(x=>/Remind me if the goal/.test(x.innerText)); l.querySelector("input").click(); return 1;' >/dev/null; sleep 1.5
   fill 'input[aria-label="Reminder time"]' "20:30"
   btn "Save"
   check H3 "daily reminder: switched on with a time; the page says how it is shown and offers the CLI for no-tab reminders" '
-    await sleep(800); const s = (await api("/settings/habit")).body; const n = txt("[data-testid=notify-state]");
+    const s = await waitFor(async()=>{ const x = (await api("/settings/habit")).body; return x.reminder_enabled && x; }, 5000) || (await api("/settings/habit")).body;
+    const n = await waitFor(()=>/--at 20:30/.test(txt("[data-testid=notify-state]")) && txt("[data-testid=notify-state]"), 3000) || txt("[data-testid=notify-state]");
     return [s.reminder_enabled && s.reminder_time==="20:30" && /paperpath remind install --at 20:30/.test(n), n.slice(0,160)];'
   shot H3-habit
   # put the defaults back so later sections see the usual goal
