@@ -20,8 +20,8 @@
     "hash": "5e4fafae5f5fa133"
   },
   "path_intent": {
-    "version": 2,
-    "hash": "762157317947b59c"
+    "version": 3,
+    "hash": "1f13190e65687226"
   },
   "path_pedagogy": {
     "version": 3,
@@ -32,8 +32,8 @@
     "hash": "e2d092e02ab23215"
   },
   "path_web_scout": {
-    "version": 3,
-    "hash": "8c6653db2eb90697"
+    "version": 4,
+    "hash": "709a1697eda35edf"
   },
   "probe_ping": {
     "version": 4,

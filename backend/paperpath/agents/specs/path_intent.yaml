@@ -22,6 +22,9 @@ instructions:
     - If the learner chose papers, they are the anchors: describe the topic they share, and include their
       titles among the landmarks.
     - Subtopics are the threads of the field (methods, problems, families of models), not paper names.
+    - If the request has a <focus>, follow it: with a recent focus or a start year, name landmarks from
+      that period, plus at most one or two earlier papers the period builds on; with a classics focus,
+      name the established papers first.
     </rules>
 model_settings: {temperature: 0}
 retries: 3
@@ -31,13 +34,16 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 2
+    version: 3
     role: path_builder
     deps: PathBuildDeps
     output: TopicSpecOut
     fragments: [untrusted_content, json_output_discipline]
     user_template: |
       <question>{{input.question}}</question>
+      {{#if input.focus}}
+      <focus>{{input.focus}}</focus>
+      {{/if}}
       {{#if input.papers}}
       <paper_excerpt note="papers the learner chose">
       {{#each input.papers}}

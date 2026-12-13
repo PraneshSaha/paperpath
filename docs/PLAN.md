@@ -1076,6 +1076,17 @@ wording alone never drops a paper. The verdicts live on `Pool.survey_verdict`; `
 one place selection, ordering, swaps and the checks ask. Retry reuses saved verdicts (old saves are read
 as clear-survey verdicts).
 
+### Recency (2026-12-13)
+New path has **Recency** (Classics · Balanced · Recent, default Balanced) and an optional **From year** with
+"Keep 1–2 foundations from before" (on by default, only active with a year). Stored in `paths.input_json`
+(`recency`, `from_year`, `keep_foundations`), so Retry and Rebuild keep them. Selection (`select.py`):
+Classics takes two foundational picks, a frontier quota of total//8 and tilts the greedy fill up to
+`AGE_TILT` towards older papers; Recent takes one, a quota of max(2, total//4) and tilts towards newer
+ones. A From year leaves out every older paper except papers you chose and, if foundations are kept, up
+to two earlier ones (named landmarks first, by centrality). The topic and web prompts get a `<focus>`
+line saying what was asked (path_intent v3, path_web_scout v4), and the select step's log shows the
+focus and the year span picked.
+
 ### Testing rules (2026-12-13)
 Tests check behaviour and rules, not exact output: no pinned sentences, spines or snapshots unless the text is
 the contract (an external request body, a security property, an error the user must see). Each test must fail

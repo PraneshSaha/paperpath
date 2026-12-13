@@ -63,6 +63,9 @@ class NewPathIn(BaseModel):
     depth: Literal["overview", "standard", "deep"] = "standard"
     branches: bool = True
     frontier_months: Literal[12, 24, 36] = 24
+    recency: Literal["classics", "balanced", "recent"] = "balanced"
+    from_year: int | None = Field(default=None, ge=1900, le=2100)
+    keep_foundations: bool = True
 
 
 async def _import_folder(body: NewPathIn, db: Any, rt: Any) -> list[int]:
@@ -141,6 +144,9 @@ async def create(body: NewPathIn, db: DB, rt: RT) -> dict[str, Any]:
         depth=body.depth,
         branches=body.branches,
         frontier_months=body.frontier_months,
+        recency=body.recency,
+        from_year=body.from_year,
+        keep_foundations=body.keep_foundations,
     )
     async with db.write() as c:
         pid = svc.create_path(c, opts)

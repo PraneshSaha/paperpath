@@ -13,6 +13,9 @@ from paperpath.pathbuilder.score import Weights, base_score, is_frontier
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, TopicSpec
 
 REDUNDANCY = 0.20  # MMR penalty × max cosine to an already-selected paper
+AGE_TILT = 0.12  # Classics / Recent: the greedy fill adds up to this for the oldest / newest papers
+FOUNDATIONS = {"classics": 2, "balanced": 1, "recent": 1}  # foundational picks (oldest quartile)
+EARLIER = 2  # with a From year: at most this many papers from before it (if foundations are kept)
 MIN_RELEVANCE = 0.55  # off-topic guard for non-anchor picks (SPECTER2 cosine)
 MIN_RELEVANCE_CALIBRATED = 0.30  # the same guard on the per-pool 0..1 scale used for local vectors
 
@@ -32,9 +35,25 @@ def subtopic_sims(pool: Pool, subs: list[np.ndarray]) -> dict[str, np.ndarray]:
     return {k: np.array([cal(float(x)) for x in v]) for k, v in raw.items()}
 
 
+def frontier_quota(total: int, recency: str) -> int:
+    return {"classics": max(1, total // 8), "recent": max(2, total // 4)}.get(recency, max(1, total // 6))
+
+
 def select(
-    pool: Pool, spec: TopicSpec, subtopic_vecs: list[np.ndarray], w: Weights, today: date | None = None
+    pool: Pool,
+    spec: TopicSpec,
+    subtopic_vecs: list[np.ndarray],
+    w: Weights,
+    today: date | None = None,
+    *,
+    recency: str = "balanced",
+    from_year: int | None = None,
+    keep_foundations: bool = True,
 ) -> list[str]:
+    """Recency: Classics takes two foundations, a smaller frontier quota and tilts the fill to older papers;
+    Recent the reverse (one foundation, a larger frontier quota, a tilt to newer papers). A From year
+    leaves out everything older, except papers you chose and, if foundations are kept, up to EARLIER of
+    the most central earlier ones (named landmarks first)."""
     _spine_max, total = DEPTH_BUDGET[spec.depth]
     min_rel = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
     chosen: list[str] = []
@@ -52,22 +71,58 @@ def select(
     def survey(c: Any) -> bool:  # surveys and theses never compete for slots (see surveys.py)
         return pool.left_out(c.key)
 
-    for (
-        a
-    ) in pool.anchors:  # a paper you chose stays, whatever it is; a named landmark that's a survey doesn't
-        if "chosen" in pool.cands[a].origin or not survey(pool.cands[a]):
+    def early(c: Any) -> bool:  # before the From year
+        return bool(from_year and (c.rec.year or 9999) < from_year)
+
+    allowed_early = EARLIER if keep_foundations else 0
+    # a paper you chose stays, whatever it is; a named landmark that's a survey doesn't; a landmark from
+    # before the From year counts against the earlier-papers allowance
+    for a in pool.anchors:
+        c = pool.cands[a]
+        if "chosen" in c.origin:
+            take(a, "anchor (a paper you chose)")
+        elif not survey(c) and not early(c):
             take(a, "anchor (landmark paper)")
-    # foundational: oldest quartile, highest centrality
-    years = sorted(c.rec.year for c in pool.cands.values() if c.rec.year)
+    for c in sorted(
+        (
+            pool.cands[a]
+            for a in pool.anchors
+            if a not in chosen and early(pool.cands[a]) and not survey(pool.cands[a])
+        ),
+        key=lambda c: c.scores.get("centrality", 0),
+        reverse=True,
+    )[:allowed_early]:
+        take(c.key, f"anchor (landmark paper, an earlier foundation before {from_year})")
+    n_early = sum(1 for k in chosen if early(pool.cands[k]) and "chosen" not in pool.cands[k].origin)
+    # foundational: oldest quartile (of the years allowed), highest centrality
+    in_range = [c for c in pool.cands.values() if not early(c)]
+    years = sorted(c.rec.year for c in (pool.cands.values() if allowed_early else in_range) if c.rec.year)
     q1 = years[len(years) // 4] if years else 0
-    old = [
-        c
-        for c in pool.cands.values()
-        if c.rec.year and c.rec.year <= q1 and not survey(c) and c.scores["relevance"] >= min_rel
-    ]  # a foundation must still be on topic
-    if not any((pool.cands[k].rec.year or 9999) <= q1 for k in chosen) and old:
-        f = max(old, key=lambda c: c.scores["centrality"])
+    old = sorted(
+        (
+            c
+            for c in pool.cands.values()
+            if c.rec.year
+            and c.rec.year <= q1
+            and not survey(c)
+            and c.scores["relevance"] >= min_rel
+            and c.key not in chosen
+            and (not early(c) or n_early < allowed_early)
+        ),  # a foundation must still be on topic
+        key=lambda c: c.scores["centrality"],
+        reverse=True,
+    )
+    want = FOUNDATIONS.get(recency, 1)
+    have = sum(1 for k in chosen if (pool.cands[k].rec.year or 9999) <= q1)
+    for f in old:
+        if have >= want:
+            break
+        if early(f):
+            if n_early >= allowed_early:
+                continue
+            n_early += 1
         take(f.key, "foundational quota (most central of the oldest quartile)")
+        have += 1
     # web finds count: papers reading lists and syllabi recommend, that the database also finds relevant,
     # go in before the greedy fill (up to a third of the path)
     web = sorted(
@@ -78,6 +133,7 @@ def select(
             and c.key not in chosen
             and c.scores["relevance"] >= min_rel
             and not survey(c)
+            and not early(c)
             and not is_frontier(c, today)
         ),
         key=lambda c: c.score,
@@ -88,7 +144,7 @@ def select(
     # frontier quota: last 18 months, by relevance + citation velocity, only with evidence (recent.py)
     from paperpath.pathbuilder.recent import recent_evidence
 
-    quota = max(1, total // 6)
+    quota = frontier_quota(total, recency)
     frontier = sorted(
         (
             c
@@ -104,14 +160,29 @@ def select(
     )
     for c in frontier[:quota]:
         take(c.key, f"recent paper ({recent_evidence(c, today)})")
-    # greedy MMR for the rest
+    # greedy MMR for the rest, tilted towards older or newer papers by the Recency choice
+    ys = [c.rec.year for c in in_range if c.rec.year]
+    lo, hi = (min(ys), max(ys)) if ys else (0, 0)
+
+    def tilt(c: Any) -> float:
+        if recency == "balanced" or not c.rec.year or hi == lo:
+            return 0.0
+        newness = float(c.rec.year - lo) / (hi - lo)
+        return AGE_TILT * (newness if recency == "recent" else 1.0 - newness)
+
     while len(chosen) < total:
         best, best_val = None, -1e9
         for c in pool.cands.values():
-            if c.key in chosen or c.scores["relevance"] < min_rel or is_frontier(c, today) or survey(c):
+            if (
+                c.key in chosen
+                or c.scores["relevance"] < min_rel
+                or is_frontier(c, today)
+                or survey(c)
+                or early(c)
+            ):
                 continue
             c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)
-            s = base_score(c, w)
+            s = base_score(c, w) + tilt(c)
             red = max(
                 (
                     cos(c.vec, pool.cands[k].vec)

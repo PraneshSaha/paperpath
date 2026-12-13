@@ -82,6 +82,29 @@ N)  # the new-path form, before and after a model is set up
   seg "Start from" Topic
   ;;
 
+R)  # recency: Classics / Balanced / Recent and a From year, sent with the build and applied to it
+  go /paths/new; sleep 1
+  check R1 "Recency defaults to Balanced; the foundations box waits for a year" '
+    const on = qa("[aria-label=\"Recency\"] [aria-checked=true], [aria-label=\"Recency\"] [aria-pressed=true]").map(b=>norm(b.innerText));
+    const keep = qa("label").find(l=>/Keep 1–2 foundations/.test(l.innerText))?.querySelector("input");
+    return [on.join()==="Balanced" && keep?.disabled && keep?.checked, "on="+on+" keep.disabled="+keep?.disabled];'
+  fill '#topic-in' "R-CNN and how object detection got fast"
+  fill '#from-year' "1700"
+  check R2 "an impossible year says why and blocks Build" '
+    const b = qa("button").find(x=>norm(x.innerText)==="Build path"); const e = norm(q("#from-year-error")?.innerText);
+    return [b?.disabled && /1900 to \d{4}/.test(e) && q("#from-year").getAttribute("aria-invalid")==="true", "build disabled="+b?.disabled+" · "+e];'
+  fill '#from-year' "2019"
+  seg Recency Recent
+  js 'const i=qa("label").find(l=>/Keep 1–2 foundations/.test(l.innerText)).querySelector("input"); if(!i.disabled && i.checked) i.click(); return i.checked;' >/dev/null
+  shot R2-recency-form
+  btn "Build path"
+  waitJs 60 "stepOf('done')?.dataset.status==='ok'" || echo "  (build didn't finish)"
+  PR=$(pathId)
+  check R3 "the path keeps the choice, every paper is from 2019 on, and the log says what was asked" '
+    const p = (await api("/paths/'"$PR"'")).body; const ys = p.nodes.map(n=>n.year).filter(Boolean); const sel = norm(stepOf("select")?.innerText);
+    return [p.options.recency==="recent" && p.options.from_year===2019 && p.options.keep_foundations===false && ys.length>0 && Math.min(...ys)>=2019 && /from 2019 on only/.test(sel), "years "+Math.min(...ys)+"–"+Math.max(...ys)+" · "+(sel.match(/focus:[^\n]*/)||[""])[0].slice(0,120)];'
+  ;;
+
 B)  # build from a topic: the log fills in live, then Review draft
   go /paths/new; sleep 1
   fill '#topic-in' "R-CNN and how object detection got fast"

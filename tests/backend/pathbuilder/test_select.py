@@ -123,3 +123,52 @@ def test_missing_years_and_vectors_are_handled(depth):
     assert not [
         k for k in chosen if is_frontier(pool.cands[k], TODAY) and "recent" not in pool.cands[k].reason
     ]
+
+
+# ---- recency: Classics · Balanced · Recent, and a From year ----------------------------------------
+def _spread_world():
+    """30 on-topic papers, one a year from 1995 to 2024, plus vouched recent papers; two landmarks are old."""
+    cands = [cand(f"P{y}", y, 0.8 + (y % 3) * 0.02, cent=0.1 + (y % 5) * 0.05) for y in range(1995, 2025)]
+    recent = [
+        cand(f"R{i}", 2026, 0.8, cites=300, publication_date=f"2026-0{i + 1}-01", venue="NeurIPS")
+        for i in range(5)
+    ]
+    return pool_of(*cands, *recent, anchors=["P1998", "P2001", "P2015"])
+
+
+def _pick(**kw):
+    pool = _spread_world()
+    chosen = select(pool, spec("standard"), [], Weights(), TODAY, **kw)
+    return pool, chosen, [pool.cands[k].rec.year for k in chosen]
+
+
+def test_recency_moves_the_whole_path_older_or_newer_and_sizes_the_frontier():
+    from statistics import median
+
+    picks = {r: _pick(recency=r) for r in ("classics", "balanced", "recent")}
+    med = {r: median(y for y in years) for r, (_, _, years) in picks.items()}
+    assert med["classics"] < med["balanced"] < med["recent"]
+    fr = {r: sum(is_frontier(p.cands[k], TODAY) for k in ch) for r, (p, ch, _) in picks.items()}
+    assert fr["classics"] <= fr["balanced"] < fr["recent"] and fr["recent"] >= 2
+    for _, chosen, _ in picks.values():  # the landmarks stay whatever the focus, and the budget is the same
+        assert {"P1998", "P2001", "P2015"} <= set(chosen)
+        assert len(chosen) == DEPTH_BUDGET["standard"][1]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_from_year_leaves_out_older_papers_except_a_couple_of_foundations(keep):
+    pool, chosen, _ = _pick(from_year=2012, keep_foundations=keep)
+    early = [k for k in chosen if pool.cands[k].rec.year < 2012]
+    assert len(early) <= 2 if keep else not early
+    if keep:  # the landmarks the field builds on are the earlier papers it keeps
+        assert early and set(early) <= {"P1998", "P2001"}
+    assert "P2015" in chosen and len(chosen) == DEPTH_BUDGET["standard"][1]  # filled from the allowed years
+
+
+def test_a_paper_you_chose_stays_even_before_the_from_year():
+    pool = _spread_world()
+    pool.cands["P1996"].origin.add("chosen")
+    pool.anchors.append("P1996")
+    chosen = select(pool, spec(), [], Weights(), TODAY, from_year=2015, keep_foundations=False)
+    assert "P1996" in chosen
+    assert all(pool.cands[k].rec.year >= 2015 for k in chosen if k != "P1996")

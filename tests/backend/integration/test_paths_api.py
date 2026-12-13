@@ -428,3 +428,31 @@ def test_papers_the_web_recommends_make_it_into_the_path(client, ai):
         "Cascade R-CNN: Delving into high quality object detection",
     }
     assert web_finds <= titles
+
+
+def test_recency_and_from_year_are_kept_with_the_path_and_shape_the_build(client, ai, monkeypatch):
+    """Recent + From 2019 without earlier foundations: every paper is from 2019 on, the topic step's prompt
+    carried the focus, and the build log says what was asked."""
+    from paperpath.llm import dev_fakes
+
+    prompts: list[str] = []
+    real = dev_fakes.HANDLERS["TopicSpecOut"]
+    monkeypatch.setitem(dev_fakes.HANDLERS, "TopicSpecOut", lambda text: prompts.append(text) or real(text))
+    p = build(client, depth="standard", recency="recent", from_year=2019, keep_foundations=False)
+    assert p["options"]["recency"] == "recent" and p["options"]["from_year"] == 2019
+    years = [n["year"] for n in p["nodes"] if n["year"]]
+    assert years and min(years) >= 2019
+    assert "from 2019 on only" in _step(p, "select")["detail"]
+    assert prompts and all("<focus>" in t and "2019" in t for t in prompts)
+
+    plain = build(client, depth="standard")  # the default leans neither way, so older papers come back
+    assert (
+        min(n["year"] for n in plain["nodes"] if n["year"]) < 2019
+        and "focus:" not in _step(plain, "select")["detail"]
+    )
+
+
+@pytest.mark.parametrize("bad", [{"from_year": 1700}, {"from_year": "soon"}, {"recency": "newest"}])
+def test_a_bad_recency_choice_is_refused(client, ai, bad):
+    r = client.post("/api/paths", json={"topic": "R-CNN", **bad})
+    assert r.status_code == 422

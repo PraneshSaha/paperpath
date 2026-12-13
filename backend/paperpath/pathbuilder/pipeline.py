@@ -57,6 +57,9 @@ MERGE_COS = 0.85
 ABSTRACT_CHARS = 900
 
 
+Recency = Literal["classics", "balanced", "recent"]
+
+
 class BuildOptions(BaseModel):
     """What the learner asked for (stored as `paths.input_json`)."""
 
@@ -68,6 +71,24 @@ class BuildOptions(BaseModel):
     depth: Depth = "standard"
     branches: bool = True
     frontier_months: int = Field(default=24, ge=6, le=60)
+    # how old the papers should be (select.py): the default leans neither way
+    recency: Recency = "balanced"
+    from_year: int | None = Field(default=None, ge=1900, le=2100)  # only papers from this year on…
+    keep_foundations: bool = True  # …plus one or two earlier foundations the field builds on
+
+    def focus(self) -> str:
+        """The recency choice in words, for the prompts and the build log ("" for the default)."""
+        parts = []
+        if self.recency == "recent":
+            parts.append("favour recent work; keep only the older papers needed to follow it")
+        elif self.recency == "classics":
+            parts.append("favour the classic, well-established papers over the newest ones")
+        if self.from_year:
+            parts.append(
+                f"papers from {self.from_year} on"
+                + (", plus one or two earlier foundations" if self.keep_foundations else " only")
+            )
+        return "; ".join(parts)
 
 
 class StepError(RuntimeError):
@@ -304,7 +325,8 @@ class PathBuild:
         ]
         search = ScholarSearch(self.scholar, self.arxiv)
         deps = PathBuildDeps(
-            input=Input.model_validate({"question": question, "papers": listed}), services=search
+            input=Input.model_validate({"question": question, "papers": listed, "focus": o.focus()}),
+            services=search,
         )
         out: TopicSpecOut = await self.run_agent("path_intent", deps)
         spec = TopicSpec(
@@ -338,6 +360,7 @@ class PathBuild:
                     "core_query": spec.core_query,
                     "subtopics": spec.subtopics,
                     "landmarks": spec.landmarks,
+                    "focus": self.opts.focus(),
                 }
             )
         )
@@ -443,7 +466,11 @@ class PathBuild:
     # ---- 5. select ------------------------------------------------------------------------------
     async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, dict[str, Any]]:
         verdicts, check_line = await self._judge_surveys(spec)  # before selection: it decides who competes
-        chosen = select(self.pool, spec, subs, self.w, self.today)
+        o = self.opts
+        chosen = select(
+            self.pool, spec, subs, self.w, self.today,
+            recency=o.recency, from_year=o.from_year, keep_foundations=o.keep_foundations,
+        )  # fmt: skip
         if len(chosen) < 2:
             raise StepError("Too few related papers were found to make a path. Try a broader topic.")
         years = sorted(
@@ -456,6 +483,15 @@ class PathBuild:
             f"{_DEPTH_LABEL[spec.depth]} depth → {len(chosen)} papers · foundational {'✓' if found else '✗'} · "
             f"frontier (≤18 mo) {'✓' if front else '✗ none found'}"
         )
+        if o.focus():
+            years = [y for k in chosen if (y := self.pool.cands[k].rec.year)]
+            span = f"{min(years)}–{max(years)}" if years else "no years"
+            early = (
+                sum(1 for y in years if y < o.from_year) if o.from_year else 0
+            )  # how many earlier foundations were kept
+            detail += f"\nfocus: {o.focus()} → papers span {span}" + (
+                f", {early} from before {o.from_year}" if o.from_year else ""
+            )
         kept, line = self._companions(spec, chosen, verdicts)
         lines = [x for x in (check_line, line) if x]
         return detail + "".join(f"\n{x}" for x in lines), {"chosen": chosen + kept, "surveys": verdicts}

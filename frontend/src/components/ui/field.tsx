@@ -15,10 +15,20 @@ export function Field({ label, hint, children, htmlFor, className }: { label: st
 }
 
 /** Checkbox with its label on the right, vertically centred. */
-export function CheckboxField({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function CheckboxField({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+}) {
   return (
-    <label className="inline-flex items-center gap-2 self-start text-[13px]">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`inline-flex items-center gap-2 self-start text-[13px] ${disabled ? "text-muted" : ""}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       {label}
     </label>
   );

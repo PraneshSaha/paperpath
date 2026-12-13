@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STEP_ORDER, totalScore, upsertStep, type Step } from "./paths";
+import { STEP_ORDER, totalScore, upsertStep, type Step, parseFromYear } from "./paths";
 
 describe("paths helpers", () => {
   it("merges live step events in step order, replacing earlier states", () => {
@@ -25,5 +25,19 @@ describe("paths helpers", () => {
     const w = { relevance: 0.5, citations: 0.25, influence: 0, centrality: 0.125, coverage: 0.125 };
     expect(totalScore({ relevance: 1, citations: 0.8, centrality: 0, coverage: 0 }, w)).toBeCloseTo(0.7);
     expect(totalScore({ relevance: 1 }, null)).toBe(0);
+  });
+});
+
+describe("parseFromYear", () => {
+  const now = new Date("2026-12-13T12:00:00Z");
+  it("treats empty as no year, and accepts whole years up to next year", () => {
+    expect(parseFromYear("", now)).toEqual({ year: null });
+    expect(parseFromYear("  2018 ", now)).toEqual({ year: 2018 });
+    expect(parseFromYear("2027", now)).toEqual({ year: 2027 });
+  });
+  it.each(["1899", "2028", "18", "2018.5", "20 18", "soon", "-2018"])("refuses %s with a reason", (raw) => {
+    const r = parseFromYear(raw, now);
+    expect(r.year).toBeNull();
+    expect(r.error).toMatch(/1900 to 2027/);
   });
 });

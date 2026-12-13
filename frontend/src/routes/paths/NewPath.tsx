@@ -13,7 +13,7 @@ import { Pill } from "../../components/ui/pill";
 import { Toolbar } from "../../components/ui/toolbar";
 import { api } from "../../lib/api";
 import { lib } from "../../lib/library";
-import { paths, usePath, usePathAvailability, type Depth, type NewPathBody } from "../../lib/paths";
+import { parseFromYear, paths, usePath, usePathAvailability, type Depth, type NewPathBody, type Recency } from "../../lib/paths";
 import { SubscriptionPill } from "../prefs/terms";
 
 type Tab = "topic" | "papers" | "folder";
@@ -81,13 +81,17 @@ export function NewPath() {
   const [depth, setDepth] = useState<Depth>("standard");
   const [branches, setBranches] = useState(true);
   const [months, setMonths] = useState<12 | 24 | 36>(24);
+  const [recency, setRecency] = useState<Recency>("balanced");
+  const [fromYear, setFromYear] = useState("");
+  const [keepFoundations, setKeepFoundations] = useState(true);
+  const year = parseFromYear(fromYear);
   const [pathId, setPathId] = useState<string | null>(null);
 
   const create = useMutation({
     mutationFn: (body: NewPathBody) => paths.create(body),
     onSuccess: (r) => setPathId(r.id),
   });
-  const ready = av.data?.ok && !create.isPending && (tab === "topic" ? topic.trim() : tab === "papers" ? ids.length + files.length > 0 : folder.trim());
+  const ready = av.data?.ok && !create.isPending && !year.error && (tab === "topic" ? topic.trim() : tab === "papers" ? ids.length + files.length > 0 : folder.trim());
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
@@ -101,6 +105,9 @@ export function NewPath() {
       depth,
       branches,
       frontier_months: months,
+      recency,
+      from_year: year.year,
+      keep_foundations: keepFoundations,
     });
   };
 
@@ -142,6 +149,44 @@ export function NewPath() {
               ]}
             />
           </Field>
+          <Field label="Recency" hint="Which papers to favour. Recent keeps only the older papers you need to follow the new ones.">
+            <Segmented
+              label="Recency"
+              value={recency}
+              onChange={setRecency}
+              options={[
+                { value: "classics", label: "Classics" },
+                { value: "balanced", label: "Balanced" },
+                { value: "recent", label: "Recent" },
+              ]}
+            />
+          </Field>
+          <Toolbar>
+            <label className="inline-flex items-center gap-2 text-[13px]" htmlFor="from-year">
+              <span className="text-muted">From year</span>
+              <input
+                id="from-year"
+                inputMode="numeric"
+                className="w-[5.5rem]"
+                value={fromYear}
+                onChange={(e) => setFromYear(e.target.value)}
+                placeholder="any"
+                aria-invalid={!!year.error}
+                aria-describedby={year.error ? "from-year-error" : undefined}
+              />
+            </label>
+            <CheckboxField
+              label="Keep 1–2 foundations from before"
+              checked={keepFoundations}
+              onChange={setKeepFoundations}
+              disabled={year.year === null}
+            />
+            {year.error && (
+              <span id="from-year-error" role="alert" className="text-[12.5px] text-bad">
+                {year.error}
+              </span>
+            )}
+          </Toolbar>
           <Toolbar>
             <CheckboxField label="Include side branches" checked={branches} onChange={setBranches} />
             <span className="text-[12.5px] text-muted">Every path ends with an open-problems stage.</span>

@@ -143,6 +143,21 @@ export interface NewPathBody {
   depth: Depth;
   branches: boolean;
   frontier_months: 12 | 24 | 36;
+  recency?: Recency;
+  from_year?: number | null;
+  keep_foundations?: boolean;
+}
+
+export type Recency = "classics" | "balanced" | "recent";
+
+/** A From year the form can send: empty means none; otherwise a whole year from 1900 to next year. */
+export function parseFromYear(raw: string, now = new Date()): { year: number | null; error?: string } {
+  const t = raw.trim();
+  if (!t) return { year: null };
+  const y = Number(t);
+  const max = now.getFullYear() + 1;
+  if (!/^\d{4}$/.test(t) || y < 1900 || y > max) return { year: null, error: `A year from 1900 to ${max}` };
+  return { year: y };
 }
 
 export interface Candidate {
