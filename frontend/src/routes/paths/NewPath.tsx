@@ -265,6 +265,7 @@ export function BuildProgress({ id, onOpen, onAgain }: { id: string; onOpen: () 
             <Button variant="primary" onClick={onOpen}>
               Review draft path
             </Button>
+            <RebuildButton id={id} />
             <span className="text-xs text-muted">Nothing is downloaded until you finalise.</span>
           </Toolbar>
         ) : p.status === "failed" ? (
@@ -290,6 +291,19 @@ function StopRow({ jobId }: { jobId: string }) {
   );
 }
 
+/** Run every step again with the model, the topic analysis included (the same request and options). */
+function RebuildButton({ id }: { id: string }) {
+  const rebuild = useMutation({ mutationFn: () => paths.retry(id, true) });
+  return (
+    <>
+      <Button onClick={() => rebuild.mutate()} disabled={rebuild.isPending}>
+        Rebuild from scratch
+      </Button>
+      <ErrorText error={rebuild.error} />
+    </>
+  );
+}
+
 export function RetryRow({ id, error, onAgain }: { id: string; error: string | null; onAgain?: () => void }) {
   const retry = useMutation({ mutationFn: () => paths.retry(id) });
   return (
@@ -299,7 +313,8 @@ export function RetryRow({ id, error, onAgain }: { id: string; error: string | n
         <Button variant="primary" onClick={() => retry.mutate()} disabled={retry.isPending}>
           Retry
         </Button>
-        <span className="text-xs text-muted">Steps that already finished with the model are reused, so a retry is quick.</span>
+        <RebuildButton id={id} />
+        <span className="text-xs text-muted">Retry reuses the steps that finished with the model; Rebuild runs every step again.</span>
         {onAgain && (
           <Button variant="ghost" onClick={onAgain}>
             Change the request

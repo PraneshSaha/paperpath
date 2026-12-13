@@ -103,6 +103,15 @@ R)  # recency: Classics / Balanced / Recent and a From year, sent with the build
   check R3 "the path keeps the choice, every paper is from 2019 on, and the log says what was asked" '
     const p = (await api("/paths/'"$PR"'")).body; const ys = p.nodes.map(n=>n.year).filter(Boolean); const sel = norm(stepOf("select")?.innerText);
     return [p.options.recency==="recent" && p.options.from_year===2019 && p.options.keep_foundations===false && ys.length>0 && Math.min(...ys)>=2019 && /from 2019 on only/.test(sel), "years "+Math.min(...ys)+"–"+Math.max(...ys)+" · "+(sel.match(/focus:[^\n]*/)||[""])[0].slice(0,120)];'
+  before=$(sql "select count(*) from agent_runs where agent='path_intent'")
+  btn "Rebuild from scratch"
+  sleep 1
+  waitJs 60 "stepOf('done')?.dataset.status==='ok'" || echo "  (rebuild didn't finish)"
+  sleep 1
+  after=$(sql "select count(*) from agent_runs where agent='path_intent'")
+  st=$(sql "select status from paths where id='$PR'")
+  opts=$(sql "select json_extract(input_json,'$.from_year') from paths where id='$PR'")
+  shcheck R4 "Rebuild on the build page asks the model for the topic again, keeps the options, ends as a draft" $([ "$after" -gt "$before" ] && [ "$st" = draft ] && [ "$opts" = 2019 ] && echo 1 || echo 0) "intent runs $before → $after · status $st · from_year $opts"
   ;;
 
 S)  # shape: one method gets its story, a field gets a map with families to go deeper into
