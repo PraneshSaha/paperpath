@@ -46,6 +46,19 @@ class Pool:
     # local (non-SPECTER2) vectors bunch their cosines near the top: rescale them per pool (score/select)
     calibrate: bool = False
     companions: set[str] = field(default_factory=set)  # in-depth surveys kept as optional overviews
+    # the survey check's answer for papers it read: key -> it is a survey. Unread papers go by the rules.
+    survey_verdict: dict[str, bool] = field(default_factory=dict)
+
+    def is_survey(self, k: str) -> bool:
+        from paperpath.pathbuilder.surveys import is_survey
+
+        return self.survey_verdict[k] if k in self.survey_verdict else is_survey(self.cands[k].rec)
+
+    def left_out(self, k: str) -> bool:
+        """Never picked automatically (still in the pool, and addable by hand): surveys and theses."""
+        from paperpath.pathbuilder.surveys import is_thesis
+
+        return self.is_survey(k) or is_thesis(self.cands[k].rec)
 
     def canon(self, k: str) -> str:
         return self.alias.get(k, k)

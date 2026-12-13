@@ -1,5 +1,12 @@
 """Surveys: left out of a path by default, with one exception.
 
+Who decides what is a survey: rules only for the clear cases (the source says it's a review, or the title
+plainly calls it one: "A survey of …", "…: a review"). Anything less clear (a title word like "overview",
+an abstract that "reviews" something) only flags the paper, and the survey check reads it and says whether
+it's a primary paper, a survey that lists papers, or an in-depth one. Wording is a poor judge: "we review
+the shortcomings of region proposals and propose …" is a primary paper.
+
+
 Most surveys list papers, and they score well for structural reasons: they are heavily cited, their
 abstracts mention every subtopic, and the expand step looks for them. So selection skips them, and
 ordering never puts one on the spine. The exception is an in-depth survey that teaches the field
@@ -14,6 +21,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
+# the title plainly says what it is: at the start, after a colon or dash, or "survey of/on"
+CLEAR_TITLE = re.compile(
+    r"^(?:an? |the )?(?:(?:comprehensive|systematic|brief|short|gentle|critical) )?"
+    r"(?:survey|review|tutorial|primer)\b|"
+    r"[:–—-]\s*(?:an? |the )?(?:(?:comprehensive|systematic|brief|short|gentle|critical) )?"
+    r"(?:survey|review|tutorial|primer)\b|\b(?:survey|review) (?:of|on)\b",
+    re.I,
+)
+# looser: any of these words in a title only flags the paper for the check
 SURVEY_TITLE = re.compile(
     r"\b(survey|review|overview|tutorial|primer)\b|[-–—:]\s*(?:the )?state[- ]of[- ]the[- ]art\b|"
     r"\bthe state of the art$",
@@ -38,7 +54,8 @@ CATALOGUE = re.compile(
     r"\b(we (?:categori[sz]e|classify|review|summari[sz]e)|taxonomy|more than \d+|over \d+ (?:papers|methods|works))",
     re.I,
 )
-CANDIDATES = 4  # surveys sent to the in-depth check
+CANDIDATES = 4  # clear surveys sent to the check (for in-depth companions)
+UNCLEAR = 8  # flagged papers the check decides about
 CAP = {"overview": 1, "standard": 1, "deep": 2}
 
 
@@ -52,16 +69,26 @@ def is_thesis(rec: Any) -> bool:
     )
 
 
-def left_out(rec: Any) -> bool:
-    """Never picked automatically (still in the pool, and addable by hand)."""
-    return is_survey(rec) or is_thesis(rec)
-
-
 def is_survey(rec: Any) -> bool:
-    """From the source's type, the title, or how the abstract's opening describes the paper."""
-    if getattr(rec, "work_type", None) == "review" or SURVEY_TITLE.search(rec.title or ""):
-        return True
-    return bool(SURVEY_ABSTRACT.search((rec.abstract or "")[:400]))
+    """A survey by the rules alone: the source's type, or a title that plainly says so."""
+    return getattr(rec, "work_type", None) == "review" or bool(CLEAR_TITLE.search(rec.title or ""))
+
+
+def flagged(rec: Any) -> str | None:
+    """Why a paper that isn't clearly a survey might be one (for the check to decide), or None."""
+    if is_survey(rec):
+        return None
+    if m := SURVEY_TITLE.search(rec.title or ""):
+        return f'title says "{m.group(0).strip(" :-–—").lower()}"'
+    if m := SURVEY_ABSTRACT.search((rec.abstract or "")[:400]):
+        return f'abstract opens "{m.group(0).lower()}"'
+    return None
+
+
+def why_survey(rec: Any) -> str:
+    if getattr(rec, "work_type", None) == "review":
+        return "the source lists it as a review"
+    return "the title says it's a survey"
 
 
 def signals(c: Any) -> list[str]:

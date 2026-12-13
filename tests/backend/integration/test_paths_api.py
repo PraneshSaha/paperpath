@@ -372,6 +372,54 @@ def test_surveys_and_theses_stay_off_the_path_unless_a_survey_teaches_in_depth(c
     assert "Region-based object detection with deep convolutional networks" not in nodes
 
 
+CASCADE = "Cascade R-CNN: Delving into high quality object detection"  # primary, but opens like a survey
+LIST_SURVEY = "Object detection in 20 years: A survey"
+
+
+def _judge(monkeypatch, kind):
+    """The dev model's survey check answers `kind` for every paper (or fails, for kind=None)."""
+    import re as _re
+
+    from paperpath.llm import dev_fakes
+
+    shown: list[str] = []
+
+    def judge(text):
+        if kind is None:
+            raise RuntimeError("the survey check went away")
+        blocks = _re.findall(r"<survey n=(\d+)>\s*(.*?) \(", text, _re.S)
+        shown.extend(t for _, t in blocks)
+        return {"checks": [{"paper": int(n), "kind": kind, "reason": "test"} for n, _ in blocks]}
+
+    monkeypatch.setitem(dev_fakes.HANDLERS, "SurveyChecks", judge)
+    return shown
+
+
+def _step(p, step):
+    return next(s for s in p["steps"] if s["step"] == step)
+
+
+@pytest.mark.parametrize("kind", ["primary", "list"])
+def test_the_survey_check_not_the_wording_decides_what_is_a_survey(client, ai, monkeypatch, kind):
+    """Survey-like wording only sends a paper to the check, and the verdict decides whether it competes. A
+    survey the source or the title plainly names stays off the path whatever the check says."""
+    shown = _judge(monkeypatch, kind)
+    p = build(client, depth="standard")
+    titles = {n["title"] for n in p["nodes"]}
+    assert CASCADE in shown and LIST_SURVEY in shown and "Fast R-CNN" not in shown
+    assert (CASCADE in titles) == (kind == "primary")  # a strong paper: it's picked unless judged a survey
+    assert LIST_SURVEY not in titles
+
+
+def test_without_the_survey_check_wording_alone_never_drops_a_paper(client, ai, monkeypatch):
+    _judge(monkeypatch, None)
+    p = build(client, depth="standard")
+    titles = {n["title"] for n in p["nodes"]}
+    assert p["status"] == "draft" and CASCADE in titles  # flagged by wording only: kept as a primary paper
+    assert "Deep learning for generic object detection: A survey" not in titles  # no verdict, no overview
+    assert "survey check failed" in _step(p, "select")["detail"]
+
+
 def test_papers_the_web_recommends_make_it_into_the_path(client, ai):
     p = build(client, depth="standard")
     titles = {n["title"] for n in p["nodes"]}

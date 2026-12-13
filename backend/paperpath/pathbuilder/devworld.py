@@ -153,7 +153,9 @@ WORLD: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
         2018,
         ["A6", "A5", "A4"],
         6000,
-        f"A cascade of detectors trained with rising IoU thresholds for high quality {DET}.",
+        # opens like a survey on purpose: only the survey check can tell it's a primary paper
+        f"This paper reviews why a single IoU threshold limits {DET} and proposes a cascade of detectors "
+        "trained with rising IoU thresholds.",
         None,
     ),
     "C1": (

@@ -54,15 +54,18 @@ class WebScoutOut(BaseModel):
 
 
 class SurveyCheck(BaseModel):
-    survey: int = Field(description="The survey's number in the list")
-    in_depth: bool = Field(description="True only if it teaches the field in depth, not if it lists papers")
+    paper: int = Field(description="The paper's number in the list")
+    kind: Literal["primary", "list", "in_depth"] = Field(
+        description="primary: it presents its own method or results; list: a survey that mostly lists "
+        "papers; in_depth: a survey that teaches the field"
+    )
     reason: str = Field(default="", description="A few words: what made you decide")
 
 
 class SurveyChecks(BaseModel):
-    """Survey check: which surveys teach the field in depth (kept as companion overviews)."""
+    """Survey check: which papers are surveys at all, and which surveys teach the field in depth."""
 
-    checks: list[SurveyCheck] = Field(default=[], max_length=8)
+    checks: list[SurveyCheck] = Field(default=[], max_length=12)
 
 
 class TopicSpecOut(BaseModel):

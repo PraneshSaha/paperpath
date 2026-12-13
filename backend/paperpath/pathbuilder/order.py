@@ -83,12 +83,10 @@ def _best_chain(g: nx.DiGraph, pool: Pool, src: str, dst: str, max_inner: int) -
 
 def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tuple[str, str]] = ()) -> Ordered:
     spine_max, _ = DEPTH_BUDGET[spec.depth]
-    from paperpath.pathbuilder.surveys import is_survey
-
     extra = list(extra)  # used twice below
     dag, removed = prereq_dag(pool, selected, extra)
     yr = {k: _year(pool, k) for k in selected}
-    off = {k for k in selected if k in pool.companions or is_survey(pool.cands[k].rec)}
+    off = {k for k in selected if k in pool.companions or pool.is_survey(k)}
     # the spine never runs through a survey. Its DAG is reduced without them: reducing first and dropping
     # them after would lose a direct edge that only looked redundant because a survey sat in between
     sdag = prereq_dag(pool, [k for k in selected if k not in off], extra)[0] if off else dag

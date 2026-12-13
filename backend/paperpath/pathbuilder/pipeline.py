@@ -35,7 +35,6 @@ from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
 from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
 from paperpath.pathbuilder.source import Scholar
-from paperpath.pathbuilder.surveys import left_out
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
 STEPS: list[tuple[str, str]] = [
@@ -443,6 +442,7 @@ class PathBuild:
 
     # ---- 5. select ------------------------------------------------------------------------------
     async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, dict[str, Any]]:
+        verdicts, check_line = await self._judge_surveys(spec)  # before selection: it decides who competes
         chosen = select(self.pool, spec, subs, self.w, self.today)
         if len(chosen) < 2:
             raise StepError("Too few related papers were found to make a path. Try a broader topic.")
@@ -456,43 +456,70 @@ class PathBuild:
             f"{_DEPTH_LABEL[spec.depth]} depth → {len(chosen)} papers · foundational {'✓' if found else '✗'} · "
             f"frontier (≤18 mo) {'✓' if front else '✗ none found'}"
         )
-        kept, line, verdicts = await self._surveys(spec, chosen)
-        return detail + (f"\n{line}" if line else ""), {"chosen": chosen + kept, "surveys": verdicts}
+        kept, line = self._companions(spec, chosen, verdicts)
+        lines = [x for x in (check_line, line) if x]
+        return detail + "".join(f"\n{x}" for x in lines), {"chosen": chosen + kept, "surveys": verdicts}
 
-    async def _surveys(
-        self, spec: TopicSpec, chosen: list[str]
-    ) -> tuple[list[str], str, dict[str, dict[str, Any]]]:
-        """Surveys stay out unless one teaches the field in depth (surveys.py). Never fails the build."""
-        from paperpath.pathbuilder.surveys import CANDIDATES, CAP, is_survey, signals
-
+    def _relevant(self, pick: Any, n: int) -> list[Any]:
         cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
-        found = sorted(
-            (
-                c
-                for c in self.pool.cands.values()
-                if is_survey(c.rec) and c.scores.get("relevance", 0) >= cut and c.key not in chosen
-            ),
-            key=lambda c: c.score,
-            reverse=True,
-        )
-        if not found:
-            return [], "", {}
-        top = found[:CANDIDATES]
+        found = [c for c in self.pool.cands.values() if pick(c.rec) and c.scores.get("relevance", 0) >= cut]
+        return sorted(found, key=lambda c: c.score, reverse=True)[:n]
+
+    async def _judge_surveys(self, spec: TopicSpec) -> tuple[dict[str, dict[str, Any]], str]:
+        """The survey check reads the clear surveys (for in-depth ones) and the flagged papers (are they
+        surveys at all?). Its verdicts go on the pool before selection. Never fails the build: without the
+        check, clear surveys stay out and flagged papers are treated as primary papers."""
+        from paperpath.pathbuilder.surveys import CANDIDATES, UNCLEAR, flagged, is_survey, why_survey
+
+        clear = self._relevant(is_survey, CANDIDATES)
+        unclear = self._relevant(flagged, UNCLEAR)
+        if not clear and not unclear:
+            return {}, ""
+        top = clear + unclear
         saved = (self.saved.get("select") or {}).get("surveys") or {}
         if all(c.key in saved for c in top):  # a retry: reuse the earlier check
-            verdicts: dict[str, dict[str, Any]] = {c.key: saved[c.key] for c in top}
+            verdicts: dict[str, dict[str, Any]] = {c.key: _verdict(saved[c.key]) for c in top}
         else:
-            checked = await self._check_surveys(spec, top)
+            reasons = {c.key: why_survey(c.rec) for c in clear} | {
+                c.key: flagged(c.rec) or "" for c in unclear
+            }
+            checked = await self._check_surveys(spec, top, reasons)
             if checked is None:
-                return [], f"surveys: {len(found)} found · none kept (the in-depth check failed)", {}
+                for c in unclear:
+                    self.pool.survey_verdict[c.key] = False
+                return {}, (
+                    f"survey check failed: {len(clear)} clear surveys left out; "
+                    f"{len(unclear)} papers with survey-like wording kept as primary papers"
+                )
             verdicts = checked
+        for c in clear:
+            self.pool.survey_verdict[c.key] = True  # the rules decide these; the check only grades depth
+        primary = []
+        for c in unclear:
+            self.pool.survey_verdict[c.key] = verdicts[c.key]["kind"] != "primary"
+            if not self.pool.survey_verdict[c.key]:
+                primary.append(c.rec.title)
+        line = f"survey check: read {len(top)} ({len(clear)} clear surveys, {len(unclear)} with survey-like wording)"
+        if unclear:
+            line += f" · {len(primary)} of the {len(unclear)} are primary papers and can be picked"
+        return verdicts, line
+
+    def _companions(
+        self, spec: TopicSpec, chosen: list[str], verdicts: dict[str, dict[str, Any]]
+    ) -> tuple[list[str], str]:
+        """Surveys stay out unless one teaches the field in depth: then it joins as an optional overview."""
+        from paperpath.pathbuilder.surveys import CAP, signals
+
+        found = [k for k, v in verdicts.items() if v["kind"] != "primary" and k not in chosen]
+        if not found:
+            return [], ""
         kept: list[str] = []
         notes: list[str] = []
-        for c in top:
-            v = verdicts.get(c.key) or {}
-            if v.get("in_depth") and len(kept) < CAP[spec.depth]:
-                kept.append(c.key)
-                self.pool.companions.add(c.key)
+        for k in sorted(found, key=lambda k: self.pool.cands[k].score, reverse=True):
+            c, v = self.pool.cands[k], verdicts[k]
+            if v["kind"] == "in_depth" and len(kept) < CAP[spec.depth]:
+                kept.append(k)
+                self.pool.companions.add(k)
                 why = "; ".join([*signals(c), v.get("reason", "").strip()][:3]).strip("; ")
                 c.reason = f"companion overview (an in-depth survey): {v.get('reason', '').strip()}"
                 notes.append(f"kept “{c.rec.title}” as an optional overview ({why})")
@@ -500,9 +527,11 @@ class PathBuild:
         parts = [f"surveys: {len(found)} found", *notes]
         if left:
             parts.append(f"left out {left} (they list papers more than they teach)")
-        return kept, " · ".join(parts), verdicts
+        return kept, " · ".join(parts)
 
-    async def _check_surveys(self, spec: TopicSpec, top: list[Any]) -> dict[str, dict[str, Any]] | None:
+    async def _check_surveys(
+        self, spec: TopicSpec, top: list[Any], reasons: dict[str, str]
+    ) -> dict[str, dict[str, Any]] | None:
         from paperpath.agents.outputs import SurveyChecks
         from paperpath.pathbuilder.surveys import signals
 
@@ -512,6 +541,7 @@ class PathBuild:
                 "title": c.rec.title,
                 "year": c.rec.year,
                 "citations": c.rec.citation_count or 0,
+                "flagged": reasons[c.key],
                 "signals": "; ".join(signals(c)) or "none",
                 "abstract": (c.rec.abstract or "")[:900],
             }
@@ -527,11 +557,12 @@ class PathBuild:
             )
         except Exception:  # the check is a nicety: without it, no survey joins
             return None
-        by_n = {ch.survey: ch for ch in out.checks}
+        by_n = {ch.paper: ch for ch in out.checks}
+        # a paper the model skipped: a clear survey stays a list of papers; a flagged one stays primary
         return {
-            c.key: {"in_depth": bool(by_n[i].in_depth), "reason": by_n[i].reason}
+            c.key: {"kind": by_n[i].kind, "reason": by_n[i].reason}
             if i in by_n
-            else {"in_depth": False, "reason": "not checked"}
+            else {"kind": "list" if reasons[c.key] in _CLEAR_REASONS else "primary", "reason": "not checked"}
             for i, c in enumerate(top, 1)
         }
 
@@ -661,7 +692,7 @@ class PathBuild:
             if k not in s
             and c.scores.get("relevance", 0) >= cut
             and not is_frontier(c, self.today)
-            and not left_out(c.rec)  # a swap can't bring a survey or thesis back in
+            and not self.pool.left_out(k)  # a swap can't bring a survey or thesis back in
         ]
         return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
 
@@ -896,3 +927,13 @@ def _explain(step: str, e: BaseException) -> str:
 
 
 __all__ = ["DEPTH_BUDGET", "STEPS", "BuildOptions", "PathBuild", "StepError"]
+
+
+_CLEAR_REASONS = ("the source lists it as a review", "the title says it's a survey")
+
+
+def _verdict(v: dict[str, Any]) -> dict[str, Any]:
+    """A saved verdict; builds from before 2026-12-13 saved {"in_depth": bool} for surveys only."""
+    if "kind" in v:
+        return v
+    return {"kind": "in_depth" if v.get("in_depth") else "list", "reason": v.get("reason", "")}

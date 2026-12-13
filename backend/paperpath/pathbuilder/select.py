@@ -49,10 +49,8 @@ def select(
         if k in sims:
             covered = np.maximum(covered, sims[k])
 
-    from paperpath.pathbuilder.surveys import left_out
-
     def survey(c: Any) -> bool:  # surveys and theses never compete for slots (see surveys.py)
-        return left_out(c.rec)
+        return pool.left_out(c.key)
 
     for (
         a

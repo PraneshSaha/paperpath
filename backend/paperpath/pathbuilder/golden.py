@@ -186,9 +186,7 @@ def invariants(res: BuildResult, today: date) -> list[tuple[str, bool, str]]:
         if k not in pool.anchors and pool.cands[k].scores.get("relevance", 1.0) < MIN_RELEVANCE_CALIBRATED
     ]
     out.append(("no off-topic paper on the spine", not off, f"off-topic: {off}" if off else "none"))
-    from paperpath.pathbuilder.surveys import is_survey
-
-    sv = [pool.cands[k].rec.title for k in o.spine if is_survey(pool.cands[k].rec)]
+    sv = [pool.cands[k].rec.title for k in o.spine if pool.is_survey(k)]
     out.append(("no survey on the spine", not sv, f"surveys: {sv}" if sv else "none"))
     return out
 

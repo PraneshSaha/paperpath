@@ -1060,8 +1060,21 @@ step asks for primary papers and at most one in-depth survey.
   24+ a year for its age. If none qualifies, the slot stays empty. The invariant is now "≥1 frontier paper
   when one qualifies".
 - **Surveys are also recognised from the abstract's opening** ("this paper reviews…", "in this survey…"),
-  and from titles ending "– the state of the art".
+  and from titles ending "– the state of the art". (Superseded on 2026-12-13: wording now only flags a
+  paper for the model, see below.)
 - **Citation count and citations per year** go to the survey check as signals.
+
+### Who decides what is a survey (2026-12-13)
+Rules decide only the clear cases: the source's type (`review`) or a title that plainly says so ("A survey
+of …", "…: a review", "survey on …"). Anything less clear (a title word like "overview", an abstract that
+opens "this paper reviews…") only **flags** the paper. `path_survey_check` (v2) now runs *before*
+selection and reads the top clear surveys (up to 4, for depth) and the top flagged papers (up to 8), and
+answers per paper: `primary` (it competes like any other paper), `list` (left out) or `in_depth` (left
+out of selection, may join as the optional overview). Clear surveys stay out whatever it says. If the
+check fails, clear surveys stay out, flagged papers are treated as primary, and no overview joins:
+wording alone never drops a paper. The verdicts live on `Pool.survey_verdict`; `Pool.left_out()` is the
+one place selection, ordering, swaps and the checks ask. Retry reuses saved verdicts (old saves are read
+as clear-survey verdicts).
 
 ### Testing rules (2026-12-13)
 Tests check behaviour and rules, not exact output: no pinned sentences, spines or snapshots unless the text is

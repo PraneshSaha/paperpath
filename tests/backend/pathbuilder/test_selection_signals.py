@@ -10,7 +10,7 @@ import pytest
 from paperpath.ingest.records import PaperRecord
 from paperpath.pathbuilder.recent import RECENT_RATE, cites_per_year, recent_evidence, top_venue
 from paperpath.pathbuilder.score import months_since
-from paperpath.pathbuilder.surveys import is_survey
+from paperpath.pathbuilder.surveys import flagged, is_survey
 
 TODAY = date(2026, 12, 12)
 
@@ -19,18 +19,26 @@ def cand(rec: PaperRecord, origin: tuple[str, ...] = ()) -> SimpleNamespace:
     return SimpleNamespace(rec=rec, origin=set(origin))
 
 
-def test_a_survey_is_recognised_from_its_abstract_when_the_title_hides_it():
-    hidden = PaperRecord(
-        title="Deep RL for robot control", abstract="This paper reviews recent progress in deep RL."
-    )
-    primary = PaperRecord(
-        title="Deep RL for robot control", abstract="We propose a new off-policy algorithm."
-    )
-    assert is_survey(hidden) and not is_survey(primary)
-    assert is_survey(
-        PaperRecord(title="Deep Reinforcement Learning for Robotic Manipulation-The state of the art")
-    )
-    assert not is_survey(PaperRecord(title="Scaling policies achieves state-of-the-art grasping"))
+@pytest.mark.parametrize(
+    ("title", "work_type", "survey", "sent_to_check"),
+    [
+        ("A survey of deep object detection", None, True, False),  # the title says it plainly
+        ("Deep Reinforcement Learning for Robotic Manipulation: A Review", None, True, False),
+        ("Object detection in 20 years: A survey", None, True, False),
+        ("Robot learning from demonstration", "review", True, False),  # the source says so
+        ("Region proposals: an overview and a faster method", None, False, True),  # a word, not a verdict
+        ("Deep RL for manipulation - the state of the art", None, False, True),
+        ("Scaling policies achieves state-of-the-art grasping", None, False, False),
+        ("Fast R-CNN", None, False, False),
+    ],
+)
+def test_rules_decide_only_clear_surveys_and_flag_the_rest_for_the_check(
+    title, work_type, survey, sent_to_check
+):
+    rec = PaperRecord(title=title, work_type=work_type)
+    assert is_survey(rec) == survey
+    assert bool(flagged(rec)) == sent_to_check
+    assert not (is_survey(rec) and flagged(rec))  # a paper is decided or flagged, never both
 
 
 def test_top_venue_reads_every_place_a_paper_appeared():
@@ -127,8 +135,9 @@ def test_rss_is_not_matched_outside_robotics(venue):
         "A systematic survey of graph neural networks for chemistry.",
     ],
 )
-def test_a_survey_abstract_is_recognised(abstract):
-    assert is_survey(PaperRecord(title="Deep things", abstract=abstract))
+def test_a_survey_like_abstract_sends_the_paper_to_the_check_without_deciding(abstract):
+    rec = PaperRecord(title="Deep things", abstract=abstract)
+    assert not is_survey(rec) and "abstract opens" in (flagged(rec) or "")
 
 
 @pytest.mark.parametrize(
@@ -140,8 +149,9 @@ def test_a_survey_abstract_is_recognised(abstract):
         "x" * 400 + " In this survey we compare methods.",  # beyond the opening: not how it describes itself
     ],
 )
-def test_a_primary_paper_that_mentions_related_work_is_not_a_survey(abstract):
-    assert not is_survey(PaperRecord(title="Fast detection", abstract=abstract))
+def test_a_primary_paper_that_mentions_related_work_is_not_even_sent_to_the_check(abstract):
+    rec = PaperRecord(title="Fast detection", abstract=abstract)
+    assert not is_survey(rec) and flagged(rec) is None
 
 
 def test_a_primary_paper_that_reviews_existing_methods_in_passing_is_not_a_survey():
@@ -150,4 +160,4 @@ def test_a_primary_paper_that_reviews_existing_methods_in_passing_is_not_a_surve
         abstract="We propose an anchor-free detector. We review existing anchor-based methods and show "
         "where they fail, then introduce a centre-ness branch that fixes it.",
     )
-    assert not is_survey(rec)
+    assert not is_survey(rec) and flagged(rec) is None
