@@ -115,6 +115,18 @@ async def test_a_retry_after_of_hours_fails_now_instead_of_sleeping():
     with pytest.raises(HttpError) as e:
         await h.get_json("https://api.openalex.org/works", ttl_s=0)
     assert e.value.status == 429 and sleeps == []
+    # the build log and messages give the service's own wait, not "a few minutes" (seen live)
+    from paperpath.ingest.http import unreachable_message, when_to_retry
+    from paperpath.pathbuilder.pipeline import _explain
+
+    assert when_to_retry(e.value) == "in about 19 hours"
+    assert "in about 19 hours" in unreachable_message("OpenAlex", e.value)
+    log = _explain("seeds", e.value)
+    assert "api.openalex.org" in log and "daily limit" in log and "in about 19 hours" in log
+    assert when_to_retry(HttpError(429, "https://api.openalex.org/works", "", 30.0)) == "in a few minutes"
+    assert (
+        when_to_retry(HttpError(429, "https://api.openalex.org/works", "", 3000.0)) == "in about 50 minutes"
+    )
 
 
 async def test_429_gets_a_longer_budget_and_reports_retries():

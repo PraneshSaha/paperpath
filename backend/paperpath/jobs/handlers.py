@@ -98,8 +98,8 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
 
 
 GO_AHEAD = (
-    "Go ahead: search the web now with your web search tool, then reply with only the JSON object "
-    "described in your instructions."
+    "Go ahead: call your web search tool now. Writing a search as text (like <tool_search>...</tool_search>) "
+    "doesn't run it. When you have searched, reply with only the JSON object described in your instructions."
 )
 
 
@@ -127,10 +127,10 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
         return await factory.run("path_web_scout", deps, web_search=True, **extra)
 
     async def run(deps: Any) -> Any:
-        """One retry when the answer has no paper list. A model sometimes only announces the search and
-        stops ("I'll search for reading lists…", seen live on deepseek-flash, twice in a row when asked
-        afresh), so the retry continues that exchange and tells it to go ahead. The second failure names
-        what it said, for the build log."""
+        """Up to two more tries when the answer has no paper list. A model sometimes only announces the
+        search, or writes one as text (<tool_search>…</tool_search>), and stops (seen live on deepseek-flash).
+        The first retry continues that exchange and tells it to call the tool; the second starts afresh.
+        The last failure names what it said, for the build log."""
         import re
 
         from paperpath.agents.outputs import parse_web_scout
@@ -144,9 +144,13 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
             text = str((await once(deps, go_on)).output or "")
         try:
             return parse_web_scout(text)
+        except ValueError:  # seen live: still a search written as text after the nudge; a fresh start
+            text = str((await once(deps)).output or "")  # often searches (each miss takes about a second)
+        try:
+            return parse_web_scout(text)
         except ValueError as e:
             said = re.sub(r"\s+", " ", text).strip()[:140] or "nothing"
-            raise ValueError(f"{e}, twice (the second reply began: {said!r})") from None
+            raise ValueError(f"{e}, three times (the last reply began: {said!r})") from None
 
     if info.chosen:  # picked under "Search with": say so, not that the routed provider can't search
         return WebScout(run=run, provider=who, chosen=True)

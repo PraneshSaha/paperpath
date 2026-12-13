@@ -1007,10 +1007,15 @@ def _stage_of(o: Ordered) -> dict[str, int]:
 
 def _explain(step: str, e: BaseException) -> str:
     """One sentence for the build log. Provider and HTTP errors already read as sentences."""
-    from paperpath.ingest.http import HttpError
+    from paperpath.ingest.http import HttpError, when_to_retry
 
     if isinstance(e, HttpError):
-        return f"{e.host} answered {e.status}. Results so far are cached; retry in a few minutes."
+        if e.status == 429 and (e.retry_after_s or 0) >= 15 * 60:
+            return (
+                f"{e.host} won't take more requests from this network for now (its daily limit is used up). "
+                f"Results so far are cached; retry {when_to_retry(e)}."
+            )
+        return f"{e.host} answered {e.status}. Results so far are cached; retry {when_to_retry(e)}."
     name = type(e).__name__
     if name in ("JobCancelled", "CancelledError"):
         return "Stopped. Retry picks up from the last finished step."

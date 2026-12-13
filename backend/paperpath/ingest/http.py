@@ -82,10 +82,22 @@ MAX_RETRY_AFTER_S = 120.0  # a longer Retry-After fails the request instead of s
 
 
 class HttpError(RuntimeError):
-    def __init__(self, status: int, url: str, body: str = "") -> None:
+    def __init__(self, status: int, url: str, body: str = "", retry_after_s: float | None = None) -> None:
         super().__init__(f"HTTP {status} for {url}: {body[:200]}")
         self.status = status
         self.host = urlsplit(url).hostname or ""
+        self.retry_after_s = retry_after_s  # how long the service asked us to wait, when it said
+
+
+def when_to_retry(e: BaseException) -> str:
+    """'in a few minutes', or the service's own wait when it gave a long one (seen live: OpenAlex's keyless
+    daily budget ran out and asked for 59,743 s, while the log said "a few minutes")."""
+    s = getattr(e, "retry_after_s", None)
+    if not s or s < 15 * 60:
+        return "in a few minutes"
+    if s < 90 * 60:
+        return f"in about {round(s / 60)} minutes"
+    return f"in about {round(s / 3600)} hours"
 
 
 def unreachable_message(source: str, e: BaseException) -> str:
@@ -96,7 +108,7 @@ def unreachable_message(source: str, e: BaseException) -> str:
             f"{source} refused the request (it may be limiting requests from this computer). Try again later."
         )
     if status == 429:
-        return f"{source} is limiting requests right now. Try again in a few minutes."
+        return f"{source} is limiting requests right now. Try again {when_to_retry(e)}."
     if isinstance(status, int) and status >= 500:
         return f"{source} is having trouble right now. Try again in a moment."
     if isinstance(e, HttpError):
@@ -270,7 +282,7 @@ class ScholarlyHttp:
                 if retry_after and retry_after.isdigit() and float(retry_after) > MAX_RETRY_AFTER_S:
                     # e.g. OpenAlex's keyless daily budget: "come back in 19 hours". Waiting would hold the
                     # job worker for that long, so give up now; the caller reports it in a sentence.
-                    raise HttpError(status, url, f"retry-after {retry_after}s: {r.text}")
+                    raise HttpError(status, url, f"retry-after {retry_after}s: {r.text}", float(retry_after))
             attempt += 1
             self.stats["retries"] += 1
             delay = float(retry_after) if retry_after and retry_after.isdigit() else min(60.0, 2.0**attempt)

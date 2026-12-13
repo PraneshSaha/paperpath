@@ -535,12 +535,18 @@ async def test_a_reply_without_a_paper_list_is_retried_once_then_explained():
     # the retry continues the first exchange (the model only announced a search) and tells it to go ahead
     history, nudge = f.follow_ups[1]
     assert f.follow_ups[0] is None and history == ["exchange 1: I'll search for that now."]
-    assert "search the web now" in nudge and "JSON" in nudge
+    assert "call your web search tool" in nudge and "as text" in nudge and "JSON" in nudge
 
-    f = _Replies(flash, "Searching…", "Sorry,\n I can't  browse right now.")
+    # seen live: a search written as text, again after the nudge; a fresh start then searched
+    fake = '<tool_search>{"query": "vla reading list"}</tool_search>'
+    f = _Replies(flash, fake, "I'll search for reading lists.", good)
+    out = await web_scout(f, lambda: None, enabled=True).run(None)
+    assert f.calls == 3 and f.follow_ups[2] is None and out.papers  # the third try starts afresh
+
+    f = _Replies(flash, "Searching…", fake, "Sorry,\n I can't  browse right now.")
     with pytest.raises(ValueError) as e:
         await web_scout(f, lambda: None, enabled=True).run(None)
-    assert f.calls == 2 and "I can't browse right now" in str(e.value)  # what it said reaches the build log
+    assert f.calls == 3 and "I can't browse right now" in str(e.value)  # what it said reaches the build log
 
     f = _Replies(flash, good)  # a good first answer costs one call
     await web_scout(f, lambda: None, enabled=True).run(None)
