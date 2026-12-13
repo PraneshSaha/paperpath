@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, _setToken, api, del, post, readToken } from "./api";
+import { useAppUpdate } from "./appUpdate";
 
 const fetchMock = vi.fn();
 
@@ -94,5 +95,26 @@ describe("api", () => {
     fetchMock.mockResolvedValueOnce(res(403, { error: "bad_token" })).mockResolvedValueOnce(page);
     await expect(api("/settings")).rejects.toBeInstanceOf(ApiError);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a restart with new page code", () => {
+  const page = (script: string) =>
+    new Response(`<html><head><meta name="paperpath-token" content="tok-new"><script type="module" src="${script}"></script></head></html>`, { status: 200 });
+  beforeEach(() => {
+    document.head.innerHTML = '<script type="module" src="/assets/index-OLD.js"></script>';
+    useAppUpdate.setState({ stale: false });
+  });
+
+  it("marks the tab as running old code, and still retries with the new token", async () => {
+    fetchMock.mockResolvedValueOnce(res(403, { error: "bad_token" })).mockResolvedValueOnce(page("/assets/index-NEW.js")).mockResolvedValueOnce(res(200, { ok: true }));
+    expect(await api<{ ok: boolean }>("/settings")).toEqual({ ok: true });
+    expect(useAppUpdate.getState().stale).toBe(true);
+  });
+
+  it("a restart with the same code is not an update", async () => {
+    fetchMock.mockResolvedValueOnce(res(403, { error: "bad_token" })).mockResolvedValueOnce(page("/assets/index-OLD.js")).mockResolvedValueOnce(res(200, { ok: true }));
+    await api("/settings");
+    expect(useAppUpdate.getState().stale).toBe(false);
   });
 });

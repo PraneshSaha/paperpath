@@ -4,6 +4,7 @@ import { BookOpen, Cpu, Home, Layers, Library, Plus, Settings, Waypoints } from 
 import { useEffect, useState } from "react";
 import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
+import { UpdateBanner } from "../components/update-banner";
 import { Pill } from "../components/ui/pill";
 import { get, type Provider } from "../lib/api";
 import { habit, localDay, reminderDue, useReviewCount, useToday } from "../lib/learn";
@@ -168,6 +169,7 @@ export function Shell() {
         </div>
       </nav>
       <main className="relative min-w-0 overflow-y-auto">
+        <UpdateBanner />
         <Outlet />
       </main>
       <Toaster />

@@ -1,4 +1,5 @@
 /** Typed fetch wrapper. Every /api call carries the per-launch token the backend injects into index.html. */
+import { noteServedPage } from "./appUpdate";
 
 export class ApiError extends Error {
   constructor(
@@ -35,7 +36,9 @@ export function refreshToken(fetcher: typeof fetch = fetch): Promise<boolean> {
   refreshing ??= (async () => {
     try {
       const html = await (await fetcher("/", { cache: "no-store" })).text();
-      const fresh = readToken(new DOMParser().parseFromString(html, "text/html"));
+      const served = new DOMParser().parseFromString(html, "text/html");
+      noteServedPage(served); // a restart may also bring new page code: offer a reload
+      const fresh = readToken(served);
       const changed = Boolean(fresh) && fresh !== tokenCache;
       if (fresh) tokenCache = fresh;
       return changed;
