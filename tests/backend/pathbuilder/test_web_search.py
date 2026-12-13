@@ -545,37 +545,3 @@ async def test_a_reply_without_a_paper_list_is_retried_once_then_explained():
     f = _Replies(flash, good)  # a good first answer costs one call
     await web_scout(f, lambda: None, enabled=True).run(None)
     assert f.calls == 1
-
-
-async def test_a_provider_hiccup_is_retried_once_but_a_bad_key_is_not(monkeypatch):
-    from pydantic_ai import exceptions as x
-
-    from paperpath.jobs import handlers
-
-    monkeypatch.setattr(handlers, "RETRY_PAUSE_S", 0)
-    flash = WebSearchInfo(True, "DeepSeek", "deepseek-flash", "pv-flash", False, "DeepSeek (deepseek-flash)")
-    good = '{"papers": [{"title": "Soft Actor-Critic"}], "note": ""}'
-
-    class Raising(_Replies):
-        def __init__(self, info, error, *texts):
-            super().__init__(info, *texts)
-            self.error = error
-
-        async def run(self, agent_id, deps, **kw):
-            if self.error is not None:
-                e, self.error = self.error, None
-                self.calls += 1
-                raise e
-            return await super().run(agent_id, deps, **kw)
-
-    # seen live: DeepSeek sent a body with no id, choices or model
-    f = Raising(
-        flash, x.ModelInvalidResponseError("deepseek-flash", "4 validation errors for ChatCompletion"), good
-    )
-    out = await web_scout(f, lambda: None, enabled=True).run(None)
-    assert f.calls == 2 and [p.title for p in out.papers] == ["Soft Actor-Critic"]
-
-    f = Raising(flash, x.ModelAuthenticationError("deepseek-flash", "invalid api key"), good)
-    with pytest.raises(x.ModelAuthenticationError):
-        await web_scout(f, lambda: None, enabled=True).run(None)
-    assert f.calls == 1  # a bad key won't fix itself: no second call

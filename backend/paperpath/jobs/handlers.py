@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -98,23 +97,6 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
     return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
 
 
-RETRY_PAUSE_S = 2.0
-
-
-def _worth_retrying(e: BaseException) -> bool:
-    """A provider error a second try can fix: an invalid or empty reply, a timeout, overload, a 5xx or a
-    rate limit. Not a bad key, missing access, a rejected request, or a cancelled job."""
-    from pydantic_ai import exceptions as x
-
-    if type(e).__name__ == "JobCancelled":
-        return False
-    fixed = (x.ModelAuthenticationError, x.ModelNotFoundError, x.ModelRequestRejectedError, x.ModelQuotaExceededError,
-             x.ModelContextWindowExceededError, x.ModelFeatureUnsupportedError, x.UserError)  # fmt: skip
-    if isinstance(e, fixed):
-        return False
-    return isinstance(e, (x.ModelAPIError, x.UnexpectedModelBehavior, TimeoutError, ConnectionError))
-
-
 GO_AHEAD = (
     "Go ahead: search the web now with your web search tool, then reply with only the JSON object "
     "described in your instructions."
@@ -153,13 +135,7 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
 
         from paperpath.agents.outputs import parse_web_scout
 
-        try:
-            first = await once(deps)
-        except Exception as e:
-            if not _worth_retrying(e):
-                raise
-            await asyncio.sleep(RETRY_PAUSE_S)  # a provider hiccup (seen live: an empty body from DeepSeek)
-            first = await once(deps)
+        first = await once(deps)  # a provider hiccup is retried in the factory
         text = str(first.output or "")
         try:
             return parse_web_scout(text)

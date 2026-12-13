@@ -265,3 +265,78 @@ async def test_a_follow_up_continues_the_exchange_with_the_new_message(db):
     assert "I'll search for that." in later and later[-1] == "Go ahead: search now."  # then the nudge, last
     with db.read() as c:
         assert c.execute("SELECT count(*) FROM agent_runs WHERE agent = 'path_web_scout'").fetchone()[0] == 2
+
+
+def _flaky(error, answer="ok"):
+    """A model that raises `error` on its first call, then answers."""
+    calls = {"n": 0}
+
+    def model(messages, info: AgentInfo):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise error
+        return ModelResponse(parts=[TextPart(answer)])
+
+    return model, calls
+
+
+async def test_a_provider_hiccup_gets_one_more_try_a_bad_key_does_not(db, monkeypatch):
+    from pydantic_ai import exceptions as x
+
+    from paperpath.agents.factory import factory as fac
+
+    monkeypatch.setattr(fac, "RETRY_PAUSE_S", 0)
+
+    def make(model):
+        f = AgentFactory(StaticRouter(FunctionModel(model), provider_id="fn"), recorder=DbRunRecorder(db))
+        f.load_all()
+        return f, load_fixture(f.specs_dir, "path_web_scout", "default", "PathBuildDeps", f.types)
+
+    # seen live: DeepSeek sent a body with no id, choices or model
+    model, calls = _flaky(
+        x.ModelInvalidResponseError("deepseek-flash", "4 validation errors for ChatCompletion")
+    )
+    f, deps = make(model)
+    assert (await f.run("path_web_scout", deps)).output == "ok" and calls["n"] == 2
+
+    model, calls = _flaky(x.ModelAuthenticationError("deepseek-flash", "invalid api key"))
+    f, deps = make(model)
+    with pytest.raises(x.ModelAuthenticationError):
+        await f.run("path_web_scout", deps)
+    assert calls["n"] == 1  # a bad key won't fix itself
+    with db.read() as c:
+        assert (
+            c.execute("SELECT status FROM agent_runs ORDER BY created_at DESC LIMIT 1").fetchone()[0]
+            == "error"
+        )
+
+
+async def test_no_second_try_once_part_of_an_answer_has_streamed(db, monkeypatch):
+    """A retry after text reached the screen would show the answer twice."""
+    from pydantic_ai import exceptions as x
+    from pydantic_ai.models.function import DeltaToolCalls  # noqa: F401  (stream API present)
+
+    from paperpath.agents.factory import factory as fac
+
+    monkeypatch.setattr(fac, "RETRY_PAUSE_S", 0)
+    calls = {"n": 0}
+
+    async def stream(messages, info: AgentInfo):
+        calls["n"] += 1
+        yield "The answer begins"
+        raise x.ModelInvalidResponseError("m", "cut off mid-stream")
+
+    f = AgentFactory(
+        StaticRouter(FunctionModel(stream_function=stream), provider_id="fn"), recorder=DbRunRecorder(db)
+    )
+    f.load_all()
+    deps = load_fixture(f.specs_dir, "path_web_scout", "default", "PathBuildDeps", f.types)
+    shown: list[str] = []
+
+    async def on_events(ctx, events):
+        async for ev in events:
+            shown.append(type(ev).__name__)
+
+    with pytest.raises(x.ModelInvalidResponseError):
+        await f.run("path_web_scout", deps, event_stream_handler=on_events)
+    assert shown and calls["n"] == 1

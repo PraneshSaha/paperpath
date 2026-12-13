@@ -7,6 +7,7 @@ Feature code never constructs `Agent(...)` itself.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -224,7 +225,29 @@ class AgentFactory:
             prompt: Any = [user_msg, *attachments] if attachments else (user_msg or None)
             if follow_up is not None:
                 kwargs["message_history"], prompt = follow_up
-            result = await agent.run(prompt, **kwargs)
+            streamed = False
+            if event_stream_handler is not None:
+
+                async def tracked(ctx: Any, events: Any) -> None:
+                    async def seen() -> Any:
+                        nonlocal streamed
+                        async for ev in events:
+                            streamed = True
+                            yield ev
+
+                    await event_stream_handler(ctx, seen())
+
+                kwargs["event_stream_handler"] = tracked
+            try:
+                result = await agent.run(prompt, **kwargs)
+            except Exception as e:
+                # one more try for a fixable provider error, unless part of an answer already reached the
+                # screen (a second run would show it twice)
+                if streamed or not worth_retrying(e):
+                    raise
+                log.warning("%s: %s; trying once more", agent_id, f"{type(e).__name__}: {e}"[:300])
+                await asyncio.sleep(RETRY_PAUSE_S)
+                result = await agent.run(prompt, **kwargs)
             saved: list[Any] = []
             if conversation is not None and self.conversations is not None:
                 saved = await self.conversations.save(result, scope=d.meta.conversation)
@@ -335,6 +358,30 @@ class AgentFactory:
             render(compile_typed(t, dt, f"{agent_id} instructions"), deps).strip() for t in d.instructions
         ]
         return RenderedPrompt(agent_id, d.meta.version, "\n\n".join(parts), user_msg)
+
+
+RETRY_PAUSE_S = 2.0
+
+
+def worth_retrying(e: BaseException) -> bool:
+    """A provider error one more try can fix: an invalid or empty reply (seen live: DeepSeek sent a body
+    with no id or choices), a timeout, overload, a 5xx or a rate limit. The SDKs already retry HTTP errors
+    twice; this also covers replies that arrive and turn out broken. Not a bad key, missing access, a
+    rejected or too-long request, a model whose output never validated, or a cancelled run."""
+    import asyncio
+
+    from pydantic_ai import RunCancelled
+    from pydantic_ai import exceptions as x
+
+    if isinstance(e, RunCancelled | asyncio.CancelledError) or type(e).__name__ == "JobCancelled":
+        return False
+    fixed = (x.ModelAuthenticationError, x.ModelNotFoundError, x.ModelRequestRejectedError, x.ModelQuotaExceededError,
+             x.ModelContextWindowExceededError, x.ModelFeatureUnsupportedError, x.UsageLimitExceeded, x.UserError)  # fmt: skip
+    if isinstance(e, fixed):
+        return False
+    # provider faults only: a model that kept failing output validation (UnexpectedModelBehavior) has had
+    # its tries already, and a run that hit its tool budget would only hit it again
+    return isinstance(e, x.ModelAPIError | TimeoutError | ConnectionError)
 
 
 def _failed(e: BaseException) -> tuple[str, str | None]:
