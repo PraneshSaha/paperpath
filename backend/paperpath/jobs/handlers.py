@@ -97,6 +97,12 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
     return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
 
 
+GO_AHEAD = (
+    "Go ahead: search the web now with your web search tool, then reply with only the JSON object "
+    "described in your instructions."
+)
+
+
 def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
     """The path builder's web step: run only when it's on and the routed provider has its own web search."""
     from paperpath.pathbuilder.pipeline import WebScout
@@ -110,29 +116,32 @@ def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
         return WebScout(reason=f"{info.routed} can't search the web, and no other provider you added can")
     who = f"{info.provider} ({info.model})" if info.model else info.provider
 
-    async def once(deps: Any) -> str:
+    async def once(deps: Any, follow_up: Any = None) -> Any:
         check_cancelled()
+        extra: dict[str, Any] = {"follow_up": follow_up} if follow_up is not None else {}
         if info.fallback:  # the routed provider can't search: another one you added does the search only
             model = factory.model_for(info.provider_id)
-            res = await factory.run(
-                "path_web_scout", deps, web_search=True, model=model, provider_id=info.provider_id
+            return await factory.run(
+                "path_web_scout", deps, web_search=True, model=model, provider_id=info.provider_id, **extra
             )
-        else:
-            res = await factory.run("path_web_scout", deps, web_search=True)
-        return str(res.output or "")
+        return await factory.run("path_web_scout", deps, web_search=True, **extra)
 
     async def run(deps: Any) -> Any:
-        """One retry when the answer has no paper list: a model sometimes replies in a line without searching
-        (seen live on deepseek-flash). The second failure names what it said, for the build log."""
+        """One retry when the answer has no paper list. A model sometimes only announces the search and
+        stops ("I'll search for reading lists…", seen live on deepseek-flash, twice in a row when asked
+        afresh), so the retry continues that exchange and tells it to go ahead. The second failure names
+        what it said, for the build log."""
         import re
 
         from paperpath.agents.outputs import parse_web_scout
 
-        text = await once(deps)
+        first = await once(deps)
+        text = str(first.output or "")
         try:
             return parse_web_scout(text)
         except ValueError:
-            text = await once(deps)
+            go_on = (first.result.all_messages(), GO_AHEAD)
+            text = str((await once(deps, go_on)).output or "")
         try:
             return parse_web_scout(text)
         except ValueError as e:

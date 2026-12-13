@@ -509,13 +509,18 @@ def test_an_unknown_shape_is_refused(client, ai):
 def test_each_path_step_runs_on_the_model_routed_to_it(client, ai):
     """Concepts routed to a second provider: the concept calls run there; topic and stage notes stay on the
     Path builder's provider. The roles page's API says what an unset step falls back to."""
+
     def add(model):
-        r = client.post("/api/providers", json={"kind": "api", "provider": "test", "model": model, "name": model})
+        r = client.post(
+            "/api/providers", json={"kind": "api", "provider": "test", "model": model, "name": model}
+        )
         return r.json()["id"]
 
     fast, builder = add("fast"), add("builder")  # the default stays the first provider (ai)
     routing = client.put("/api/routing", json={"path_builder": builder, "path_concepts": fast}).json()
-    assert routing["parents"]["path_concepts"] == "path_builder" and routing["routing"]["path_concepts"] == fast
+    assert (
+        routing["parents"]["path_concepts"] == "path_builder" and routing["routing"]["path_concepts"] == fast
+    )
     p = build(client, depth="standard")
     rt = client.app.app.state.runtime
     with rt.db.read() as c:

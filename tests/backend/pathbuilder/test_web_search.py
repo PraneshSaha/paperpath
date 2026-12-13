@@ -515,11 +515,15 @@ class _Replies(_F):
 
     def __init__(self, info, *texts):
         super().__init__(info)
-        self.texts, self.calls = list(texts), 0
+        self.texts, self.calls, self.follow_ups = list(texts), 0, []
 
     async def run(self, agent_id, deps, **kw):
         self.calls += 1
-        return type("R", (), {"output": self.texts.pop(0)})()
+        self.follow_ups.append(kw.get("follow_up"))
+        said = self.texts.pop(0)
+        history = [f"exchange {self.calls}: {said}"]  # stands in for pydantic-ai's message list
+        result = type("Res", (), {"all_messages": lambda self_: history})()
+        return type("R", (), {"output": said, "result": result})()
 
 
 async def test_a_reply_without_a_paper_list_is_retried_once_then_explained():
@@ -528,6 +532,10 @@ async def test_a_reply_without_a_paper_list_is_retried_once_then_explained():
     f = _Replies(flash, "I'll search for that now.", good)
     out = await web_scout(f, lambda: None, enabled=True).run(None)
     assert f.calls == 2 and [p.title for p in out.papers] == ["Proximal Policy Optimization Algorithms"]
+    # the retry continues the first exchange (the model only announced a search) and tells it to go ahead
+    history, nudge = f.follow_ups[1]
+    assert f.follow_ups[0] is None and history == ["exchange 1: I'll search for that now."]
+    assert "search the web now" in nudge and "JSON" in nudge
 
     f = _Replies(flash, "Searching…", "Sorry,\n I can't  browse right now.")
     with pytest.raises(ValueError) as e:

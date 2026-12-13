@@ -238,3 +238,30 @@ async def test_a_failed_turn_is_not_persisted(specs, db):
     with db.read() as c:
         statuses = [r[0] for r in c.execute("SELECT status FROM agent_runs ORDER BY rowid")]
     assert statuses == ["ok", "error", "ok"]
+
+
+async def test_a_follow_up_continues_the_exchange_with_the_new_message(db):
+    """follow_up=(earlier messages, text): the model sees the first exchange and then the new message, and
+    the run is recorded like any other."""
+    seen: list[list[str]] = []
+
+    def model(messages, info: AgentInfo):
+        texts = [str(getattr(p, "content", "")) for m in messages for p in getattr(m, "parts", [])]
+        seen.append(texts)
+        return ModelResponse(
+            parts=[TextPart("I'll search for that." if len(seen) == 1 else '{"papers": []}')]
+        )
+
+    f = AgentFactory(StaticRouter(FunctionModel(model), provider_id="fn"), recorder=DbRunRecorder(db))
+    f.load_all()
+    deps = load_fixture(f.specs_dir, "path_web_scout", "default", "PathBuildDeps", f.types)
+    first = await f.run("path_web_scout", deps)
+    second = await f.run(
+        "path_web_scout", deps, follow_up=(first.result.all_messages(), "Go ahead: search now.")
+    )
+    assert second.output == '{"papers": []}'
+    later = seen[1]
+    assert any("region-based object detection" in t for t in later)  # the first request is still there
+    assert "I'll search for that." in later and later[-1] == "Go ahead: search now."  # then the nudge, last
+    with db.read() as c:
+        assert c.execute("SELECT count(*) FROM agent_runs WHERE agent = 'path_web_scout'").fetchone()[0] == 2

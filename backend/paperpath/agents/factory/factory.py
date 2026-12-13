@@ -190,6 +190,7 @@ class AgentFactory:
         event_stream_handler: Any = None,
         cancellation_token: Any = None,
         web_search: bool = False,
+        follow_up: tuple[list[Any], str] | None = None,
     ) -> FactoryRun:
         """Run an agent to completion.
 
@@ -197,6 +198,8 @@ class AgentFactory:
         user message. `event_stream_handler` receives pydantic-ai's stream events (text deltas, tool calls)
         while the full tool loop runs, which is how answers stream to the UI. `web_search` adds the provider's
         own web search (pydantic-ai's native WebSearchTool) for this run; check `web_search_for` first.
+        `follow_up` = (earlier messages, a new user message): continue that exchange instead of starting
+        over (used to tell a model that only announced a search to go ahead).
         """
         d, agent, user_msg = self._prepare(agent_id, deps)
         if model is None:
@@ -219,6 +222,8 @@ class AgentFactory:
 
                 kwargs["capabilities"] = [NativeTool(WebSearchTool())]
             prompt: Any = [user_msg, *attachments] if attachments else (user_msg or None)
+            if follow_up is not None:
+                kwargs["message_history"], prompt = follow_up
             result = await agent.run(prompt, **kwargs)
             saved: list[Any] = []
             if conversation is not None and self.conversations is not None:

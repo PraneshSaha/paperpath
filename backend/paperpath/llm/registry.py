@@ -52,6 +52,8 @@ PARENT_ROLE = {"path_topic": "path_builder", "path_concepts": "path_builder", "p
 def routed_id(routing: dict[str, str], role: str) -> str | None:
     """The provider id routed to a role, through its parent (None: the default provider)."""
     return routing.get(role) or (routing.get(PARENT_ROLE[role]) if role in PARENT_ROLE else None)
+
+
 OLLAMA_DEFAULT_URL = "http://localhost:11434"
 
 # pydantic-ai provider ids that are not "bring your own API key" chat providers
