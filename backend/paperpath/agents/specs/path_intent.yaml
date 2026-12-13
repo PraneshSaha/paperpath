@@ -29,7 +29,10 @@ instructions:
       its weaknesses, the improvements). If the request names a field or a problem (for example "deep
       reinforcement learning for robot control"), the shape is map: the path goes from the foundations
       through each family of approaches to recent work. Make the subtopics those families (3 to 6), so
-      the learner can later go deeper into any one of them, and leave focus_method empty.
+      the learner can later go deeper into any one of them, and leave focus_method empty. A family is a
+      way of solving the problem (for example "sim-to-real transfer"). "Foundations", "surveys",
+      "reviews", "benchmarks" or "recent advances" are not families: the path adds foundations and
+      recent work by itself, and leaves surveys out.
     - If the request has a <shape>, use that shape.
     - If the request has a <focus>, follow it: with a recent focus or a start year, name landmarks from
       that period, plus at most one or two earlier papers the period builds on; with a classics focus,
@@ -43,7 +46,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 4
+    version: 5
     role: path_topic
     deps: PathBuildDeps
     output: TopicSpecOut
