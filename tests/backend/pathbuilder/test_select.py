@@ -190,3 +190,20 @@ def test_a_story_prefers_what_the_method_built_on_and_what_built_on_it():
     n = DEPTH_BUDGET["overview"][1] - 1  # slots after the method itself
     assert len(story & {f"N{i}" for i in range(4)}) == min(4, n)
     assert len(plain & {f"X{i}" for i in range(4)}) > len(plain & {f"N{i}" for i in range(4)})
+
+
+def test_recent_keeps_the_oldest_quartile_out_of_the_fill():
+    """The old papers are the strongest candidates here, so only the rule keeps them out: with Recent, a
+    paper from the oldest quartile comes in as the foundation pick, never in the fill."""
+    pool = pool_of(
+        *[cand(f"O{y}", y, 0.95, cent=0.6, cites=5000) for y in range(1990, 2000)],  # old and strong
+        *[cand(f"N{y}", y, 0.80, cent=0.1) for y in range(2000, 2030)],
+    )
+    chosen = select(pool, spec("standard"), [], Weights(), TODAY, recency="recent")
+    ys = sorted(c.rec.year for c in pool.cands.values())
+    q1 = ys[len(ys) // 4]
+    old = [k for k in chosen if pool.cands[k].rec.year <= q1]
+    assert len(old) == 1 and "foundational" in pool.cands[old[0]].reason
+    assert len(chosen) == DEPTH_BUDGET["standard"][1]
+    balanced = select(pool_of(*pool.cands.values()), spec("standard"), [], Weights(), TODAY)
+    assert sum(pool.cands[k].rec.year <= q1 for k in balanced) > 1  # without Recent they do get in

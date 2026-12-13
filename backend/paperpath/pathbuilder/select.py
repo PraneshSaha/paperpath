@@ -53,7 +53,8 @@ def select(
     around: str | None = None,
 ) -> list[str]:
     """Recency: Classics takes two foundations, a smaller frontier quota and tilts the fill to older papers;
-    Recent the reverse (one foundation, a larger frontier quota, a tilt to newer papers). A From year
+    Recent the reverse (one foundation, a larger frontier quota, a tilt to newer papers, and no paper from
+    the oldest quartile in the fill: those come in only as anchors, the foundation or web picks). A From year
     leaves out everything older, except papers you chose and, if foundations are kept, up to EARLIER of
     the most central earlier ones (named landmarks first). `around` is the method a story is about: what
     it built on and what built on it get STORY_BONUS in the fill."""
@@ -188,6 +189,7 @@ def select(
                 or is_frontier(c, today)
                 or survey(c)
                 or early(c)
+                or (recency == "recent" and (c.rec.year or 9999) <= q1)  # older ones only as foundations
             ):
                 continue
             c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)

@@ -144,6 +144,42 @@ def _best_chain(g: nx.DiGraph, pool: Pool, src: str, dst: str, max_inner: int) -
     return max(ends, key=lambda t: t[0])[1] if ends else None
 
 
+def _home_by_family(
+    pool: Pool,
+    spec: TopicSpec,
+    dag: nx.DiGraph,
+    spine_idx: dict[str, int],
+    stages: list[list[str]],
+    approach: list[str],
+    branches: dict[str, str],
+    prelude: set[str],
+    topo_rank: dict[str, int],
+) -> None:
+    """A map: a side paper joins the stage of its own family of approaches, when the reading order allows
+    it (after every spine paper it builds on, before any it leads to). Otherwise it stays where it was:
+    after the latest spine paper not newer than it, which put every recent side paper in the last stage."""
+    for k in sorted(branches, key=lambda k: topo_rank[k]):
+        fam = pool.family.get(k)
+        if k in prelude or fam is None or fam >= len(spec.subtopics):
+            continue
+        anc, desc = nx.ancestors(dag, k), nx.descendants(dag, k)
+        lo = max(
+            [spine_idx[s] for s in anc if s in spine_idx]
+            + [spine_idx[branches[a]] for a in anc if a in branches],
+            default=-1,
+        )
+        hi = min([spine_idx[s] for s in desc if s in spine_idx], default=len(spine_idx))
+        fits = [
+            s
+            for i, st in enumerate(stages)
+            if approach[i] == spec.subtopics[fam]
+            for s in st
+            if lo <= spine_idx[s] < hi
+        ]
+        if fits:
+            branches[k] = fits[-1]
+
+
 def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tuple[str, str]] = ()) -> Ordered:
     spine_max, _ = DEPTH_BUDGET[spec.depth]
     extra = list(extra)  # used twice below
@@ -197,6 +233,8 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
             older = [s for s in spine if yr[s] <= yr[k]]
             branches[k] = older[-1] if older else spine[0]
     stages, hints, approach = shape_stages(pool, spec, spine, set(anchors))
+    if spec.shape == "map" and pool.family:
+        _home_by_family(pool, spec, dag, spine_idx, stages, approach, branches, prelude, topo_rank)
 
     # Reading order: a topological sort (prerequisites always first), grouped by spine position:
     # prelude of spine[i] → spine[i] → branches of spine[i]. Three groups per spine paper, so a prelude of

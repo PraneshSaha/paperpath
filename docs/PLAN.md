@@ -1082,7 +1082,9 @@ New path has **Recency** (Classics · Balanced · Recent, default Balanced) and 
 (`recency`, `from_year`, `keep_foundations`), so Retry and Rebuild keep them. Selection (`select.py`):
 Classics takes two foundational picks, a frontier quota of total//8 and tilts the greedy fill up to
 `AGE_TILT` towards older papers; Recent takes one, a quota of max(2, total//4) and tilts towards newer
-ones. A From year leaves out every older paper except papers you chose and, if foundations are kept, up
+ones, and keeps papers from the oldest quartile out of the fill (they come in only as anchors, the
+foundation pick or web finds; seen live: Recent still filled with 2006–2015 papers). A From year leaves
+out every older paper except papers you chose and, if foundations are kept, up
 to two earlier ones (named landmarks first, by centrality). The topic and web prompts get a `<focus>`
 line saying what was asked (path_intent v3, path_web_scout v4), and the select step's log shows the
 focus and the year span picked.
@@ -1101,6 +1103,10 @@ family of approaches → recent work, with the subtopics being those families (3
   family plus one. Paths built before shapes keep "a new stage at each anchor".
 - path_pedagogy v4 gets the shape, the method and each stage's purpose: a story's later papers say which
   shortcoming they fix; a map's stage summaries say how the family differs from the others.
+- In a map, a side paper joins the stage of its own family when the reading order allows (after every
+  spine paper it builds on, before any it leads to). Before, every recent side paper hung off the last
+  spine paper, so the last stage became a catch-all (seen live: Octo and Open X-Embodiment under
+  "Legged locomotion").
 - Each map stage saves its family (`stages_json[i].approach`). The path page lists the families with
   **Go deeper** (active paths), which builds a child path about that family with the same recency
   choice; Extend → Go deeper on a stage does the same.

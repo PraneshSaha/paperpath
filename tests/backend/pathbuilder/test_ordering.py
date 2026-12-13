@@ -210,3 +210,31 @@ def test_a_map_that_zigzags_between_families_is_merged_down_to_at_most_one_stage
     spine, (stages, _, approach) = _shaped("map", family=fam, subtopics=("a", "b"))
     assert len(stages) <= 3 and [k for s in stages for k in s] == spine
     assert all(a in ("a", "b") for a in approach)
+
+
+def test_in_a_map_a_side_paper_joins_its_own_familys_stage_when_the_order_allows():
+    """Spine: family a (A1, A2), then family b (B1, B2). Late side papers: X (family a, unrelated by
+    citation, newest of all) would hang off the last spine paper; it now joins family a's stage. Y (family
+    a) cites B1, so it can't be read in family a's stage, and stays after B1."""
+    pool = make_pool(
+        {
+            "A1": (2010, [], 5.0),
+            "A2": (2012, ["A1"], 5.0),
+            "B1": (2014, ["A2"], 5.0),
+            "B2": (2016, ["B1"], 5.0),
+            "X": (2024, [], 1.0),
+            "Y": (2023, ["B1"], 1.0),
+        },
+        anchors=["A1", "B2"],
+    )
+    pool.family = {"A1": 0, "A2": 0, "B1": 1, "B2": 1, "X": 0, "Y": 0}
+    sp = spec("standard").model_copy(update={"shape": "map", "subtopics": ["a", "b"]})
+    sel = list(pool.cands)
+    o = order(pool, sp, sel)
+    assert o.stages == [["A1", "A2"], ["B1", "B2"]] and o.stage_approach == ["a", "b"]
+    assert o.branches["X"] in ("A1", "A2")  # its family's stage, not the last spine paper
+    assert o.branches["Y"] in ("B1", "B2")  # builds on B1: can't move before it
+    assert_reading_order_valid(o, sel)
+    # without a map, the old rule: the latest spine paper not newer than it
+    plain = order(pool, spec("standard"), sel)
+    assert plain.branches["X"] == "B2"
