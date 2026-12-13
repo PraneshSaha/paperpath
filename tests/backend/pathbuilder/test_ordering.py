@@ -321,3 +321,43 @@ def test_grouping_families_never_puts_a_paper_before_what_it_builds_on():
     o = order(pool, sp, sel)
     assert o.spine == ["F", "a1", "b1", "b2", "a2"] and o.stages[0] == ["F"]
     assert_reading_order_valid(o, sel)
+
+
+def _swap_with(stages_after):
+    """_apply_swaps on a path whose re-ordering after the swap gives `stages_after`."""
+    from types import SimpleNamespace
+
+    from paperpath.pathbuilder.order import Ordered
+    from paperpath.pathbuilder.pipeline import PathBuild
+
+    def ordered(stages, chosen=("F", "a1", "a2", "b1", "b2", "s1")):
+        spine = [k for st in stages for k in st]
+        side = [k for k in chosen if k not in spine]
+        n = len(stages)
+        return Ordered(
+            spine, {k: spine[-1] for k in side}, stages, nx.DiGraph(), [*spine, *side], [], [""] * n, [""] * n
+        )
+
+    pool = make_pool(
+        {k: (2020, [], 1.0) for k in ("F", "a1", "a2", "b1", "b2", "s1", "s2", "c1")}, anchors=["F"]
+    )
+    fake = SimpleNamespace(
+        pool=pool, _ordered=lambda spec, chosen, concepts: ordered(stages_after(chosen), chosen)
+    )
+    before = ordered([["F"], ["a1", "a2"], ["b1", "b2"]])
+    return lambda remove, add: PathBuild._apply_swaps(
+        fake, spec(), before, {}, {"swaps": [{"remove": remove, "add": add, "reason": "r"}], "notes": {}}
+    )
+
+
+def test_a_swap_that_keeps_every_stage_is_accepted_one_that_regroups_them_is_refused():
+    """The pedagogy pass names the stages, then swaps; a swap that regroups the stages would leave the
+    names over the wrong papers (seen live: same number of stages, every title shifted by one)."""
+    same = _swap_with(lambda chosen: [["F"], ["a1", "a2"], ["b1", "b2"]])
+    o = same("s1", "s2")  # a side paper for another: stages untouched
+    assert "s2" in o.order and "s1" not in o.order
+    spine_swap = _swap_with(lambda chosen: [["F"], ["a1", "c1"], ["b1", "b2"]])
+    assert "c1" in spine_swap("a2", "c1").order  # a spine paper replaced in place: same stages
+    regrouped = _swap_with(lambda chosen: [["F", "a1"], ["a2", "b1"], ["b2"]])  # still three stages
+    o = regrouped("s1", "s2")
+    assert "s1" in o.order and "s2" not in o.order  # refused: the path is unchanged

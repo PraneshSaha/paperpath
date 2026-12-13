@@ -868,16 +868,21 @@ class PathBuild:
     def _apply_swaps(
         self, spec: TopicSpec, o: Ordered, concepts: dict[str, Any], plan: dict[str, Any]
     ) -> Ordered:
-        """Accept a swap only if the path stays valid: same anchors on the spine, same number of stages."""
+        """Accept a swap only if the path stays valid and its stages stay the ones the pedagogy pass named:
+        same anchors on the spine, and every stage keeps its spine papers (the added paper in place of the
+        removed one). Before, the same number of stages was enough, and in a map a swap could move papers
+        out of the foundations and shift every stage under titles written for the old ones (seen live:
+        "Legged locomotion" over SAC and Meta-World)."""
         accepted = []
         for sw in plan["swaps"]:
             if sw["remove"] not in o.order or sw["add"] not in self.pool.cands or sw["add"] in o.order:
                 continue
             chosen = [sw["add"] if k == sw["remove"] else k for k in o.order]
             o2 = self._ordered(spec, chosen, concepts)
-            if all(a in o2.spine for a in self.pool.anchors if a in o.spine) and len(o2.stages) == len(
-                o.stages
-            ):
+            same_stages = o2.stages == [
+                [sw["add"] if k == sw["remove"] else k for k in st] for st in o.stages
+            ]
+            if all(a in o2.spine for a in self.pool.anchors if a in o.spine) and same_stages:
                 o = o2
                 self.pool.cands[sw["add"]].reason = f"swapped in by the pedagogy pass: {sw['reason']}"
                 plan["notes"].setdefault(sw["add"], {"why": sw["reason"], "focus": "", "skip": ""})
