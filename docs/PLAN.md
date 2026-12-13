@@ -1103,6 +1103,11 @@ family of approaches → recent work, with the subtopics being those families (3
   family plus one. Paths built before shapes keep "a new stage at each anchor".
 - path_pedagogy v4 gets the shape, the method and each stage's purpose: a story's later papers say which
   shortcoming they fix; a map's stage summaries say how the family differs from the others.
+- A map's spine is reordered before it is cut: first the foundations (spine papers that two or more
+  families build on directly, plus what they build on), as a stage named for no family; then each
+  family's papers together, prerequisites first, the family whose next paper is oldest going next.
+  Before, the spine ran in time order and side-by-side families alternated (seen live: VLA part I,
+  world-action part I, VLA part II, ...) and the foundations stage carried a family label.
 - In a map, a side paper joins the stage of its own family when the reading order allows (after every
   spine paper it builds on, before any it leads to). Before, every recent side paper hung off the last
   spine paper, so the last stage became a catch-all (seen live: Octo and Open X-Embodiment under

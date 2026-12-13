@@ -35,12 +35,53 @@ STORY_ROLES = (
 )
 
 
+def map_spine(
+    pool: Pool, dag: nx.DiGraph, spine: list[str], topo_rank: dict[str, int]
+) -> tuple[list[str], int]:
+    """A map's spine: first the foundations (spine papers that two or more other families build on), then
+    each family's papers together. Prerequisites still come first; where nothing forces the order, the
+    family whose next paper is oldest goes next. Returns the spine and how many foundations lead it.
+
+    Without this the spine ran in time order and families that grew side by side alternated stage by
+    stage (seen live: VLA part I, world-action part I, VLA part II, ...)."""
+    on = set(spine)
+    fam = pool.family.get
+    before = {k: nx.ancestors(dag, k) & on for k in spine}
+
+    def families_building_on(k: str) -> int:
+        """Families with a spine paper that builds on k directly, not only through k's own family's later
+        papers (family b building on family a's last paper doesn't make a's first paper a foundation)."""
+        kin = {s for s in on if s != k and fam(s) is not None and fam(s) == fam(k)}
+        direct = nx.descendants(dag.subgraph(set(dag) - kin), k) & on
+        fams = {fam(d) for d in direct if fam(d) is not None}
+        if nx.descendants(dag, k) & kin:
+            fams.add(fam(k))
+        return len(fams)
+
+    shared = {k for k in spine if families_building_on(k) >= 2}
+    shared |= {a for k in shared for a in before[k]}  # what the foundations build on comes first too
+    found = sorted(shared, key=lambda k: topo_rank[k])
+    found = found[: max(1, len(spine) // 2)] if len(found) < len(spine) else []  # a topological prefix
+    placed, out, cur = set(found), list(found), None
+    rest = sorted((k for k in spine if k not in placed), key=lambda k: topo_rank[k])
+    while rest:
+        ready = [k for k in rest if before[k] <= placed]
+        same = [k for k in ready if cur is not None and fam(k) in (cur, None)]
+        k = (same or ready)[0]
+        cur = fam(k) if fam(k) is not None else cur
+        out.append(k)
+        placed.add(k)
+        rest.remove(k)
+    return out, len(found)
+
+
 def shape_stages(
-    pool: Pool, spec: TopicSpec, spine: list[str], anchors: set[str]
+    pool: Pool, spec: TopicSpec, spine: list[str], anchors: set[str], foundations: int = 0
 ) -> tuple[list[list[str]], list[str], list[str]]:
     """Cut the spine into stages (always contiguous, so reading order and prerequisites are untouched).
     A story: before the method · the method · after it. A map: a new stage where the spine moves to
-    another family of approaches, at most one stage per family plus one. Otherwise (paths built before
+    another family of approaches, at most one stage per family plus one; the first `foundations` papers
+    (shared groundwork, see map_spine) are a stage of their own, named for no family. Otherwise (paths built before
     shapes): a new stage at each anchor."""
     if spec.shape == "story" and pool.focus in spine:
         i = spine.index(pool.focus)
@@ -53,31 +94,35 @@ def shape_stages(
         return [s for s, _ in kept], [h for _, h in kept], ["" for _ in kept]
     if spec.shape == "map" and pool.family:
         labels: list[int | None] = []
-        for k in spine:
+        for k in spine[foundations:]:
             labels.append(pool.family.get(k, labels[-1] if labels else None))
-        segs: list[list[str]] = []
-        seg_label: list[int | None] = []
-        for k, lab in zip(spine, labels, strict=True):
+        segs: list[list[str]] = [spine[:foundations]] if foundations else []
+        seg_label: list[int | None] = [-1] if foundations else []  # -1: the foundations
+        for k, lab in zip(spine[foundations:], labels, strict=True):
             if not segs or lab != seg_label[-1]:
                 segs.append([])
                 seg_label.append(lab)
             segs[-1].append(k)
         cap = max(2, min(len(spec.subtopics) + 1, 6))
-        while len(segs) > cap:  # merge the smallest stage into its smaller neighbour
-            j = min(range(len(segs)), key=lambda x: (len(segs[x]), x))
-            n = j - 1 if j == len(segs) - 1 or (j > 0 and len(segs[j - 1]) <= len(segs[j + 1])) else j + 1
+        first = 1 if foundations else 0  # the foundations stage is never merged with a family
+        while len(segs) - first > max(1, cap - first):  # merge the smallest stage into its smaller neighbour
+            j = min(range(first, len(segs)), key=lambda x: (len(segs[x]), x))
+            n = j - 1 if j == len(segs) - 1 or (j > first and len(segs[j - 1]) <= len(segs[j + 1])) else j + 1
             lo, hi = sorted((j, n))
             keep = lo if len(segs[lo]) >= len(segs[hi]) else hi
             segs[lo : hi + 1] = [segs[lo] + segs[hi]]
             seg_label[lo : hi + 1] = [seg_label[keep]]
         approach = []
-        for s in segs:  # the family most of the stage's papers belong to
+        for i, s in enumerate(segs):  # the family most of the stage's papers belong to
+            if foundations and i == 0:
+                approach.append("")  # shared groundwork: no family, so nothing to go deeper into
+                continue
             fams = [pool.family[k] for k in s if k in pool.family]
             top = max(set(fams), key=fams.count) if fams else None
             approach.append(spec.subtopics[top] if top is not None and top < len(spec.subtopics) else "")
         hints = [f"one family of approaches: {a}" if a else "" for a in approach]
-        if hints:
-            hints[0] = "the foundations" + (f", leading into {approach[0]}" if approach[0] else "")
+        if foundations:
+            hints[0] = "the foundations: what the families of approaches below all build on"
         return segs, hints, approach
     stages: list[list[str]] = []
     for k in spine:
@@ -219,6 +264,9 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
             if not tail or nx.has_path(sdag, tail[-1], k):
                 tail.append(k)
         spine.extend(tail)
+    foundations = 0
+    if spec.shape == "map" and pool.family:  # foundations first, then each family's papers together
+        spine, foundations = map_spine(pool, dag, spine, topo_rank)
     spine_idx = {k: i for i, k in enumerate(spine)}
     branches: dict[str, str] = {}
     prelude: set[str] = set()
@@ -236,7 +284,7 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
         else:  # unrelated by citation: hang it off the latest spine paper not newer than it
             older = [s for s in spine if yr[s] <= yr[k]]
             branches[k] = older[-1] if older else spine[0]
-    stages, hints, approach = shape_stages(pool, spec, spine, set(anchors))
+    stages, hints, approach = shape_stages(pool, spec, spine, set(anchors), foundations)
     if spec.shape == "map" and pool.family:
         _home_by_family(pool, spec, dag, spine_idx, stages, approach, branches, prelude, topo_rank)
 

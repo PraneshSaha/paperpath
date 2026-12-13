@@ -201,8 +201,22 @@ def test_a_map_starts_a_stage_where_the_family_changes_and_names_it():
     fam = {"P1": 0, "P2": 0, "M": 1, "S1": 1, "S2": 2, "S3": 2}
     spine, (stages, hints, approach) = _shaped("map", family=fam)
     assert stages == [["P1", "P2"], ["M", "S1"], ["S2", "S3"]]
-    assert approach == ["a", "b", "c"] and hints[0].startswith("the foundations") and "b" in hints[1]
+    # no shared foundations: the first stage is a family too, named and offered for going deeper
+    assert approach == ["a", "b", "c"] and "a" in hints[0] and "b" in hints[1]
     assert [k for s in stages for k in s] == spine  # stages stay contiguous: reading order is untouched
+
+
+def test_a_maps_foundations_are_a_stage_of_their_own_named_for_no_family():
+    from paperpath.pathbuilder.order import shape_stages
+    from paperpath.pathbuilder.pool import Pool
+
+    pool = Pool()
+    pool.family = {"P1": 0, "P2": 2, "M": 1, "S1": 1, "S2": 2, "S3": 2}
+    sp = spec().model_copy(update={"shape": "map", "subtopics": ["a", "b", "c"]})
+    spine = ["P1", "P2", "M", "S1", "S2", "S3"]
+    stages, hints, approach = shape_stages(pool, sp, spine, set(), foundations=2)
+    assert stages == [["P1", "P2"], ["M", "S1"], ["S2", "S3"]]
+    assert approach == ["", "b", "c"] and hints[0].startswith("the foundations")  # not labelled "a" or "c"
 
 
 def test_a_map_that_zigzags_between_families_is_merged_down_to_at_most_one_stage_per_family_plus_one():
@@ -262,4 +276,48 @@ def test_a_side_paper_follows_a_prerequisite_that_moved_to_a_later_family_stage(
     stage = {k: i for i, st in enumerate(o.stages) for k in st}
     assert stage[o.branches["H"]] == 1  # its family's stage
     assert stage[o.branches["Z"]] >= stage[o.branches["H"]]  # never listed before what it builds on
+    assert_reading_order_valid(o, sel)
+
+
+def _map_pool(papers, family, anchors):
+    pool = make_pool(papers, anchors=anchors)
+    pool.family = family
+    return pool, spec("standard").model_copy(update={"shape": "map", "subtopics": ["a", "b"]})
+
+
+def test_a_map_reads_each_family_together_after_the_shared_foundations():
+    """F is built on by both families; a and b grew side by side (a1 2020, b1 2021, a2 2022, b2 2023).
+    In time order the stages would alternate a, b, a, b (seen live); a map reads F, then a, then b. X is
+    built on only through F, but F builds on it, so it is part of the foundations too."""
+    papers = {
+        "X": (2014, [], 5.0),
+        "F": (2017, ["X"], 5.0),
+        "a1": (2020, ["F"], 5.0),
+        "b1": (2021, ["F"], 5.0),
+        "a2": (2022, ["a1"], 5.0),
+        "b2": (2023, ["b1"], 5.0),
+    }
+    fam = {"X": 0, "F": 0, "a1": 0, "a2": 0, "b1": 1, "b2": 1}
+    pool, sp = _map_pool(papers, fam, anchors=list(papers))
+    sel = list(papers)
+    o = order(pool, sp, sel)
+    assert o.stages == [["X", "F"], ["a1", "a2"], ["b1", "b2"]] and o.stage_approach == ["", "a", "b"]
+    assert_reading_order_valid(o, sel)
+
+
+def test_grouping_families_never_puts_a_paper_before_what_it_builds_on():
+    """a2 builds on b1 (and only family a does): family a can't be read in one go, so b comes between its
+    two papers rather than a2 before b1."""
+    papers = {
+        "F": (2017, [], 5.0),
+        "a1": (2020, ["F"], 5.0),
+        "b1": (2021, ["F"], 5.0),
+        "a2": (2022, ["a1", "b1"], 5.0),
+        "b2": (2023, ["F"], 5.0),
+    }
+    fam = {"F": 0, "a1": 0, "a2": 0, "b1": 1, "b2": 1}
+    pool, sp = _map_pool(papers, fam, anchors=list(papers))
+    sel = list(papers)
+    o = order(pool, sp, sel)
+    assert o.spine == ["F", "a1", "b1", "b2", "a2"] and o.stages[0] == ["F"]
     assert_reading_order_valid(o, sel)
