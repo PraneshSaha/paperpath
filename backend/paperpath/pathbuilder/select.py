@@ -15,6 +15,7 @@ from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, TopicSpec
 REDUNDANCY = 0.20  # MMR penalty × max cosine to an already-selected paper
 AGE_TILT = 0.12  # Classics / Recent: the greedy fill adds up to this for the oldest / newest papers
 FOUNDATIONS = {"classics": 2, "balanced": 1, "recent": 1}  # foundational picks (oldest quartile)
+STORY_BONUS = 0.15  # a story: papers the method cites, and papers that cite it, rank higher in the fill
 EARLIER = 2  # with a From year: at most this many papers from before it (if foundations are kept)
 MIN_RELEVANCE = 0.55  # off-topic guard for non-anchor picks (SPECTER2 cosine)
 MIN_RELEVANCE_CALIBRATED = 0.30  # the same guard on the per-pool 0..1 scale used for local vectors
@@ -49,11 +50,13 @@ def select(
     recency: str = "balanced",
     from_year: int | None = None,
     keep_foundations: bool = True,
+    around: str | None = None,
 ) -> list[str]:
     """Recency: Classics takes two foundations, a smaller frontier quota and tilts the fill to older papers;
     Recent the reverse (one foundation, a larger frontier quota, a tilt to newer papers). A From year
     leaves out everything older, except papers you chose and, if foundations are kept, up to EARLIER of
-    the most central earlier ones (named landmarks first)."""
+    the most central earlier ones (named landmarks first). `around` is the method a story is about: what
+    it built on and what built on it get STORY_BONUS in the fill."""
     _spine_max, total = DEPTH_BUDGET[spec.depth]
     min_rel = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
     chosen: list[str] = []
@@ -164,6 +167,12 @@ def select(
     ys = [c.rec.year for c in in_range if c.rec.year]
     lo, hi = (min(ys), max(ys)) if ys else (0, 0)
 
+    near = (
+        set(pool.graph.successors(around)) | set(pool.graph.predecessors(around))
+        if around and around in pool.graph
+        else set()
+    )  # graph edges run citing → cited: successors are what it cites, predecessors what cites it
+
     def tilt(c: Any) -> float:
         if recency == "balanced" or not c.rec.year or hi == lo:
             return 0.0
@@ -182,7 +191,7 @@ def select(
             ):
                 continue
             c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)
-            s = base_score(c, w) + tilt(c)
+            s = base_score(c, w) + tilt(c) + (STORY_BONUS if c.key in near else 0.0)
             red = max(
                 (
                     cos(c.vec, pool.cands[k].vec)

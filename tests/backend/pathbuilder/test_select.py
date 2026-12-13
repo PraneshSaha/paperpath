@@ -172,3 +172,21 @@ def test_a_paper_you_chose_stays_even_before_the_from_year():
     chosen = select(pool, spec(), [], Weights(), TODAY, from_year=2015, keep_foundations=False)
     assert "P1996" in chosen
     assert all(pool.cands[k].rec.year >= 2015 for k in chosen if k != "P1996")
+
+
+def test_a_story_prefers_what_the_method_built_on_and_what_built_on_it():
+    """Two equally good papers per slot: the ones in the method's citation neighbourhood win in a story;
+    without a method to centre on, the slightly higher-scoring strangers win."""
+    pool = pool_of(
+        cand("M", 2015, 0.9),
+        *[cand(f"N{i}", 2010 + i, 0.80) for i in range(4)],  # cited by or citing M
+        *[cand(f"X{i}", 2010 + i, 0.84) for i in range(4)],  # a little more relevant, unrelated to M
+        anchors=["M"],
+    )
+    for i in range(4):
+        pool.graph.add_edge("M", f"N{i}") if i < 2 else pool.graph.add_edge(f"N{i}", "M")
+    story = set(select(pool, spec("overview"), [], Weights(), TODAY, around="M"))
+    plain = set(select(pool, spec("overview"), [], Weights(), TODAY))
+    n = DEPTH_BUDGET["overview"][1] - 1  # slots after the method itself
+    assert len(story & {f"N{i}" for i in range(4)}) == min(4, n)
+    assert len(plain & {f"X{i}" for i in range(4)}) > len(plain & {f"N{i}" for i in range(4)})

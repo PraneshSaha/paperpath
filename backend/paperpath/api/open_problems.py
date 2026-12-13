@@ -95,7 +95,8 @@ async def extend(path_id: str, body: ExtendIn, rt: RT) -> dict[str, Any]:
             topic, extra = svc.extend_topic(c, path_id, body.kind, body.ref)
             parent = c.execute("SELECT depth FROM paths WHERE id = ?", (path_id,)).fetchone()
             opts = BuildOptions(kind="topic", topic=topic, depth=(parent[0] if parent and parent[0] else "overview"), branches=True,
-                                frontier_months=int(extra.get("frontier_months", 24)))  # fmt: skip
+                                frontier_months=int(extra.get("frontier_months", 24)),
+                                **{k: extra[k] for k in ("recency", "from_year", "keep_foundations") if k in extra})  # fmt: skip
             pid = psvc.create_path(c, opts)
             c.execute(
                 "UPDATE paths SET parent_path_id = ?, extension_kind = ? WHERE id = ?",

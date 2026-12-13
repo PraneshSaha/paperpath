@@ -456,3 +456,51 @@ def test_recency_and_from_year_are_kept_with_the_path_and_shape_the_build(client
 def test_a_bad_recency_choice_is_refused(client, ai, bad):
     r = client.post("/api/paths", json={"topic": "R-CNN", **bad})
     assert r.status_code == 422
+
+
+def test_a_method_gets_a_story_and_a_field_gets_a_map_with_families_to_go_deeper(client, ai, monkeypatch):
+    """Auto: "R-CNN" names one method, so the path is its story, cut before / the method / after, and the
+    stage writer is told so. A longer topic names a field: a map whose stages are families of approaches,
+    each offered for a deeper path. A learner's choice overrides the topic step."""
+    from paperpath.llm import dev_fakes
+
+    plans: list[str] = []
+    real = dev_fakes.HANDLERS["PathPlan"]
+    monkeypatch.setitem(dev_fakes.HANDLERS, "PathPlan", lambda text: plans.append(text) or real(text))
+
+    story = build(client, topic="R-CNN", depth="standard")
+    assert "shape: story of “Faster R-CNN" in _step(story, "intent")["detail"]
+    by_stage: dict[int, list[str]] = {}
+    for n in story["nodes"]:
+        if n["spine"]:
+            by_stage.setdefault(n["stage"], []).append(n["title"])
+    method_stage = [s for s, ts in by_stage.items() if any(t.startswith("Faster R-CNN") for t in ts)]
+    assert method_stage and by_stage[method_stage[0]] == [
+        t for t in by_stage[method_stage[0]] if t.startswith("Faster")
+    ]
+    assert 0 < method_stage[0] < max(by_stage)  # something before it and something after it
+    assert "<shape>the story of one method" in plans[-1] and "<method>Faster R-CNN</method>" in plans[-1]
+    assert not any(s.get("approach") for s in story["stages"])
+
+    field = build(client, topic="R-CNN and how object detection got fast", depth="standard")
+    assert "shape: map of the field" in _step(field, "intent")["detail"]
+    approaches = [s["approach"] for s in field["stages"] if s.get("approach")]
+    assert approaches and set(approaches) <= {
+        "two-stage detectors",
+        "feature pyramids",
+        "instance segmentation",
+    }
+    assert "<shape>a map of a field" in plans[-1]
+    # going deeper into a family builds a path about that family, with the same recency choice
+    i = next(i for i, s in enumerate(field["stages"]) if s.get("approach"))
+    r = client.post(f"/api/paths/{field['id']}/extend", json={"kind": "deeper", "ref": str(i)})
+    assert r.status_code == 201 and r.json()["topic"].startswith(field["stages"][i]["approach"])
+    wait_idle(client, timeout=60)
+
+    forced = build(client, topic="R-CNN", depth="standard", shape="map")
+    assert forced["options"]["shape"] == "map" and "shape: map" in _step(forced, "intent")["detail"]
+    assert "you chose it" in _step(forced, "intent")["detail"]
+
+
+def test_an_unknown_shape_is_refused(client, ai):
+    assert client.post("/api/paths", json={"topic": "R-CNN", "shape": "tree"}).status_code == 422

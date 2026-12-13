@@ -476,7 +476,15 @@ def extend_topic(
         ).fetchone()
         if r is None or not r[0]:
             raise OPError("That stage doesn't exist.", 404)
-        return f"{r[0]} (going deeper, after {base})", {}
+        row = c.execute("SELECT stages_json FROM paths WHERE id = ?", (path_id,)).fetchone()
+        stages = _j(row[0] if row else None, []) or []
+        i = int(ref or 0)
+        approach = (stages[i] or {}).get("approach", "") if 0 <= i < len(stages) else ""
+        inp = p["input"] or {}
+        keep = {k: inp[k] for k in ("recency", "from_year", "keep_foundations") if k in inp}
+        if approach:  # a map's stage is one family of approaches: the deeper path is a map of that family
+            return f"{approach} (one family of approaches in {base})", keep
+        return f"{r[0]} (going deeper, after {base})", keep
     if kind == "weak_concept":
         r = c.execute("SELECT name FROM concepts WHERE id = ?", (int(ref or 0),)).fetchone()
         if r is None:

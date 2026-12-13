@@ -14,6 +14,7 @@ from typing import Any
 _PAPER = re.compile(r"^\[(\d+)\] (?:stage (\d+) · (\w+) · )?(.+?) \((\d{4}|None)\)(?:\.| |$).*$", re.M)
 _GROUP = re.compile(r"^\[(\d+)\] (.+)$", re.M)
 
+FASTER_RCNN = "Faster R-CNN"
 DETECTION_LANDMARKS = [
     "Rich feature hierarchies for accurate object detection",
     "Fast R-CNN",
@@ -47,17 +48,32 @@ def topic(text: str) -> dict[str, Any]:
     q = _question(text) or "a research topic"
     chosen = [html.unescape(m.group(4)) for m in _PAPER.finditer(text)]
     detection = re.search(r"detect|r-cnn|rcnn", q + " ".join(chosen), re.I)
+    # shape: a <shape> in the request wins; otherwise a request of one or two words names one method
+    forced = re.search(r"<shape>([^<]*)</shape>", text)
+    story = ("story" in forced.group(1)) if forced else len(q.split()) <= 2
+    landmarks = chosen or (DETECTION_LANDMARKS if detection else [q])
+    if story and detection:  # the story of Faster R-CNN: why it came, how, what fixed it
+        subtopics = [
+            "region proposal bottleneck",
+            "region proposal networks",
+            "multi-scale and mask extensions",
+        ]
+    elif detection:  # a map of detection: families of approaches
+        subtopics = ["two-stage detectors", "feature pyramids", "instance segmentation"]
+    else:
+        subtopics = [f"{q} methods", f"{q} applications"]
     return {
+        "shape": "story" if story else "map",
+        "shape_reason": "names one method" if story else "names a field",
+        "focus_method": (FASTER_RCNN if detection else landmarks[0]) if story else "",
         "title": (q[:1].upper() + q[1:])[:80],
         # "flaky" is kept so the scenario hook (registry._flaky_once) can see it in later steps
         "core_query": ("flaky " if "flaky" in q.lower() else "") + "region-based object detection"
         if detection
         else q,
         "aliases": ["two-stage detectors"] if detection else [],
-        "subtopics": ["two-stage detectors", "feature pyramids", "instance segmentation"]
-        if detection
-        else [f"{q} methods", f"{q} applications"],
-        "landmark_titles": chosen or (DETECTION_LANDMARKS if detection else [q]),
+        "subtopics": subtopics,
+        "landmark_titles": landmarks,
         "arxiv_categories": ["cs.CV"] if detection else [],
         "scope_notes": "Dev topic spec.",
     }

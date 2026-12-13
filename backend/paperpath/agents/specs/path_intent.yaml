@@ -22,6 +22,15 @@ instructions:
     - If the learner chose papers, they are the anchors: describe the topic they share, and include their
       titles among the landmarks.
     - Subtopics are the threads of the field (methods, problems, families of models), not paper names.
+    - Decide the shape of the path. If the request names one method, model or paper family (for example
+      "R-CNN", "PPO", "LoRA"), the shape is story: the path tells why the method came, how it works, its
+      shortcomings and the papers that improved it. Give focus_method, the exact title of the paper that
+      introduced it, and make the subtopics the parts of that story (the problem before it, the method,
+      its weaknesses, the improvements). If the request names a field or a problem (for example "deep
+      reinforcement learning for robot control"), the shape is map: the path goes from the foundations
+      through each family of approaches to recent work. Make the subtopics those families (3 to 6), so
+      the learner can later go deeper into any one of them, and leave focus_method empty.
+    - If the request has a <shape>, use that shape.
     - If the request has a <focus>, follow it: with a recent focus or a start year, name landmarks from
       that period, plus at most one or two earlier papers the period builds on; with a classics focus,
       name the established papers first.
@@ -34,7 +43,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 3
+    version: 4
     role: path_builder
     deps: PathBuildDeps
     output: TopicSpecOut
@@ -43,6 +52,9 @@ metadata:
       <question>{{input.question}}</question>
       {{#if input.focus}}
       <focus>{{input.focus}}</focus>
+      {{/if}}
+      {{#if input.shape}}
+      <shape>{{input.shape}}</shape>
       {{/if}}
       {{#if input.papers}}
       <paper_excerpt note="papers the learner chose">

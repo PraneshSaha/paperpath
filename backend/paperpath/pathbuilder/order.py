@@ -22,6 +22,69 @@ class Ordered:
         default_factory=list
     )  # full reading order (spine with branches after their parent)
     removed_cycle_edges: list[tuple[str, str]] = field(default_factory=list)
+    # per stage, what it is for (told to the pedagogy step) and, in a map, the family of approaches it
+    # covers ("" for none): the path page offers to go deeper into it
+    stage_hints: list[str] = field(default_factory=list)
+    stage_approach: list[str] = field(default_factory=list)
+
+
+STORY_ROLES = (
+    "why it came: the problem, and what came before the method",
+    "the method itself",
+    "its shortcomings, and the papers that fixed them",
+)
+
+
+def shape_stages(
+    pool: Pool, spec: TopicSpec, spine: list[str], anchors: set[str]
+) -> tuple[list[list[str]], list[str], list[str]]:
+    """Cut the spine into stages (always contiguous, so reading order and prerequisites are untouched).
+    A story: before the method · the method · after it. A map: a new stage where the spine moves to
+    another family of approaches, at most one stage per family plus one. Otherwise (paths built before
+    shapes): a new stage at each anchor."""
+    if spec.shape == "story" and pool.focus in spine:
+        i = spine.index(pool.focus)
+        parts = [
+            (spine[:i], STORY_ROLES[0]),
+            ([pool.focus], STORY_ROLES[1]),
+            (spine[i + 1 :], STORY_ROLES[2]),
+        ]
+        kept = [(s, h) for s, h in parts if s]
+        return [s for s, _ in kept], [h for _, h in kept], ["" for _ in kept]
+    if spec.shape == "map" and pool.family:
+        labels: list[int | None] = []
+        for k in spine:
+            labels.append(pool.family.get(k, labels[-1] if labels else None))
+        segs: list[list[str]] = []
+        seg_label: list[int | None] = []
+        for k, lab in zip(spine, labels, strict=True):
+            if not segs or lab != seg_label[-1]:
+                segs.append([])
+                seg_label.append(lab)
+            segs[-1].append(k)
+        cap = max(2, min(len(spec.subtopics) + 1, 6))
+        while len(segs) > cap:  # merge the smallest stage into its smaller neighbour
+            j = min(range(len(segs)), key=lambda x: (len(segs[x]), x))
+            n = j - 1 if j == len(segs) - 1 or (j > 0 and len(segs[j - 1]) <= len(segs[j + 1])) else j + 1
+            lo, hi = sorted((j, n))
+            keep = lo if len(segs[lo]) >= len(segs[hi]) else hi
+            segs[lo : hi + 1] = [segs[lo] + segs[hi]]
+            seg_label[lo : hi + 1] = [seg_label[keep]]
+        approach = []
+        for s in segs:  # the family most of the stage's papers belong to
+            fams = [pool.family[k] for k in s if k in pool.family]
+            top = max(set(fams), key=fams.count) if fams else None
+            approach.append(spec.subtopics[top] if top is not None and top < len(spec.subtopics) else "")
+        hints = [f"one family of approaches: {a}" if a else "" for a in approach]
+        if hints:
+            hints[0] = "the foundations" + (f", leading into {approach[0]}" if approach[0] else "")
+        return segs, hints, approach
+    stages: list[list[str]] = []
+    for k in spine:
+        if not stages or (k in anchors and stages[-1]):
+            stages.append([])
+        stages[-1].append(k)
+    return stages, ["" for _ in stages], ["" for _ in stages]
 
 
 def _year(pool: Pool, k: str) -> int:
@@ -133,12 +196,7 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
         else:  # unrelated by citation: hang it off the latest spine paper not newer than it
             older = [s for s in spine if yr[s] <= yr[k]]
             branches[k] = older[-1] if older else spine[0]
-    # stages: a new stage starts at each anchor
-    stages: list[list[str]] = []
-    for k in spine:
-        if not stages or (k in anchors and stages[-1]):
-            stages.append([])
-        stages[-1].append(k)
+    stages, hints, approach = shape_stages(pool, spec, spine, set(anchors))
 
     # Reading order: a topological sort (prerequisites always first), grouped by spine position:
     # prelude of spine[i] → spine[i] → branches of spine[i]. Three groups per spine paper, so a prelude of
@@ -150,4 +208,4 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
         return (3 * p - 1, topo_rank[k]) if k in prelude else (3 * p + 1, topo_rank[k])
 
     full = list(nx.lexicographical_topological_sort(dag, key=lambda k: (*group(k), k)))
-    return Ordered(spine, branches, stages, dag, full, removed)
+    return Ordered(spine, branches, stages, dag, full, removed, hints, approach)

@@ -153,6 +153,7 @@ function PathView({ p }: { p: Path }) {
                   {view === "concept" && <ConceptMap path={p} sel={sel} onConcept={(id) => openConcept({ id })} />}
                 </div>
               )}
+              <Families p={p} />
               {p.status === "active" && <LastStage p={p} />}
               <WhyNot p={p} />
             </div>
@@ -525,6 +526,58 @@ function Lineage({ p }: { p: Path }) {
   );
 }
 
+/** A map of a field: each stage is one family of approaches, and each can become a path of its own. */
+function Families({ p }: { p: Path }) {
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const qc = useQueryClient();
+  const go = useMutation({
+    mutationFn: (i: number) => openProblems.extend(p.id, "deeper", String(i)),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["paths"] });
+      toast(`Building “${r.topic}”`);
+      void navigate({ to: "/paths/$pathId", params: { pathId: r.id } });
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : String(e)),
+  });
+  // one row per family; a family the spine comes back to covers more than one stage
+  const fams: { approach: string; stages: number[] }[] = [];
+  p.stages.forEach((s, i) => {
+    if (!s.approach) return;
+    const f = fams.find((x) => x.approach === s.approach);
+    if (f) f.stages.push(i);
+    else fams.push({ approach: s.approach, stages: [i] });
+  });
+  if (!fams.length) return null;
+  const active = p.status === "active";
+  return (
+    <Card>
+      <div className="flex flex-col gap-2" aria-label="Families of approaches" role="group">
+        <h3>Families of approaches</h3>
+        <span className="text-[12.5px] text-muted">
+          This path maps the field. Pick a family to get a path of its own{active ? "." : " (finalise this path first)."}
+        </span>
+        <ul className="flex flex-col gap-1.5">
+          {fams.map((f) => (
+            <li key={f.approach} className="flex flex-wrap items-center justify-between gap-2" data-approach={f.approach}>
+              <span className="text-[13px]">
+                <b>{f.approach}</b>
+                <span className="text-muted">
+                  {" "}
+                  · {f.stages.length === 1 ? "stage" : "stages"} {f.stages.map((i) => `${i + 1}: ${p.stages[i].title}`).join(", ")}
+                </span>
+              </span>
+              <Button size="sm" disabled={!active || go.isPending} onClick={() => go.mutate(f.stages[0])}>
+                Go deeper
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Card>
+  );
+}
+
 /** Extend…: a child path through the usual builder (docs/phases/M6.md §1.6). */
 function ExtendMenu({ p }: { p: Path }) {
   const navigate = useNavigate();
@@ -568,6 +621,7 @@ function ExtendMenu({ p }: { p: Path }) {
             p.stages.map((s, i) => (
               <Button key={i} variant="ghost" className="justify-start" onClick={() => go.mutate({ kind: "deeper", ref: String(i) })} disabled={go.isPending}>
                 Stage {i + 1}: {s.title}
+                {s.approach ? <span className="text-muted"> · {s.approach}</span> : null}
               </Button>
             ))}
           {pick === "weak_concept" &&

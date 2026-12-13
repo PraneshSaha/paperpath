@@ -171,3 +171,42 @@ def test_the_spine_stays_within_the_depth_budget(depth, anchors):
     assert [int(k[1:]) for k in o.spine] == sorted(int(k[1:]) for k in o.spine)  # along the chain
     assert sum(len(s) for s in o.stages) == len(o.spine) and o.stages[-1][0] == anchors[1]
     assert_reading_order_valid(o, sel)
+
+
+# ---- topic shape: how the spine is cut into stages -------------------------------------------------
+def _shaped(shape, focus=None, family=None, subtopics=("a", "b", "c")):
+    from paperpath.pathbuilder.order import shape_stages
+    from paperpath.pathbuilder.pool import Pool
+
+    pool = Pool()
+    pool.focus, pool.family = focus, dict(family or {})
+    sp = spec().model_copy(update={"shape": shape, "subtopics": list(subtopics)})
+    spine = ["P1", "P2", "M", "S1", "S2", "S3"]
+    return spine, shape_stages(pool, sp, spine, anchors={"P1", "M", "S2"})
+
+
+def test_a_story_is_cut_into_before_the_method_the_method_and_after():
+    _, (stages, hints, approach) = _shaped("story", focus="M")
+    assert stages == [["P1", "P2"], ["M"], ["S1", "S2", "S3"]]
+    assert "why it came" in hints[0] and "shortcomings" in hints[2] and approach == ["", "", ""]
+    # the method first: no empty "before" stage
+    _, (stages, hints, _) = _shaped("story", focus="P1")
+    assert stages == [["P1"], ["P2", "M", "S1", "S2", "S3"]] and "method itself" in hints[0]
+    # a story whose method never reached the spine falls back to stages at anchors
+    _, (stages, _, _) = _shaped("story", focus="elsewhere")
+    assert stages == [["P1", "P2"], ["M", "S1"], ["S2", "S3"]]
+
+
+def test_a_map_starts_a_stage_where_the_family_changes_and_names_it():
+    fam = {"P1": 0, "P2": 0, "M": 1, "S1": 1, "S2": 2, "S3": 2}
+    spine, (stages, hints, approach) = _shaped("map", family=fam)
+    assert stages == [["P1", "P2"], ["M", "S1"], ["S2", "S3"]]
+    assert approach == ["a", "b", "c"] and hints[0].startswith("the foundations") and "b" in hints[1]
+    assert [k for s in stages for k in s] == spine  # stages stay contiguous: reading order is untouched
+
+
+def test_a_map_that_zigzags_between_families_is_merged_down_to_at_most_one_stage_per_family_plus_one():
+    fam = {"P1": 0, "P2": 1, "M": 0, "S1": 1, "S2": 0, "S3": 1}  # alternates every paper
+    spine, (stages, _, approach) = _shaped("map", family=fam, subtopics=("a", "b"))
+    assert len(stages) <= 3 and [k for s in stages for k in s] == spine
+    assert all(a in ("a", "b") for a in approach)

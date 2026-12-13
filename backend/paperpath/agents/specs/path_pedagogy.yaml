@@ -22,18 +22,38 @@ instructions:
     - Keep each note to one or two sentences.
     - A paper placed as "companion overview (optional)" is an in-depth survey. Say in its why that it is
       optional, and what it ties together. Never suggest a swap that adds a survey.
+    - If the request gives a <shape>, write the path in that shape:
+      - The story of one method (named in <method>): stage names follow the story (the problem before
+        it, the method, its limits and the fixes). For the papers before the method, say what problem
+        they leave open. For the papers after it, say which shortcoming of the method each one fixes.
+      - A map of a field: name each stage after its family of approaches, and say in the summary how
+        that family differs from the others, so the learner can pick one to go deeper into.
+    - If <stages> gives a stage's purpose, the stage's name and summary must fit it.
     </rules>
 model_settings: {temperature: 0.2}
 retries: 3
 capabilities: []
 metadata:
   paperpath:
-    version: 3
+    version: 4
     role: path_builder
     deps: PathBuildDeps
     output: PathPlan
     fragments: [untrusted_content, json_output_discipline]
     user_template: |
+      {{#if input.shape}}
+      <shape>{{input.shape}}</shape>
+      {{/if}}
+      {{#if input.method}}
+      <method>{{input.method}}</method>
+      {{/if}}
+      {{#if input.stages}}
+      <stages>
+      {{#each input.stages}}
+      stage {{this.n}}: {{this.hint}}
+      {{/each}}
+      </stages>
+      {{/if}}
       <paper_excerpt note="the path, in reading order">
       {{#each input.papers}}
       [{{this.n}}] stage {{this.stage}} · {{this.place}} · {{this.title}} ({{this.year}})

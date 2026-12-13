@@ -13,3 +13,8 @@ recent:
   input:
     question: "Deep reinforcement learning for robot control"
     focus: "favour recent work; keep only the older papers needed to follow it; papers from 2018 on, plus one or two earlier foundations"
+forced_story:
+  learner: {name: Sam}
+  input:
+    question: "PPO"
+    shape: "the story of one method: why it came, how it works, its shortcomings, what improved it"

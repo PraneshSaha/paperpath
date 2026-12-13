@@ -75,6 +75,8 @@ class BuildOptions(BaseModel):
     recency: Recency = "balanced"
     from_year: int | None = Field(default=None, ge=1900, le=2100)  # only papers from this year on…
     keep_foundations: bool = True  # …plus one or two earlier foundations the field builds on
+    # what kind of path: the topic step decides (auto), or the learner does
+    shape: Literal["auto", "story", "map"] = "auto"
 
     def focus(self) -> str:
         """The recency choice in words, for the prompts and the build log ("" for the default)."""
@@ -89,6 +91,10 @@ class BuildOptions(BaseModel):
                 + (", plus one or two earlier foundations" if self.keep_foundations else " only")
             )
         return "; ".join(parts)
+
+
+SHAPE_STORY = "the story of one method: why it came, how it works, its shortcomings, what improved it"
+SHAPE_MAP = "a map of a field: from the foundations through each family of approaches to recent work"
 
 
 class StepError(RuntimeError):
@@ -325,10 +331,22 @@ class PathBuild:
         ]
         search = ScholarSearch(self.scholar, self.arxiv)
         deps = PathBuildDeps(
-            input=Input.model_validate({"question": question, "papers": listed, "focus": o.focus()}),
+            input=Input.model_validate(
+                {
+                    "question": question,
+                    "papers": listed,
+                    "focus": o.focus(),
+                    "shape": {"story": SHAPE_STORY, "map": SHAPE_MAP}.get(o.shape, ""),
+                }
+            ),
             services=search,
         )
         out: TopicSpecOut = await self.run_agent("path_intent", deps)
+        shape = out.shape if o.shape == "auto" else o.shape
+        focus_method = out.focus_method.strip() if shape == "story" else ""
+        landmarks = [] if papers else [t for t in out.landmark_titles if t.strip()][:8]
+        if focus_method and not papers and focus_method.lower() not in {t.lower() for t in landmarks}:
+            landmarks = [*landmarks[:7], focus_method]  # the story's method is always an anchor
         spec = TopicSpec(
             slug=slugify(out.title),
             title=out.title.strip() or question[:80],
@@ -336,8 +354,11 @@ class PathBuild:
             aliases=[a for a in out.aliases if a.strip()][:5],
             subtopics=[s for s in out.subtopics if s.strip()][:6] or [out.core_query or question],
             # the learner's own papers are the anchors; the model's landmarks only fill a topic request
-            landmarks=[] if papers else [t for t in out.landmark_titles if t.strip()][:8],
+            landmarks=landmarks,
             depth=o.depth,
+            shape=shape,
+            shape_reason=(out.shape_reason.strip() if o.shape == "auto" else "you chose it")[:160],
+            focus_method=focus_method,
         )
         return _intent_detail(spec, searches=search.searches), {
             **spec.model_dump(),
@@ -467,9 +488,11 @@ class PathBuild:
     async def _select(self, spec: TopicSpec, subs: list[np.ndarray]) -> tuple[str, dict[str, Any]]:
         verdicts, check_line = await self._judge_surveys(spec)  # before selection: it decides who competes
         o = self.opts
+        self._shape_pool(spec, subs)
         chosen = select(
             self.pool, spec, subs, self.w, self.today,
             recency=o.recency, from_year=o.from_year, keep_foundations=o.keep_foundations,
+            around=self.pool.focus if spec.shape == "story" else None,
         )  # fmt: skip
         if len(chosen) < 2:
             raise StepError("Too few related papers were found to make a path. Try a broader topic.")
@@ -495,6 +518,19 @@ class PathBuild:
         kept, line = self._companions(spec, chosen, verdicts)
         lines = [x for x in (check_line, line) if x]
         return detail + "".join(f"\n{x}" for x in lines), {"chosen": chosen + kept, "surveys": verdicts}
+
+    def _shape_pool(self, spec: TopicSpec, subs: list[np.ndarray]) -> None:
+        """What select and order need for the shape: the story's method in the pool, and each paper's
+        closest subtopic (a map's stages follow the families of approaches)."""
+        from paperpath.ingest.records import title_norm
+        from paperpath.pathbuilder.select import subtopic_sims
+
+        if spec.focus_method:
+            want = title_norm(spec.focus_method)
+            hits = [k for k, c in self.pool.cands.items() if c.rec.title_norm.startswith(want)]
+            self.pool.focus = next((k for k in hits if k in self.pool.anchors), hits[0] if hits else None)
+        if subs:
+            self.pool.family = {k: int(np.argmax(v)) for k, v in subtopic_sims(self.pool, subs).items()}
 
     def _relevant(self, pick: Any, n: int) -> list[Any]:
         cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
@@ -771,7 +807,19 @@ class PathBuild:
             "path_pedagogy",
             PathBuildDeps(
                 topic=TopicCtx(core_query=spec.core_query, subtopics=spec.subtopics),
-                input=Input.model_validate({"papers": listed, "candidates": cands}),
+                input=Input.model_validate(
+                    {
+                        "papers": listed,
+                        "candidates": cands,
+                        "shape": {"story": SHAPE_STORY, "map": SHAPE_MAP}.get(spec.shape, ""),
+                        "method": spec.focus_method,
+                        "stages": [
+                            {"n": i + 1, "hint": h}
+                            for i, h in enumerate(o.stage_hints)
+                            if h  # only stages the shape gave a purpose
+                        ],
+                    }
+                ),
             ),
         )
         notes = {}
@@ -803,7 +851,12 @@ class PathBuild:
         result = {
             "title": out.title.strip(),
             "stages": [
-                stages.get(i + 1, {"title": f"Stage {i + 1}", "summary": ""}) for i in range(len(o.stages))
+                {
+                    **stages.get(i + 1, {"title": f"Stage {i + 1}", "summary": ""}),
+                    # a map's stage covers one family of approaches: the path page offers a path into it
+                    "approach": o.stage_approach[i] if i < len(o.stage_approach) else "",
+                }
+                for i in range(len(o.stages))
             ],
             "notes": notes,
             "bridges": bridges,
@@ -908,6 +961,12 @@ def _intent_detail(spec: TopicSpec, *, saved: bool = False, searches: list[str] 
     if spec.landmarks:
         bits.append(f"landmarks: {len(spec.landmarks)}")
     head = ("(saved) " if saved else "") + "TopicSpec{" + " · ".join(bits) + "}"
+    if spec.shape == "story":
+        head += f"\nshape: story of “{spec.focus_method or spec.title}”"
+    elif spec.shape == "map":
+        head += f"\nshape: map of the field, {len(spec.subtopics)} families of approaches"
+    if spec.shape and spec.shape_reason:
+        head += f" ({spec.shape_reason})"
     if searches:
         head += f"\nsearched {len(searches)}×: " + " · ".join(searches[:6])
     return head

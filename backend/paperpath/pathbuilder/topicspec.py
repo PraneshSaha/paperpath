@@ -27,6 +27,11 @@ class TopicSpec(BaseModel):
     landmarks: list[str] = []  # paper titles that anchor the path
     must_include: list[str] = []  # quality check only: titles that must be on the spine, in year order
     depth: Depth = "standard"
+    # what kind of path (pipeline step 1): "story" of one method, a "map" of a field, or "" (built before
+    # shapes existed: stages start at each anchor)
+    shape: Literal["", "story", "map"] = ""
+    shape_reason: str = ""
+    focus_method: str = ""  # story: the title of the paper that introduced the method
 
 
 def load_topicspec(path: Path) -> TopicSpec:

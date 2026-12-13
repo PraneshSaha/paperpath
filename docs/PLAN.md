@@ -1087,6 +1087,24 @@ to two earlier ones (named landmarks first, by centrality). The topic and web pr
 line saying what was asked (path_intent v3, path_web_scout v4), and the select step's log shows the
 focus and the year span picked.
 
+### Topic shape: a story or a map (2026-12-13)
+The topic step (path_intent v4) now analyses the request. One method, model or paper family ("R-CNN",
+"PPO") is a **story**: why it came, how it works, its shortcomings, what improved it. It names
+`focus_method` (the paper that introduced it), which always becomes an anchor, and the subtopics are the
+parts of the story. A field or problem ("deep RL for robot control") is a **map**: foundations → each
+family of approaches → recent work, with the subtopics being those families (3–6). New path has a
+**Shape** override (Auto · Story of a method · Map of a field), saved in `input_json`.
+- Selection: in a story, papers the method cites and papers that cite it get `STORY_BONUS` in the fill.
+- Stages (`order.shape_stages`, always contiguous spine cuts, so reading order and prerequisites are
+  untouched): a story is before the method · the method · after it; a map starts a new stage where the
+  spine moves to another family (each paper's closest subtopic), merged down to at most one stage per
+  family plus one. Paths built before shapes keep "a new stage at each anchor".
+- path_pedagogy v4 gets the shape, the method and each stage's purpose: a story's later papers say which
+  shortcoming they fix; a map's stage summaries say how the family differs from the others.
+- Each map stage saves its family (`stages_json[i].approach`). The path page lists the families with
+  **Go deeper** (active paths), which builds a child path about that family with the same recency
+  choice; Extend → Go deeper on a stage does the same.
+
 ### Testing rules (2026-12-13)
 Tests check behaviour and rules, not exact output: no pinned sentences, spines or snapshots unless the text is
 the contract (an external request body, a security property, an error the user must see). Each test must fail

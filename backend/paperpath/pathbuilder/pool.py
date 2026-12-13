@@ -48,6 +48,9 @@ class Pool:
     companions: set[str] = field(default_factory=set)  # in-depth surveys kept as optional overviews
     # the survey check's answer for papers it read: key -> it is a survey. Unread papers go by the rules.
     survey_verdict: dict[str, bool] = field(default_factory=dict)
+    # topic shape (select/order): the method a story is about, and each candidate's closest subtopic
+    focus: str | None = None
+    family: dict[str, int] = field(default_factory=dict)
 
     def is_survey(self, k: str) -> bool:
         from paperpath.pathbuilder.surveys import is_survey

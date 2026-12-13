@@ -13,7 +13,7 @@ import { Pill } from "../../components/ui/pill";
 import { Toolbar } from "../../components/ui/toolbar";
 import { api } from "../../lib/api";
 import { lib } from "../../lib/library";
-import { parseFromYear, paths, usePath, usePathAvailability, type Depth, type NewPathBody, type Recency } from "../../lib/paths";
+import { parseFromYear, paths, usePath, usePathAvailability, type Depth, type NewPathBody, type Recency, type Shape } from "../../lib/paths";
 import { SubscriptionPill } from "../prefs/terms";
 
 type Tab = "topic" | "papers" | "folder";
@@ -84,6 +84,7 @@ export function NewPath() {
   const [recency, setRecency] = useState<Recency>("balanced");
   const [fromYear, setFromYear] = useState("");
   const [keepFoundations, setKeepFoundations] = useState(true);
+  const [shape, setShape] = useState<Shape>("auto");
   const year = parseFromYear(fromYear);
   const [pathId, setPathId] = useState<string | null>(null);
 
@@ -108,6 +109,7 @@ export function NewPath() {
       recency,
       from_year: year.year,
       keep_foundations: keepFoundations,
+      shape,
     });
   };
 
@@ -146,6 +148,18 @@ export function NewPath() {
                 { value: "overview", label: "Quick · ~5" },
                 { value: "standard", label: "Standard · ~12" },
                 { value: "deep", label: "Deep · 20+" },
+              ]}
+            />
+          </Field>
+          <Field label="Shape" hint="Auto reads the topic: one method gets its story (why it came, its flaws, what fixed them); a field gets a map of its families of approaches.">
+            <Segmented
+              label="Shape"
+              value={shape}
+              onChange={setShape}
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "story", label: "Story of a method" },
+                { value: "map", label: "Map of a field" },
               ]}
             />
           </Field>

@@ -94,7 +94,7 @@ export interface Path {
   topic: { core_query?: string; aliases?: string[]; subtopics?: string[]; landmarks?: string[] };
   weights: Weights | null;
   steps: Step[];
-  stages: { title: string; summary: string }[];
+  stages: { title: string; summary: string; approach?: string }[];
   nodes: PathNode[];
   edges: { src: string; dst: string; kind: "spine" | "branch" }[];
   citations: { src: string; dst: string }[];
@@ -146,7 +146,10 @@ export interface NewPathBody {
   recency?: Recency;
   from_year?: number | null;
   keep_foundations?: boolean;
+  shape?: Shape;
 }
+
+export type Shape = "auto" | "story" | "map";
 
 export type Recency = "classics" | "balanced" | "recent";
 

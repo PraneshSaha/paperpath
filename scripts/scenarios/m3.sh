@@ -105,6 +105,39 @@ R)  # recency: Classics / Balanced / Recent and a From year, sent with the build
     return [p.options.recency==="recent" && p.options.from_year===2019 && p.options.keep_foundations===false && ys.length>0 && Math.min(...ys)>=2019 && /from 2019 on only/.test(sel), "years "+Math.min(...ys)+"–"+Math.max(...ys)+" · "+(sel.match(/focus:[^\n]*/)||[""])[0].slice(0,120)];'
   ;;
 
+S)  # shape: one method gets its story, a field gets a map with families to go deeper into
+  go /paths/new; sleep 1
+  check S1 "Shape defaults to Auto, with Story of a method and Map of a field" '
+    const opts = qa("[aria-label=\"Shape\"] button").map(b=>norm(b.innerText)); const on = qa("[aria-label=\"Shape\"] [aria-pressed=true]").map(b=>norm(b.innerText));
+    return [opts.join("|")==="Auto|Story of a method|Map of a field" && on.join()==="Auto", opts.join("|")+" · on="+on];'
+  fill '#topic-in' "R-CNN"
+  btn "Build path"
+  waitJs 60 "stepOf('done')?.dataset.status==='ok'" || echo "  (build didn't finish)"
+  check S2 "Auto on a single method: the topic step says story, centred on the method" '
+    const t = norm(stepOf("intent")?.innerText); return [/shape: story of “Faster R-CNN/.test(t), (t.match(/shape:[^\n]*/)||[""])[0].slice(0,100)];'
+  PS=$(pathId)
+  go "/paths/$PS"; sleep 2
+  check S3 "a story has no families strip" 'return [!q("[aria-label=\"Families of approaches\"]"), "ok"];'
+  go /paths/new; sleep 1
+  fill '#topic-in' "R-CNN"
+  seg Shape Map
+  btn "Build path"
+  waitJs 60 "stepOf('done')?.dataset.status==='ok'" || echo "  (build didn't finish)"
+  PM=$(pathId)
+  go "/paths/$PM"; sleep 2
+  check S4 "Map chosen by hand: a families strip lists each stage's family; Go deeper waits for finalise on a draft" '
+    const box = q("[aria-label=\"Families of approaches\"]"); const rows = box ? [...box.querySelectorAll("li")] : [];
+    const p = (await api("/paths/'"$PM"'")).body; const want = [...new Set(p.stages.map(s=>s.approach).filter(Boolean))];  // one row per family
+    const shown = rows.map(r=>r.dataset.approach);
+    return [rows.length>0 && shown.join("|")===want.join("|") && rows.every(r=>r.querySelector("button").disabled) && /finalise this path first/.test(norm(box.innerText)), shown.join(" | ")];'
+  shot S4-families
+  btn "Finalise path"; sleep 2
+  js 'qa("[aria-label=\"Families of approaches\"] li button")[0]?.click(); return 1;' >/dev/null; sleep 3
+  check S5 "Go deeper builds a path about that family" '
+    const p = (await api("/paths/"+location.pathname.split("/")[2])).body;
+    return [location.pathname.split("/")[2]!=="'"$PM"'" && /one family of approaches in/.test(p.title + " " + (p.options?.topic||"")), (p.options?.topic||p.title||"").slice(0,100)];'
+  ;;
+
 B)  # build from a topic: the log fills in live, then Review draft
   go /paths/new; sleep 1
   fill '#topic-in' "R-CNN and how object detection got fast"

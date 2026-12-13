@@ -82,6 +82,17 @@ class TopicSpecOut(BaseModel):
     )
     arxiv_categories: list[str] = Field(default=[], max_length=4)
     scope_notes: str = Field(default="", description="One sentence on what is in and out of scope")
+    shape: Literal["story", "map"] = Field(
+        default="map",
+        description="story: the request names one method or model, so the path tells its story (why it "
+        "came, how it works, its shortcomings, what improved it). map: a field or problem, so the path "
+        "goes from the foundations through each family of approaches to recent work",
+    )
+    shape_reason: str = Field(default="", description="A few words on why this shape")
+    focus_method: str = Field(
+        default="",
+        description="For a story: the exact title of the paper that introduced the method. Empty for a map.",
+    )
 
 
 class PaperConcepts(BaseModel):
