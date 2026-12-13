@@ -36,7 +36,7 @@ capabilities: []
 metadata:
   paperpath:
     version: 4
-    role: path_builder
+    role: path_pedagogy
     deps: PathBuildDeps
     output: PathPlan
     fragments: [untrusted_content, json_output_discipline]

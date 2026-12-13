@@ -87,3 +87,24 @@ async def test_an_edited_provider_gives_a_new_model(db, memory_keyring):
     r.invalidate()
     _, m3 = r.for_role("default")
     assert m3 is not m2 and m3.client.api_key == "sk-fake-rotated"
+
+
+async def test_a_path_step_role_falls_back_to_the_path_builder_then_the_default(db, memory_keyring):
+    r = reg.DbModelRouter(db)
+    default = await _add(db, kind="ollama", name="local", model="qwen3:1.7b")
+    builder = await _add(db, kind="ollama", name="big", model="qwen3:32b")
+    fast = await _add(db, kind="ollama", name="fast", model="qwen3:4b")
+    assert {r.resolve(x).id for x in reg.PARENT_ROLE} == {default.id}  # nothing routed: the default
+    async with db.write() as c:
+        reg.set_routing(c, {"path_builder": builder.id})
+    assert {r.resolve(x).id for x in reg.PARENT_ROLE} == {builder.id}  # unset steps follow the builder
+    async with db.write() as c:
+        reg.set_routing(c, {"path_concepts": fast.id})
+    assert r.resolve("path_concepts").id == fast.id
+    assert r.resolve("path_topic").id == r.resolve("path_pedagogy").id == builder.id
+    async with db.write() as c:
+        reg.delete_provider(c, fast.id)  # its routing row goes with it: back to the builder's provider
+    assert r.resolve("path_concepts").id == builder.id
+    async with db.write() as c:
+        reg.set_routing(c, {"path_builder": None})
+    assert r.resolve("path_concepts").id == default.id

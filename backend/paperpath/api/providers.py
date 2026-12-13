@@ -159,7 +159,7 @@ def _now() -> str:
 @router.get("/routing")
 async def get_routing(db: DB) -> dict[str, Any]:
     with db.read() as c:
-        return {"roles": list(reg.ROLES), "routing": reg.get_routing(c)}
+        return {"roles": list(reg.ROLES), "routing": reg.get_routing(c), "parents": reg.PARENT_ROLE}
 
 
 @router.put("/routing")

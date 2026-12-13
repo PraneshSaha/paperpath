@@ -16,7 +16,7 @@ capabilities: []
 metadata:
   paperpath:
     version: 1
-    role: path_builder
+    role: path_concepts
     deps: PathBuildDeps
     output: ConceptMerge
     fragments: [untrusted_content, json_output_discipline]

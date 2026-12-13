@@ -32,7 +32,26 @@ from paperpath.services import secrets
 
 ProviderKind = Literal["claude_code", "codex", "api", "ollama"]
 DEFAULT_ROLE = "default"
-ROLES = ("default", "path_builder", "reader_qa", "quiz", "grader", "impl", "socratic")
+ROLES = (
+    "default",
+    "path_builder",
+    "path_topic",
+    "path_concepts",
+    "path_pedagogy",
+    "reader_qa",
+    "quiz",
+    "grader",
+    "impl",
+    "socratic",
+)
+# a role left unset goes to its parent, then to the default provider. The path builder's model steps
+# can each have their own model; unset, they all use the Path builder's.
+PARENT_ROLE = {"path_topic": "path_builder", "path_concepts": "path_builder", "path_pedagogy": "path_builder"}
+
+
+def routed_id(routing: dict[str, str], role: str) -> str | None:
+    """The provider id routed to a role, through its parent (None: the default provider)."""
+    return routing.get(role) or (routing.get(PARENT_ROLE[role]) if role in PARENT_ROLE else None)
 OLLAMA_DEFAULT_URL = "http://localhost:11434"
 
 # pydantic-ai provider ids that are not "bring your own API key" chat providers
@@ -588,7 +607,7 @@ class DbModelRouter:
 
     def resolve(self, role: str) -> ProviderConfig:
         with self.db.read() as c:
-            pid = get_routing(c).get(role)
+            pid = routed_id(get_routing(c), role)
             cfg = get_provider(c, pid) if pid else None
             if cfg is None:
                 r = c.execute(

@@ -38,7 +38,7 @@ capabilities: []
 metadata:
   paperpath:
     version: 2
-    role: path_builder
+    role: path_topic
     deps: PathBuildDeps
     output: SurveyChecks
     fragments: [untrusted_content, json_output_discipline]

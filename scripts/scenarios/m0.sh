@@ -155,6 +155,17 @@ C)
   check C2 "failed provider flagged" 'const r = await waitFor(()=>{ const tr = q("#role-grader").closest("tr"); return /last test failed/.test(norm(tr.innerText)) && tr; }, 4000);
     return [!!r && (await lastTest("OpenAI fake"))?.ok === false, norm(q("#role-grader").closest("tr").innerText).slice(0,120)];'
   pickl "#role-path_builder" "Fake API · test-model"
+  check C5 "the path steps sit under Path builder and, unset, follow it" '
+    await waitFor(async()=>(await routing()).path_builder);
+    const rows = ["path_topic","path_concepts","path_pedagogy"].map(r=>q("#role-"+r)?.closest("tr"));
+    const order = qa("tbody tr").map(tr=>tr.dataset.role); const at = order.indexOf("path_builder");
+    const labels = rows.map(tr=>tr?.querySelector("select").selectedOptions[0].text);
+    return [rows.every(Boolean) && order.slice(at+1, at+4).join()==="path_topic,path_concepts,path_pedagogy" && labels.every(t=>t==="Same as Path builder (Fake API)") && rows.every(tr=>tr.dataset.parent==="path_builder"), labels.join(" | ")];'
+  pickl "#role-path_concepts" "Ollama · qwen3:1.7b"
+  check C6 "a step can have its own model; the others still follow Path builder" '
+    const id = (await prov("Ollama"))?.id; const r = await waitFor(async()=>{ const x = await routing(); return x.path_concepts === id && x; }, 4000);
+    return [!!r && !r.path_topic && !r.path_pedagogy && q("#role-path_topic").selectedOptions[0].text==="Same as Path builder (Fake API)", "concepts="+(r&&r.path_concepts)];'
+  pickl "#role-path_concepts" "Same as Path builder (Fake API)"
   shot C-roles
   go /preferences/roles
   check C3 "routing persists after reload" '

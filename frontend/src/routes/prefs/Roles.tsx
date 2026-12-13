@@ -10,7 +10,10 @@ import { isSubscription, SubscriptionPill } from "./terms";
 
 const ROLE_LABEL: Record<string, [string, string]> = {
   default: ["Default", "Used by any role you don't set below"],
-  path_builder: ["Path builder", "Intent, concepts, pedagogy: long tool loops"],
+  path_builder: ["Path builder", "Every model step of a path build, unless set below; also open problems"],
+  path_topic: ["Path · topic & checks", "Topic analysis with database searches, and the survey check"],
+  path_concepts: ["Path · concepts", "Tags each paper's concepts: the slowest step, a faster model helps"],
+  path_pedagogy: ["Path · stage notes", "Stage names, reading notes and bridges"],
   reader_qa: ["Reader Q&A", "Popover answers and threads, streamed"],
   quiz: ["Quiz generation", "End-of-paper quizzes"],
   grader: ["Quiz & review grading", "Runs often: a cheaper model is fine if it passes Test"],
@@ -67,10 +70,16 @@ export function Roles() {
                 .map((role) => {
                   const [label, note] = ROLE_LABEL[role] ?? [role, ""];
                   const def = providers.data.find((p) => p.is_default);
-                  const routed = providers.data.find((p) => p.id === routing.data.routing[role]) ?? def;
+                  const parent = routing.data.parents?.[role];
+                  const parentP = parent ? providers.data.find((p) => p.id === routing.data.routing[parent]) : undefined;
+                  const fallback = parentP ?? def; // an unset sub-role uses its parent's provider, then the default
+                  const routed = providers.data.find((p) => p.id === routing.data.routing[role]) ?? fallback;
+                  const unsetLabel = parent
+                    ? `Same as ${ROLE_LABEL[parent]?.[0] ?? parent}${fallback ? ` (${fallback.name})` : ""}`
+                    : `Default${def ? ` (${def.name})` : " (none set)"}`;
                   return (
-                    <tr key={role}>
-                      <td>
+                    <tr key={role} data-role={role} data-parent={parent ?? undefined}>
+                      <td className={parent ? "pl-6" : undefined}>
                         <label htmlFor={`role-${role}`} className="cell-line">
                           {label}
                         </label>
@@ -78,7 +87,7 @@ export function Roles() {
                       <td>
                         <div className="flex flex-col items-start gap-1">
                           <select id={`role-${role}`} value={routing.data.routing[role] ?? ""} onChange={(e) => save.mutate({ [role]: e.target.value || null })}>
-                            <option value="">Default{def ? ` (${def.name})` : " (none set)"}</option>
+                            <option value="">{unsetLabel}</option>
                             {providers.data.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.name}

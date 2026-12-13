@@ -1105,6 +1105,14 @@ family of approaches → recent work, with the subtopics being those families (3
   **Go deeper** (active paths), which builds a child path about that family with the same recency
   choice; Extend → Go deeper on a stage does the same.
 
+### Path builder roles (2026-12-13)
+The Path builder role is split for control on Preferences → Agent roles: **Path · topic & checks**
+(path_intent, path_survey_check), **Path · concepts** (path_concepts, path_concept_merge, the slowest
+step) and **Path · stage notes** (path_pedagogy). Each, left unset, uses the Path builder's provider
+(`registry.PARENT_ROLE`, `routed_id`), then the default, so existing setups are unchanged. The web step
+stays under Data sources → Search with; open problems stays on Path builder. `GET /routing` returns
+`parents` so the page can say "Same as Path builder (…)".
+
 ### Testing rules (2026-12-13)
 Tests check behaviour and rules, not exact output: no pinned sentences, spines or snapshots unless the text is
 the contract (an external request body, a security property, an error the user must see). Each test must fail

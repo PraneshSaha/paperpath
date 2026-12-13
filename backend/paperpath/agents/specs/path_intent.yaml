@@ -44,7 +44,7 @@ capabilities:
 metadata:
   paperpath:
     version: 4
-    role: path_builder
+    role: path_topic
     deps: PathBuildDeps
     output: TopicSpecOut
     fragments: [untrusted_content, json_output_discipline]

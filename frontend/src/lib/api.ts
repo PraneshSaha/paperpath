@@ -129,6 +129,7 @@ export interface TestResult {
 export interface Routing {
   roles: string[];
   routing: Record<string, string>;
+  parents?: Record<string, string>; // a role left unset uses its parent's provider
 }
 export interface DataSources {
   s2_key_masked: string | null;

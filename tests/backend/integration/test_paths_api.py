@@ -504,3 +504,27 @@ def test_a_method_gets_a_story_and_a_field_gets_a_map_with_families_to_go_deeper
 
 def test_an_unknown_shape_is_refused(client, ai):
     assert client.post("/api/paths", json={"topic": "R-CNN", "shape": "tree"}).status_code == 422
+
+
+def test_each_path_step_runs_on_the_model_routed_to_it(client, ai):
+    """Concepts routed to a second provider: the concept calls run there; topic and stage notes stay on the
+    Path builder's provider. The roles page's API says what an unset step falls back to."""
+    def add(model):
+        r = client.post("/api/providers", json={"kind": "api", "provider": "test", "model": model, "name": model})
+        return r.json()["id"]
+
+    fast, builder = add("fast"), add("builder")  # the default stays the first provider (ai)
+    routing = client.put("/api/routing", json={"path_builder": builder, "path_concepts": fast}).json()
+    assert routing["parents"]["path_concepts"] == "path_builder" and routing["routing"]["path_concepts"] == fast
+    p = build(client, depth="standard")
+    rt = client.app.app.state.runtime
+    with rt.db.read() as c:
+        by_agent = dict(
+            c.execute(
+                "SELECT agent, group_concat(DISTINCT provider_id) FROM agent_runs "
+                "WHERE agent IN ('path_intent','path_concepts','path_pedagogy') GROUP BY agent"
+            ).fetchall()
+        )
+    assert p["status"] == "draft"
+    assert by_agent["path_concepts"] == fast
+    assert by_agent["path_intent"] == by_agent["path_pedagogy"] == builder  # unset: the Path builder's
