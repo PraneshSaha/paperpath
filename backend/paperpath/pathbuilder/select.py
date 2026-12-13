@@ -40,6 +40,23 @@ def frontier_quota(total: int, recency: str) -> int:
     return {"classics": max(1, total // 8), "recent": max(2, total // 4)}.get(recency, max(1, total // 6))
 
 
+def relevance_cut(pool: Pool) -> float:
+    """The relevance a paper needs to be on topic (local vectors are rescaled per pool, so they have their own cut)."""
+    return MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
+
+
+def on_topic(pool: Pool, c: Any) -> bool:
+    return bool(c.scores.get("relevance", 0) >= relevance_cut(pool))
+
+
+def pickable(pool: Pool, c: Any, from_year: int | None = None) -> bool:
+    """May be picked for a path automatically: on topic, not a survey or thesis, not before the From year.
+    The one rule for the build's selection, the pedagogy pass's swaps and regenerating a stage (each had
+    its own copy, and regenerating let surveys and too-old papers in)."""
+    early = bool(from_year and (c.rec.year or 9999) < from_year)
+    return on_topic(pool, c) and not pool.left_out(c.key) and not early
+
+
 def select(
     pool: Pool,
     spec: TopicSpec,
@@ -59,7 +76,6 @@ def select(
     the most central earlier ones (named landmarks first). `around` is the method a story is about: what
     it built on and what built on it get STORY_BONUS in the fill."""
     _spine_max, total = DEPTH_BUDGET[spec.depth]
-    min_rel = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
     chosen: list[str] = []
     covered = np.zeros(len(subtopic_vecs))
     sims = subtopic_sims(pool, subtopic_vecs) if subtopic_vecs else {}
@@ -108,8 +124,8 @@ def select(
             for c in pool.cands.values()
             if c.rec.year
             and c.rec.year <= q1
+            and on_topic(pool, c)
             and not survey(c)
-            and c.scores["relevance"] >= min_rel
             and c.key not in chosen
             and (not early(c) or n_early < allowed_early)
         ),  # a foundation must still be on topic
@@ -135,9 +151,7 @@ def select(
             for c in pool.cands.values()
             if "web" in c.origin
             and c.key not in chosen
-            and c.scores["relevance"] >= min_rel
-            and not survey(c)
-            and not early(c)
+            and pickable(pool, c, from_year)
             and not is_frontier(c, today)
         ),
         key=lambda c: c.score,
@@ -155,8 +169,7 @@ def select(
             for c in pool.cands.values()
             if is_frontier(c, today)
             and c.key not in chosen
-            and c.scores["relevance"] >= min_rel
-            and not survey(c)
+            and pickable(pool, c, from_year)
             and recent_evidence(c, today)
         ),
         key=lambda c: c.scores["frontier"],
@@ -185,10 +198,8 @@ def select(
         for c in pool.cands.values():
             if (
                 c.key in chosen
-                or c.scores["relevance"] < min_rel
+                or not pickable(pool, c, from_year)
                 or is_frontier(c, today)
-                or survey(c)
-                or early(c)
                 or (recency == "recent" and (c.rec.year or 9999) <= q1)  # older ones only as foundations
             ):
                 continue

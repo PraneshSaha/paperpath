@@ -219,8 +219,15 @@ async def path_regenerate_stage(ctx: JobContext) -> dict[str, Any]:
     path_id, stage = str(ctx.payload["path_id"]), int(ctx.payload["stage"])
     rt = ctx.runtime
 
+    steps = {
+        "path_concepts": (0.3, "tagging the new papers' concepts"),
+        "path_pedagogy": (0.7, "writing the stage's notes"),
+    }
+
     async def run_agent(agent_id: str, deps: Any) -> Any:
         ctx.check_cancelled()
+        if agent_id in steps:  # the page shows this step while the regeneration runs
+            await ctx.progress(*steps[agent_id])
         return (await rt.factory.run(agent_id, deps)).output
 
     await ctx.progress(0.1, "choosing papers")

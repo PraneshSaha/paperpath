@@ -216,8 +216,125 @@ def test_regenerate_stage_adds_papers_and_rewrites_its_notes(client, ai):
     assert job["status"] == "succeeded", job
     assert len(p2["nodes"]) == before + 3
     new = [n for n in p2["nodes"] if n["reason"].startswith("added when you regenerated")]
-    assert len(new) == 3 and all(n["stage"] == last or not n["spine"] for n in new)
+    assert len(new) == 3 and all(n["stage"] == last for n in new)  # in the stage you asked for
     assert all(n["why"].startswith("Dev note") and n["impl"] for n in new)
+    from paperpath.ingest.records import PaperRecord
+    from paperpath.pathbuilder.surveys import is_survey
+
+    assert not any(is_survey(PaperRecord(title=n["title"])) for n in new)  # surveys stay out, as in the build
+    # the page can show how it went: the stage and the papers it added (before: a toast, then nothing)
+    rg = p2["regen"]
+    assert (
+        rg["status"] == "succeeded"
+        and rg["stage"] == last
+        and sorted(rg["added"]) == sorted(n["title"] for n in new)
+    )
+
+
+def test_regenerating_a_stage_never_adds_a_survey(client, ai):
+    """Seen in the browser scenario: regenerating the last stage of this path added "Object detection in
+    20 years: A survey", which the build itself had left out."""
+    from paperpath.ingest.records import PaperRecord
+    from paperpath.pathbuilder.surveys import is_survey
+
+    p = build(client, topic="R-CNN and how object detection got fast", depth="standard")
+    last = len(p["stages"]) - 1
+    r = client.post(f"/api/paths/{p['id']}/regenerate-stage", json={"stage": last})
+    assert r.status_code == 202
+    wait_idle(client, timeout=60)
+    p2 = client.get(f"/api/paths/{p['id']}").json()
+    added = p2["regen"]["added"]
+    assert p2["regen"]["status"] == "succeeded" and added
+    assert not any(is_survey(PaperRecord(title=t)) for t in added), added
+    in_stage = {n["title"] for n in p2["nodes"] if n["stage"] == last}
+    assert set(added) <= in_stage, (added, in_stage)  # each one can be read in the stage you asked for
+
+
+def test_regeneration_skips_a_paper_that_cant_be_read_in_that_stage(client, ai, monkeypatch):
+    """A candidate the reading order won't let into the stage (here: Move to stage refuses SSD) is passed
+    over for the next one, rather than added and left in another stage."""
+    from paperpath.pathbuilder import draft
+
+    real = draft.check_move
+
+    def refuse_ssd(d, k, stage):
+        if d.pool.cands[k].rec.title.startswith("SSD"):
+            return "SSD builds on something later."
+        return real(d, k, stage)
+
+    monkeypatch.setattr(draft, "check_move", refuse_ssd)
+    p = build(client, topic="R-CNN and how object detection got fast", depth="standard")
+    last = len(p["stages"]) - 1
+    client.post(f"/api/paths/{p['id']}/regenerate-stage", json={"stage": last})
+    wait_idle(client, timeout=60)
+    p2 = client.get(f"/api/paths/{p['id']}").json()
+    added = p2["regen"]["added"]
+    assert added and not any(t.startswith("SSD") for t in added), added  # fewer rather than a misfit
+    assert set(added) <= {n["title"] for n in p2["nodes"] if n["stage"] == last}
+
+
+def test_a_stage_regeneration_shows_what_it_waits_for_and_how_it_ended(client, ai, monkeypatch):
+    """Seen live: a regeneration queued behind a path build (one worker runs one job at a time) and the page
+    gave no sign of it. The path says it is queued and behind what, a failure says why, and an outcome
+    from long ago is no longer shown."""
+    import json
+    import sqlite3
+
+    p = build(client, depth="overview")
+    pid = p["id"]
+    assert p["regen"] is None
+    from paperpath.jobs import queue
+
+    monkeypatch.setattr(queue, "next_queued", lambda c: None)  # the worker leaves these rows alone
+    db = sqlite3.connect(client.app.app.state.settings.db_path)
+
+    def job(jid, kind, status, payload, created, **kw):
+        db.execute(
+            "INSERT INTO jobs(id, kind, status, progress, payload_json, created_at, started_at, ended_at, error, stage) "
+            "VALUES (?,?,?,0,?,?,?,?,?,?)",
+            (
+                jid,
+                kind,
+                status,
+                json.dumps(payload),
+                created,
+                kw.get("started"),
+                kw.get("ended"),
+                kw.get("error"),
+                kw.get("step"),
+            ),
+        )
+        db.commit()
+
+    job(
+        "b1",
+        "path_build",
+        "running",
+        {"path_id": "other"},
+        "2026-01-01T00:00:00.000+00:00",
+        started="2026-01-01T00:00:01.000+00:00",
+    )
+    job(
+        "r1", "path_regenerate_stage", "queued", {"path_id": pid, "stage": 0}, "2099-01-01T00:00:00.000+00:00"
+    )
+    rg = client.get(f"/api/paths/{pid}").json()["regen"]
+    assert rg["status"] == "queued" and rg["stage"] == 0 and rg["waiting_for"] == "a path build"
+    from datetime import UTC, datetime, timedelta
+
+    just_now = datetime.now(UTC).isoformat(timespec="milliseconds")
+    db.execute(
+        "UPDATE jobs SET status = 'failed', ended_at = ?, error = ? WHERE id = 'r1'",
+        (just_now, "Only a draft can be edited."),
+    )
+    db.execute("UPDATE jobs SET status = 'succeeded' WHERE id = 'b1'")
+    db.commit()
+    rg = client.get(f"/api/paths/{pid}").json()["regen"]
+    assert rg["status"] == "failed" and rg["error"] == "Only a draft can be edited."
+    long_ago = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="milliseconds")
+    db.execute("UPDATE jobs SET ended_at = ? WHERE id = 'r1'", (long_ago,))
+    db.commit()
+    assert client.get(f"/api/paths/{pid}").json()["regen"] is None
+    db.close()
 
 
 def test_finalise_opens_stage_one_and_queues_downloads(client, ai):

@@ -207,3 +207,27 @@ def test_recent_keeps_the_oldest_quartile_out_of_the_fill():
     assert len(chosen) == DEPTH_BUDGET["standard"][1]
     balanced = select(pool_of(*pool.cands.values()), spec("standard"), [], Weights(), TODAY)
     assert sum(pool.cands[k].rec.year <= q1 for k in balanced) > 1  # without Recent they do get in
+
+
+def test_pickable_is_one_rule_on_topic_no_surveys_not_before_the_from_year():
+    """The build's selection, the pedagogy pass's swaps and regenerating a stage all use this rule (each
+    once had its own copy; regenerating let a survey in)."""
+    from paperpath.pathbuilder.select import pickable, relevance_cut
+
+    pool = pool_of(
+        cand("ok", 2020, 0.9),
+        cand("off", 2020, 0.01),
+        cand("srv", 2020, 0.9),
+        cand("old", 2009, 0.9),
+    )
+    pool.cands["srv"].rec.title = "Object detection in 20 years: A survey"
+    p = {k: pickable(pool, pool.cands[k], from_year=2015) for k in pool.cands}
+    assert p == {"ok": True, "off": False, "srv": False, "old": False}
+    assert pickable(pool, pool.cands["old"])  # no From year: older papers are fine
+    pool.survey_verdict["srv"] = False  # the survey check read it: a primary paper after all
+    assert pickable(pool, pool.cands["srv"], from_year=2015)
+    from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED
+
+    assert relevance_cut(pool) == MIN_RELEVANCE
+    pool.calibrate = True  # local vectors, rescaled per pool: their own cut
+    assert relevance_cut(pool) == MIN_RELEVANCE_CALIBRATED

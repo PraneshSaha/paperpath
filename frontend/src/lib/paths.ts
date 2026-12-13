@@ -75,7 +75,19 @@ export interface WhyNot {
 export type ScoreKey = "relevance" | "citations" | "influence" | "centrality" | "coverage";
 export type Weights = Record<ScoreKey, number>;
 
+/** The path's latest stage regeneration (queued, running, or how it ended in the last half hour). */
+export interface Regen {
+  job_id: string;
+  stage: number;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  step: string;
+  error: string;
+  added: string[];
+  waiting_for: string;
+}
+
 export interface Path {
+  regen?: Regen | null;
   id: string;
   title: string;
   status: PathStatus;
@@ -229,6 +241,13 @@ export function usePath(id: string) {
   }, PATH_EVENTS);
   // a review rating moves concept mastery, which colours the concept map
   useSSE(() => void qc.invalidateQueries({ queryKey: ["path", id] }), ["review.changed"]);
+  // a stage regeneration: refetch as its job is picked up, steps on, and ends (job events carry no path id)
+  const regenJob = q.data?.regen?.job_id;
+  useSSE((ev) => {
+    if ((regenJob && ev.job_id === regenJob) || (ev.type === "job.status" && ev.kind === "path_regenerate_stage")) {
+      void qc.invalidateQueries({ queryKey: ["path", id] });
+    }
+  }, ["job.status", "job.progress"]);
   return q;
 }
 

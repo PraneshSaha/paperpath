@@ -11,10 +11,11 @@ import { Card, CardHeader, Label } from "../../components/ui/card";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText, Field } from "../../components/ui/field";
 import { Menu, MenuItem } from "../../components/ui/menu";
-import { Pill, type Tone } from "../../components/ui/pill";
+import { BusyPill, Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
-import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode } from "../../lib/paths";
+import { post } from "../../lib/api";
+import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode, type Regen } from "../../lib/paths";
 import { NODE_STATUS_LABEL, quiz as quizApi } from "../../lib/learn";
 import { openProblems, type ExtendKind } from "../../lib/openProblems";
 import { cn } from "../../lib/utils";
@@ -170,7 +171,11 @@ function DraftBanner({ p, sel }: { p: Path; sel: PathNode | null }) {
   const toast = useToast((s) => s.show);
   const qc = useQueryClient();
   const [stage, setStage] = useState(() => (sel ? sel.stage : 0));
-  const regen = useMutation({ mutationFn: () => paths.regenerate(p.id, stage), onSuccess: () => toast(`Regenerating stage ${stage + 1}…`) });
+  const regen = useMutation({
+    mutationFn: () => paths.regenerate(p.id, stage),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["path", p.id] }), // the status line takes over
+  });
+  const busy = p.regen?.status === "queued" || p.regen?.status === "running";
   const fin = useMutation({
     mutationFn: () => paths.finalise(p.id),
     onSuccess: (r) => {
@@ -193,7 +198,7 @@ function DraftBanner({ p, sel }: { p: Path; sel: PathNode | null }) {
               </option>
             ))}
           </select>
-          <Button size="sm" onClick={() => regen.mutate()} disabled={regen.isPending}>
+          <Button size="sm" onClick={() => regen.mutate()} disabled={regen.isPending || busy}>
             Regenerate stage {stage + 1} with more depth
           </Button>
           <Button variant="primary" size="sm" onClick={() => fin.mutate()} disabled={fin.isPending}>
@@ -201,8 +206,61 @@ function DraftBanner({ p, sel }: { p: Path; sel: PathNode | null }) {
           </Button>
         </Toolbar>
       </div>
+      {p.regen && <RegenStatus pathId={p.id} r={p.regen} onToast={toast} />}
       <ErrorText error={regen.error ?? fin.error} />
     </Callout>
+  );
+}
+
+/** Where a stage regeneration is: waiting (and behind what), its current step, or how it ended. */
+function RegenStatus({ pathId, r, onToast }: { pathId: string; r: Regen; onToast: (m: string) => void }) {
+  const qc = useQueryClient();
+  const stop = useMutation({
+    mutationFn: () => post(`/jobs/${encodeURIComponent(r.job_id)}/cancel`),
+    onSuccess: () => {
+      onToast("Stopping the regeneration");
+      void qc.invalidateQueries({ queryKey: ["path", pathId] });
+    },
+  });
+  const n = r.stage + 1;
+  const stopBtn = (
+    <Button size="sm" variant="ghost" onClick={() => stop.mutate()} disabled={stop.isPending}>
+      Stop
+    </Button>
+  );
+  return (
+    <div data-testid="regen-status" data-status={r.status} className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
+      {r.status === "queued" && (
+        <>
+          <Pill tone="warn">Stage {n} regeneration queued</Pill>
+          <span className="text-muted">
+            {r.waiting_for ? `Waiting for ${r.waiting_for} to finish: tasks run one at a time.` : "Starting shortly."}
+          </span>
+          {stopBtn}
+        </>
+      )}
+      {r.status === "running" && (
+        <>
+          <BusyPill>
+            Regenerating stage {n}
+            {r.step ? `: ${r.step}` : "…"}
+          </BusyPill>
+          {stopBtn}
+        </>
+      )}
+      {r.status === "succeeded" && (
+        <Pill tone="good" wrap>
+          {r.added.length ? `Stage ${n} regenerated · added ${r.added.join(", ")}` : `Stage ${n} regenerated · nothing new fit this stage`}
+        </Pill>
+      )}
+      {r.status === "failed" && (
+        <Pill tone="bad" wrap>
+          Stage {n} regeneration failed: {r.error || "no reason given"}
+        </Pill>
+      )}
+      {r.status === "cancelled" && <Pill>Stage {n} regeneration stopped</Pill>}
+      <ErrorText error={stop.error} />
+    </div>
   );
 }
 

@@ -7,14 +7,14 @@ from datetime import date
 from paperpath.pathbuilder.graph import cos
 from paperpath.pathbuilder.pool import Candidate, Pool
 from paperpath.pathbuilder.score import is_frontier
-from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED
+from paperpath.pathbuilder.select import relevance_cut
 
 NEAR_DUPLICATE = 0.92
 
 
 def reason(c: Candidate, pool: Pool, selected: list[str], today: date | None = None) -> str:
     rel = c.scores.get("relevance", 0.0)
-    cut = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
+    cut = relevance_cut(pool)
     if rel < cut:
         return f"Less related to this topic: relevance {rel:.2f}, below the {cut:.2f} cut-off."
     if is_frontier(c, today):

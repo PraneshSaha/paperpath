@@ -33,7 +33,7 @@ from paperpath.pathbuilder.order import Ordered, order
 from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
-from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED, select
+from paperpath.pathbuilder.select import on_topic, pickable, select
 from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
@@ -533,8 +533,7 @@ class PathBuild:
             self.pool.family = {k: int(np.argmax(v)) for k, v in subtopic_sims(self.pool, subs).items()}
 
     def _relevant(self, pick: Any, n: int) -> list[Any]:
-        cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
-        found = [c for c in self.pool.cands.values() if pick(c.rec) and c.scores.get("relevance", 0) >= cut]
+        found = [c for c in self.pool.cands.values() if pick(c.rec) and on_topic(self.pool, c)]
         return sorted(found, key=lambda c: c.score, reverse=True)[:n]
 
     async def _judge_surveys(self, spec: TopicSpec) -> tuple[dict[str, dict[str, Any]], str]:
@@ -756,15 +755,11 @@ class PathBuild:
 
     # ---- 8. pedagogy ----------------------------------------------------------------------------
     def _rejected(self, chosen: list[str], n: int = 8) -> list[str]:
-        cut = MIN_RELEVANCE_CALIBRATED if self.pool.calibrate else MIN_RELEVANCE
         s = set(chosen)
         rest = [
             c
             for k, c in self.pool.cands.items()
-            if k not in s
-            and c.scores.get("relevance", 0) >= cut
-            and not is_frontier(c, self.today)
-            and not self.pool.left_out(k)  # a swap can't bring a survey or thesis back in
+            if k not in s and pickable(self.pool, c, self.opts.from_year) and not is_frontier(c, self.today)
         ]
         return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
 

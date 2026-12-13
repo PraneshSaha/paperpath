@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Card, CardHeader } from "../../components/ui/card";
@@ -10,7 +10,7 @@ import { Toolbar } from "../../components/ui/toolbar";
 import { get, post, put, type DataSources as DS } from "../../lib/api";
 import { formatWebPlan, webPlan } from "../../lib/dataSources";
 
-interface S2Test {
+interface KeyTest {
   ok: boolean;
   has_key: boolean;
   detail?: string;
@@ -20,134 +20,118 @@ interface S2Test {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** One API key: save (kept in the OS keychain, shown only masked), test against the service, remove. Used
+ *  for every key on this page, so they behave the same. */
+function ApiKeyCard(props: {
+  id: string;
+  inputId?: string;
+  title: string;
+  masked: string | null;
+  unset: string;
+  field: string;
+  testPath: string;
+  testWithoutKey?: boolean; // the service can be tested keyless (its shared pool)
+  save: { mutate: (body: Record<string, unknown>, opts?: { onSuccess?: () => void }) => void; isPending: boolean };
+  children: ReactNode;
+}) {
+  const { id, title, masked, unset, field, testPath, save } = props;
+  const inputId = props.inputId ?? `${id}-key`;
+  const [key, setKey] = useState("");
+  const [test, setTest] = useState<KeyTest | "running" | null>(null);
+  const write = (value: string) => save.mutate({ [field]: value }, { onSuccess: () => (setKey(""), setTest(null)) });
+  async function runTest() {
+    setTest("running");
+    try {
+      setTest(await post<KeyTest>(testPath));
+    } catch (e) {
+      setTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return (
+    <Card aria-labelledby={`${id}-h`} role="region">
+      <CardHeader
+        title={<h2 id={`${id}-h`}>{title}</h2>}
+        badges={masked ? <Pill tone="good">set · {masked}</Pill> : <Pill tone="warn">{unset}</Pill>}
+      />
+      <p className="text-[13px] text-muted">{props.children}</p>
+      <Field label={masked ? "Replace key" : "Key"} htmlFor={inputId}>
+        <input id={inputId} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
+      </Field>
+      <Toolbar>
+        <Button variant="primary" disabled={!key.trim() || save.isPending} onClick={() => write(key.trim())}>
+          Save key
+        </Button>
+        <Button onClick={runTest} disabled={test === "running" || (!masked && !props.testWithoutKey)}>
+          Test
+        </Button>
+        {masked && (
+          <Button variant="danger" onClick={() => write("")}>
+            Remove key
+          </Button>
+        )}
+        {test === "running" && <BusyPill>testing…</BusyPill>}
+        {test &&
+          test !== "running" &&
+          (test.ok ? (
+            <Pill tone="good">✓ {test.detail}</Pill>
+          ) : test.rate_limited ? (
+            <Pill tone="warn" wrap>
+              {test.error}
+            </Pill>
+          ) : (
+            <Pill tone="bad" wrap>
+              ✗ {test.error}
+            </Pill>
+          ))}
+      </Toolbar>
+    </Card>
+  );
+}
+
 export function DataSources() {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const ds = useQuery({ queryKey: ["data-sources"], queryFn: () => get<DS>("/settings/data-sources") });
-  const [key, setKey] = useState("");
   const [email, setEmail] = useState<string | null>(null);
-  const [test, setTest] = useState<S2Test | "running" | null>(null);
-  const [oaKey, setOaKey] = useState("");
-  const [oaTest, setOaTest] = useState<S2Test | "running" | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) => put<DS>("/settings/data-sources", body),
     onSuccess: (data) => {
       qc.setQueryData(["data-sources"], data);
-      setKey("");
-      setOaKey("");
       setEmail(null);
-      setTest(null);
-      setOaTest(null);
       toast("Saved");
     },
   });
-  async function runTest() {
-    setTest("running");
-    try {
-      setTest(await post<S2Test>("/settings/data-sources/test-s2"));
-    } catch (e) {
-      setTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
-    }
-  }
-  async function runOaTest() {
-    setOaTest("running");
-    try {
-      setOaTest(await post<S2Test>("/settings/data-sources/test-openalex"));
-    } catch (e) {
-      setOaTest({ ok: false, has_key: false, error: e instanceof Error ? e.message : String(e) });
-    }
-  }
   if (!ds.data) return <QueryState pending={ds.isPending} error={ds.error}>{null}</QueryState>;
-  const masked = ds.data.s2_key_masked;
-  const oaMasked = ds.data.openalex_key_masked;
   return (
     <div className="flex flex-col gap-3">
-      <Card aria-labelledby="s2-h" role="region">
-        <CardHeader
-          title={<h2 id="s2-h">Semantic Scholar API key</h2>}
-          badges={masked ? <Pill tone="good">set · {masked}</Pill> : <Pill tone="warn">not set · keyless</Pill>}
-        />
-        <p className="text-[13px] text-muted">
-          Optional. Without a key, PaperPath shares Semantic Scholar's public pool at about 1 request every 3 s and often gets
-          rate-limited, so a path build can take several minutes. With a key it runs at 1 request/s. The key is stored in your OS keychain.
-        </p>
-        <Field label={masked ? "Replace key" : "Key"} htmlFor="s2-key">
-          <input id="s2-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
-        </Field>
-        <Toolbar>
-          <Button variant="primary" disabled={!key.trim() || save.isPending} onClick={() => save.mutate({ s2_key: key.trim() })}>
-            Save key
-          </Button>
-          <Button onClick={runTest} disabled={test === "running"}>
-            Test
-          </Button>
-          {masked && (
-            <Button variant="danger" onClick={() => save.mutate({ s2_key: "" })}>
-              Remove key
-            </Button>
-          )}
-          {test === "running" && <BusyPill>testing…</BusyPill>}
-          {test &&
-            test !== "running" &&
-            (test.ok ? (
-              <Pill tone="good">✓ {test.detail}</Pill>
-            ) : test.rate_limited ? (
-              <Pill tone="warn" wrap>
-                {test.error}
-              </Pill>
-            ) : (
-              <Pill tone="bad" wrap>
-                ✗ {test.error}
-              </Pill>
-            ))}
-        </Toolbar>
-      </Card>
-      <Card aria-labelledby="oak-h" role="region">
-        <CardHeader
-          title={<h2 id="oak-h">OpenAlex API key</h2>}
-          badges={oaMasked ? <Pill tone="good">set · {oaMasked}</Pill> : <Pill tone="warn">not set · shared daily budget</Pill>}
-        />
-        <p className="text-[13px] text-muted">
-          Recommended. Without a key, OpenAlex counts every request against a small free daily budget shared by everyone on your
-          network, and path builds stop when it runs out until it resets at midnight UTC. A free key from openalex.org gives you a
-          larger budget of your own. It is stored in your OS keychain and sent to OpenAlex only.
-        </p>
-        <Field label={oaMasked ? "Replace key" : "Key"} htmlFor="oa-key">
-          <input id="oa-key" type="password" autoComplete="off" value={oaKey} onChange={(e) => setOaKey(e.target.value)} />
-        </Field>
-        <Toolbar>
-          <Button
-            variant="primary"
-            disabled={!oaKey.trim() || save.isPending}
-            onClick={() => save.mutate({ openalex_key: oaKey.trim() })}
-          >
-            Save key
-          </Button>
-          <Button onClick={runOaTest} disabled={oaTest === "running" || !oaMasked}>
-            Test
-          </Button>
-          {oaMasked && (
-            <Button variant="danger" onClick={() => save.mutate({ openalex_key: "" })}>
-              Remove key
-            </Button>
-          )}
-          {oaTest === "running" && <BusyPill>testing…</BusyPill>}
-          {oaTest &&
-            oaTest !== "running" &&
-            (oaTest.ok ? (
-              <Pill tone="good">✓ {oaTest.detail}</Pill>
-            ) : oaTest.rate_limited ? (
-              <Pill tone="warn" wrap>
-                {oaTest.error}
-              </Pill>
-            ) : (
-              <Pill tone="bad" wrap>
-                ✗ {oaTest.error}
-              </Pill>
-            ))}
-        </Toolbar>
-      </Card>
+      <ApiKeyCard
+        id="s2"
+        title="Semantic Scholar API key"
+        masked={ds.data.s2_key_masked}
+        unset="not set · keyless"
+        field="s2_key"
+        testPath="/settings/data-sources/test-s2"
+        testWithoutKey
+        save={save}
+      >
+        Optional. Without a key, PaperPath shares Semantic Scholar's public pool at about 1 request every 3 s and often gets
+        rate-limited, so a path build can take several minutes. With a key it runs at 1 request/s. The key is stored in your OS keychain.
+      </ApiKeyCard>
+      <ApiKeyCard
+        id="oak"
+        inputId="oa-key"
+        title="OpenAlex API key"
+        masked={ds.data.openalex_key_masked}
+        unset="not set · shared daily budget"
+        field="openalex_key"
+        testPath="/settings/data-sources/test-openalex"
+        save={save}
+      >
+        Recommended. Without a key, OpenAlex counts every request against a small free daily budget shared by everyone on your
+        network, and path builds stop when it runs out until it resets at midnight UTC. A free key from openalex.org gives you a
+        larger budget of your own. It is stored in your OS keychain and sent to OpenAlex only.
+      </ApiKeyCard>
       <Card aria-labelledby="oa-h" role="region">
         <CardHeader
           title={<h2 id="oa-h">OpenAlex contact email</h2>}

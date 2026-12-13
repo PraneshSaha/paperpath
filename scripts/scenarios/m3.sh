@@ -318,6 +318,8 @@ E)  # draft edits: remove, add back, move, implementability, add by DOI, regener
   btn "Regenerate stage $(( LAST + 1 )) with more depth"
   waitJs 40 "(await P()).nodes.filter(n=>n.stage===$LAST).length>$CNT" || echo "  (regenerate didn't add)"
   check E9 "Regenerate stage n adds 2–3 papers to that stage, each with a note" "const p = await P(); const s = p.nodes.filter(n=>n.stage===$LAST); const add = s.length-$CNT; return [add>=2 && add<=3 && s.every(n=>n.why), 'stage '+($LAST+1)+': $CNT → '+s.length+' papers'];"
+  check E9 "the draft bar says the regeneration finished and names the papers it added" 'const el = await waitFor(()=>{ const e=q("[data-testid=regen-status]"); return e && e.dataset.status==="succeeded" && e; }, 15000);
+    const t = el ? norm(el.innerText) : ""; return [!!el && /Stage \d+ regenerated · added /.test(t) && t.split(",").length>=2, t.slice(0,120) || "no status line"];'
   shot E9-regenerated
   ;;
 

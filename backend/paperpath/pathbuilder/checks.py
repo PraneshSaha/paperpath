@@ -29,15 +29,14 @@ def run_checks(res: BuildResult, today: date | None = None) -> list[tuple[str, b
     )
     out.append(("must-include papers in order", in_order, ""))
     from paperpath.pathbuilder.recent import recent_evidence
-    from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED
+    from paperpath.pathbuilder.select import on_topic
 
     fr = [k for k in res.selected if is_frontier(pool.cands[k], today)]
-    cut = MIN_RELEVANCE_CALIBRATED if pool.calibrate else MIN_RELEVANCE
     eligible = [
         c
         for c in pool.cands.values()
         if is_frontier(c, today)
-        and c.scores.get("relevance", 0) >= cut
+        and on_topic(pool, c)
         and not pool.is_survey(c.key)
         and recent_evidence(c, today)
     ]

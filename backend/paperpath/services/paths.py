@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from paperpath.pathbuilder.pipeline import BuildOptions
@@ -265,7 +265,56 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
             )
         ],
         "op_status": p["op_status"],
+        "regen": regen_status(c, path_id),
     }
+
+
+# what a queued job waits behind, in words (one worker runs one job at a time)
+_JOB_WORDS = {
+    "path_build": "a path build",
+    "path_regenerate_stage": "another stage regeneration",
+    "paper_fetch": "a PDF download",
+    "quiz_gen": "a quiz",
+}
+REGEN_SHOWN_FOR = timedelta(minutes=30)  # a finished regeneration's outcome stays on the page this long
+
+
+def regen_status(c: sqlite3.Connection, path_id: str) -> dict[str, Any] | None:
+    """The path's latest stage regeneration, for the page: queued (and what it waits behind), running (and
+    its step), or how it ended (the papers it added, or why it failed) within the last half hour. Before
+    this a regeneration showed only a toast and then nothing (seen live: it sat queued behind a path build
+    and the page gave no sign of it)."""
+    r = c.execute(
+        "SELECT id, status, stage, payload_json, result_json, error, ended_at FROM jobs "
+        "WHERE kind = 'path_regenerate_stage' AND json_extract(payload_json, '$.path_id') = ? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (path_id,),
+    ).fetchone()
+    if r is None:
+        return None
+    jid, status, step, payload, result, error, ended = r
+    if status not in ("queued", "running"):
+        try:
+            if not ended or datetime.now(UTC) - datetime.fromisoformat(ended) > REGEN_SHOWN_FOR:
+                return None
+        except ValueError:
+            return None
+    out: dict[str, Any] = {
+        "job_id": jid,
+        "stage": int((_json(payload, {}) or {}).get("stage", 0)),
+        "status": status,
+        "step": step or "",
+        "error": error or "",
+        "added": list((_json(result, {}) or {}).get("added") or []),
+        "waiting_for": "",
+    }
+    if status == "queued":
+        busy = c.execute(
+            "SELECT kind FROM jobs WHERE status = 'running' ORDER BY started_at LIMIT 1"
+        ).fetchone()
+        if busy:
+            out["waiting_for"] = _JOB_WORDS.get(busy[0], "another task")
+    return out
 
 
 def _link(c: sqlite3.Connection, pid: str | None) -> dict[str, Any] | None:
@@ -484,6 +533,15 @@ def _link_citations(c: sqlite3.Connection, d: Any, paper_id: int) -> None:
             d.pool.graph.add_edge(key(a), key(b))
 
 
+def _can_sit_in(d: Any, k: str, stage: int) -> bool:
+    """`k` (on the reordered draft) is in `stage`, or is a side paper that may be moved there."""
+    from paperpath.pathbuilder import draft
+
+    if d.stage_of.get(k) == stage:
+        return True
+    return k not in d.ordered.spine and draft.check_move(d, k, stage) is None
+
+
 def move_node(c: sqlite3.Connection, path_id: str, node_id: str, stage: int) -> None:
     from paperpath.pathbuilder import draft
 
@@ -575,7 +633,7 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
     from paperpath.agents.deps import Input, PathBuildDeps, TopicCtx
     from paperpath.pathbuilder import draft
     from paperpath.pathbuilder.score import is_frontier
-    from paperpath.pathbuilder.select import MIN_RELEVANCE, MIN_RELEVANCE_CALIBRATED
+    from paperpath.pathbuilder.select import pickable
     from paperpath.pathbuilder.store import save_concepts
 
     with db.read() as c:
@@ -588,12 +646,15 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
         years = [d.pool.cands[k].rec.year or 0 for k in in_stage if d.pool.cands[k].rec.year]
         lo, hi = (min(years) - 1, max(years) + 1) if years else (0, 9999)
         last = stage == len(o.stages) - 1
-        cut = MIN_RELEVANCE_CALIBRATED if d.pool.calibrate else MIN_RELEVANCE
+        inp = (
+            _json(c.execute("SELECT input_json FROM paths WHERE id = ?", (path_id,)).fetchone()[0], {}) or {}
+        )
+        from_year = inp.get("from_year")  # the path's own From year, as in the build
         pool = [
             cand
             for k, cand in d.pool.cands.items()
             if k not in d.selected
-            and cand.scores.get("relevance", 0) >= cut
+            and pickable(d.pool, cand, from_year)  # the build's rule: on topic, no surveys, not too old
             and lo <= (cand.rec.year or 0) <= hi
             and (last or not is_frontier(cand))
             and cand.reason not in ("removed by you",)
@@ -605,9 +666,18 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
                 (path_id,),
             )
         }
-        new = [x.key for x in sorted(pool, key=lambda x: x.score, reverse=True) if x.key not in removed][
-            :n_new
-        ]
+        ranked = [x.key for x in sorted(pool, key=lambda x: x.score, reverse=True) if x.key not in removed]
+        # only papers that can be read in this stage: in it already once added, or movable there (the same
+        # rule as Move to stage). Picking by the stage's years alone added papers that later stages build on,
+        # and they landed in earlier stages (seen in the browser scenario: 1 of 3 reached the stage)
+        new: list[str] = []
+        for k in ranked[: n_new * 6]:
+            if len(new) >= n_new:
+                break
+            draft.reorder(d, [*d.selected, *new, k])
+            if _can_sit_in(d, k, stage):
+                new.append(k)
+        draft.reorder(d, d.selected)  # back to the path as it is; the papers are added below
         if not new:
             raise draft.EditError(
                 f"No more papers in the candidate pool fit stage {stage + 1}. Add one by hand, or rebuild with Deep depth."
@@ -643,11 +713,15 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
     for k in new:
         d.pool.cands[k].reason = f"added when you regenerated stage {stage + 1}"
     o = draft.reorder(d, [*d.selected, *new])
-    pinned = set()
-    for k in new:  # side papers go to the stage you asked for, when what they build on allows it
-        if k not in o.spine and d.stage_of[k] != stage and draft.check_move(d, k, stage) is None:
-            d.stage_of[k] = stage
-            pinned.add(k)
+    pinned: set[str] = set()
+    moved = True
+    while moved:  # side papers go to the stage you asked for, when what they build on allows it. Repeat
+        moved = False  # until none moves: one can only follow once another it leads to has (R-FCN after SSD)
+        for k in new:
+            if d.stage_of[k] != stage and _can_sit_in(d, k, stage):
+                d.stage_of[k] = stage
+                pinned.add(k)
+                moved = True
     in_stage = [k for k in o.order if d.stage_of[k] == stage or k in new]
     cp = d.concepts["papers"]
     listed = [
