@@ -1,6 +1,8 @@
 #!/bin/zsh
 # M3 acceptance scenarios (docs/testing/M3-scenarios.md), driven through a real, headed browser.
-# Usage: m3.sh <section>   run order: N B F V D E X C P L Z   (O: live OpenAlex + Claude Code, own server)
+# Usage: m3.sh <section>   run order: N B F V D E X C P L R S Z   (O: live OpenAlex + Claude Code, own server)
+# R and S make extra paths (a 2019+ one, finalised story and map ones): run them after the sections that
+# read "the latest path" or count paths and downloads.
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (server data folder), PDFS (M2 fixture PDFs).
 # The server runs with PAPERPATH_DEV=1 PAPERPATH_SCHOLAR=synthetic (the stubbed source) unless O.
 set -u
