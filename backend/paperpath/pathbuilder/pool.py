@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import networkx as nx
 import numpy as np
@@ -56,6 +57,29 @@ class Pool:
         from paperpath.pathbuilder.surveys import is_survey
 
         return self.survey_verdict[k] if k in self.survey_verdict else is_survey(self.cands[k].rec)
+
+    def order_meta(self, k: str) -> dict[str, Any]:
+        """What ordering needs about `k` beyond its scores, saved with the draft (candidate_pool.order_json)."""
+        m: dict[str, Any] = {}
+        if k in self.family:
+            m["family"] = self.family[k]
+        if k == self.focus:
+            m["focus"] = True
+        if k in self.survey_verdict:
+            m["survey"] = self.survey_verdict[k]
+        if k in self.companions:
+            m["companion"] = True
+        return m
+
+    def restore_meta(self, k: str, m: dict[str, Any]) -> None:
+        if isinstance(m.get("family"), int):
+            self.family[k] = m["family"]
+        if m.get("focus"):
+            self.focus = k
+        if isinstance(m.get("survey"), bool):
+            self.survey_verdict[k] = m["survey"]
+        if m.get("companion"):
+            self.companions.add(k)
 
     def left_out(self, k: str) -> bool:
         """Never picked automatically (still in the pool, and addable by hand): surveys and theses."""

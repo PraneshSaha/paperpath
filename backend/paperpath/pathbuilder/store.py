@@ -60,8 +60,8 @@ def save_draft(
     selected = set(o.order)
     why_not = reasons(pool, list(o.order), today)
     c.executemany(
-        "INSERT INTO candidate_pool(path_id, paper_id, score, score_breakdown_json, is_selected, reason) "
-        "VALUES (?,?,?,?,?,?)",
+        "INSERT INTO candidate_pool(path_id, paper_id, score, score_breakdown_json, is_selected, reason, "
+        "order_json) VALUES (?,?,?,?,?,?,?)",
         [
             (
                 path_id,
@@ -70,6 +70,7 @@ def save_draft(
                 json.dumps(cand.scores),
                 int(k in selected),
                 (cand.reason if k in selected else why_not.get(k)) or None,
+                json.dumps(pool.order_meta(k)) if pool.order_meta(k) else None,
             )
             for k, cand in pool.cands.items()
             if cand.db_id

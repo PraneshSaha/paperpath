@@ -2,7 +2,7 @@
 
 CREATE TABLE candidate_pool (
   path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE, paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-  score REAL NOT NULL, score_breakdown_json TEXT, is_selected INTEGER, reason TEXT,   -- score promoted out of JSON for ORDER BY
+  score REAL NOT NULL, score_breakdown_json TEXT, is_selected INTEGER, reason TEXT, order_json TEXT,   -- score promoted out of JSON for ORDER BY
   PRIMARY KEY (path_id, paper_id)
 ) WITHOUT ROWID;
 

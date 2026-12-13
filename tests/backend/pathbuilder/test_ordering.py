@@ -238,3 +238,28 @@ def test_in_a_map_a_side_paper_joins_its_own_familys_stage_when_the_order_allows
     # without a map, the old rule: the latest spine paper not newer than it
     plain = order(pool, spec("standard"), sel)
     assert plain.branches["X"] == "B2"
+
+
+def test_a_side_paper_follows_a_prerequisite_that_moved_to_a_later_family_stage():
+    """H (family b) builds on A1, so it first hangs off family a's stage, then moves to family b's stage.
+    Z (no family) builds on H: it must move with it, not stay in family a's stage while the reading order
+    pushes it after H (seen live: a paper listed in stage 4 read after stage 6)."""
+    pool = make_pool(
+        {
+            "A1": (2010, [], 5.0),
+            "A2": (2012, ["A1"], 5.0),
+            "B1": (2014, ["A2"], 5.0),
+            "B2": (2016, ["B1"], 5.0),
+            "H": (2011, ["A1"], 1.0),
+            "Z": (2012, ["H"], 1.0),
+        },
+        anchors=["A1", "B2"],
+    )
+    pool.family = {"A1": 0, "A2": 0, "B1": 1, "B2": 1, "H": 1}
+    sp = spec("standard").model_copy(update={"shape": "map", "subtopics": ["a", "b"]})
+    sel = list(pool.cands)
+    o = order(pool, sp, sel)
+    stage = {k: i for i, st in enumerate(o.stages) for k in st}
+    assert stage[o.branches["H"]] == 1  # its family's stage
+    assert stage[o.branches["Z"]] >= stage[o.branches["H"]]  # never listed before what it builds on
+    assert_reading_order_valid(o, sel)

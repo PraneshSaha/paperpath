@@ -65,12 +65,14 @@ def load(c: sqlite3.Connection, path_id: str) -> Draft:
     pool = Pool()
     pool.calibrate = p[3] != "s2"
     rows = c.execute(
-        "SELECT cp.paper_id, cp.score, cp.score_breakdown_json, cp.reason, pa.title, pa.year, pa.citation_count "
-        "FROM candidate_pool cp JOIN papers pa ON pa.id = cp.paper_id WHERE cp.path_id = ?",
+        "SELECT cp.paper_id, cp.score, cp.score_breakdown_json, cp.reason, pa.title, pa.year, pa.citation_count, "
+        "cp.order_json FROM candidate_pool cp JOIN papers pa ON pa.id = cp.paper_id WHERE cp.path_id = ?",
         (path_id,),
     ).fetchall()
-    for pid, score, sb, reason, title, year, cites in rows:
+    for pid, score, sb, reason, title, year, cites, meta in rows:
         _add(pool, pid, title, year, cites, score, json.loads(sb) if sb else {}, reason or "")
+        if meta:  # family, story focus, survey verdict: so an edit orders the path as the build did
+            pool.restore_meta(key(pid), json.loads(meta))
     nodes: dict[str, dict[str, Any]] = {}
     sel: list[str] = []
     for r in c.execute(

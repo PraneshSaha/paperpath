@@ -159,8 +159,7 @@ def _home_by_family(
     it (after every spine paper it builds on, before any it leads to). Otherwise it stays where it was:
     after the latest spine paper not newer than it, which put every recent side paper in the last stage."""
     for k in sorted(branches, key=lambda k: topo_rank[k]):
-        fam = pool.family.get(k)
-        if k in prelude or fam is None or fam >= len(spec.subtopics):
+        if k in prelude:
             continue
         anc, desc = nx.ancestors(dag, k), nx.descendants(dag, k)
         lo = max(
@@ -168,6 +167,11 @@ def _home_by_family(
             + [spine_idx[branches[a]] for a in anc if a in branches],
             default=-1,
         )
+        if spine_idx[branches[k]] < lo:  # something it builds on moved later: it can't come before that
+            branches[k] = next(s for s, i in spine_idx.items() if i == lo)
+        fam = pool.family.get(k)
+        if fam is None or fam >= len(spec.subtopics):
+            continue
         hi = min([spine_idx[s] for s in desc if s in spine_idx], default=len(spine_idx))
         fits = [
             s

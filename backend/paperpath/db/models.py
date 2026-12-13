@@ -256,6 +256,7 @@ class CandidatePool(SQLModel, table=True):
     score_breakdown_json: str | None = Field(default=None)
     is_selected: int | None = Field(default=None)
     reason: str | None = Field(default=None)
+    order_json: str | None = Field(default=None)
 
 # --- 04_reading --------------------------------------------------------------------------------
 

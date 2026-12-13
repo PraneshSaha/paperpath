@@ -491,6 +491,18 @@ def test_a_method_gets_a_story_and_a_field_gets_a_map_with_families_to_go_deeper
         "instance segmentation",
     }
     assert "<shape>a map of a field" in plans[-1]
+    # the draft keeps what ordering needs: reloaded (as every edit does), the stages are the build's
+    from paperpath.pathbuilder import draft
+
+    with client.app.app.state.runtime.db.read() as c:
+        d = draft.load(c, field["id"])
+        o = draft.reorder(d, d.selected)
+    assert d.pool.family and d.spec.shape == "map"
+    assert len(o.stages) == len(field["stages"]) and o.stage_approach == [
+        s["approach"] for s in field["stages"]
+    ]
+    built = {n["paper_id"]: n["stage"] for n in field["nodes"]}
+    assert {pid: d.stage_of[draft.key(pid)] for pid in built} == built
     # going deeper into a family builds a path about that family, with the same recency choice
     i = next(i for i, s in enumerate(field["stages"]) if s.get("approach"))
     r = client.post(f"/api/paths/{field['id']}/extend", json={"kind": "deeper", "ref": str(i)})

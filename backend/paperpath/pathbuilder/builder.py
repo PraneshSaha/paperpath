@@ -136,8 +136,8 @@ def persist(c: sqlite3.Connection, res: BuildResult, *, today: date | None = Non
     )
     selected = set(res.selected)
     c.executemany(
-        "INSERT INTO candidate_pool(path_id, paper_id, score, score_breakdown_json, is_selected, reason) "
-        "VALUES (?,?,?,?,?,?)",
+        "INSERT INTO candidate_pool(path_id, paper_id, score, score_breakdown_json, is_selected, reason, "
+        "order_json) VALUES (?,?,?,?,?,?,?)",
         [
             (
                 path_id,
@@ -146,6 +146,7 @@ def persist(c: sqlite3.Connection, res: BuildResult, *, today: date | None = Non
                 json.dumps(cand.scores),
                 int(k in selected),
                 cand.reason or None,
+                json.dumps(pool.order_meta(k)) if pool.order_meta(k) else None,
             )
             for k, cand in pool.cands.items()
         ],
