@@ -75,14 +75,22 @@ def test_run_ids_are_checked():
     assert remote.check_run("val-0123456789ab") == "val-0123456789ab"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _RUN uses re.match with '$', which also matches before a trailing newline, so "
-    "'run-0123456789ab\\n' passes check_run and is then pasted unquoted into remote shell commands",
-)
-def test_a_run_id_with_a_trailing_newline_is_refused():
+def test_a_trailing_newline_never_slips_into_a_remote_command():
+    """`$` also matches before a final newline, so every pattern must match the whole value."""
     with pytest.raises(remote.RemoteError):
         remote.check_run("run-0123456789ab\n")
+    for kw in (
+        {"host": "gpu-box\n"},
+        {"host": "h", "user": "me\n"},
+        {"host": "h", "remote_dir": "/data/pp\n"},
+    ):
+        with pytest.raises(remote.RemoteError):
+            remote.Target(**{"remote_dir": "/data/pp", **kw})
+    from paperpath.runners import runpod
+
+    assert not runpod.is_ours("paperpath-run-0123456789ab\n")  # the orphan sweep must not claim it
+    with pytest.raises(runpod.RunPodError):
+        runpod.pod_name("run-0123456789ab\n")
 
 
 @pytest.mark.parametrize("bad", ["/data/my folder", "/data/'pp'", '/data/"pp"', "/data/`id`", "/data/pp\nrm", "/a|b",

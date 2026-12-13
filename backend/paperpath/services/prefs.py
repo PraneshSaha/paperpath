@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter, ValidationError
 
 from paperpath.config import get_settings
 from paperpath.db.connect import open_connection
@@ -47,6 +49,54 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+class _Tag(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: Annotated[str, Field(min_length=1, max_length=40)]
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+    color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+_Int = Annotated[int, Field(strict=True)]
+_Weight = Annotated[float, Field(ge=0, le=1)]
+# What each setting may hold. Every write goes through put_pref, so no route can store a value that
+# breaks a later read (a text daily goal used to crash /api/today).
+TYPES: dict[str, Any] = {
+    "openalex_email": Annotated[str, Field(max_length=200)] | None,
+    "daily_goal_floor": Annotated[_Int, Field(ge=1, le=200)],
+    "daily_goal_ceiling": Annotated[_Int, Field(ge=1, le=500)],
+    "require_quiz_pass": StrictBool,
+    "path_web_search": StrictBool,
+    "path_web_search_provider": Annotated[str, Field(min_length=1, max_length=100)] | None,
+    "day_rollover_hour": Annotated[_Int, Field(ge=0, le=6)],
+    "reminder_enabled": StrictBool,
+    "reminder_time": Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")],
+    "embedding_backend": Literal["fastembed", "ollama", "off"],
+    "reader_theme": Literal["light", "sepia", "dark"],
+    "reader_highlight_tags": Annotated[list[_Tag], Field(max_length=30)],
+    "library_ignored_sha256": list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]],
+    "grobid_enabled": StrictBool,
+    "grobid_url": Annotated[str, Field(pattern=r"^https?://\S+$", max_length=300)],
+    "ranking_weights": dict[
+        Literal["relevance", "citations", "influence", "centrality", "coverage"], _Weight
+    ],
+}
+_ADAPTERS = {k: TypeAdapter(t) for k, t in TYPES.items()}
+
+
+class BadPref(ValueError):
+    """A setting value of the wrong type or out of range."""
+
+
+def check_pref(key: str, value: Any) -> Any:
+    """The value as stored (JSON-ready), or BadPref saying what's wrong."""
+    if key not in DEFAULTS:
+        raise KeyError(key)
+    try:
+        return _ADAPTERS[key].dump_python(_ADAPTERS[key].validate_python(value), mode="json")
+    except ValidationError as e:
+        raise BadPref(f"{key}: {e.errors()[0]['msg']}") from None
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -64,9 +114,8 @@ def all_prefs(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def put_pref(conn: sqlite3.Connection, key: str, value: Any) -> None:
-    """Caller owns the transaction (use inside `db.write()`)."""
-    if key not in DEFAULTS:
-        raise KeyError(key)
+    """Caller owns the transaction (use inside `db.write()`). Raises BadPref for a value it can't hold."""
+    value = check_pref(key, value)
     conn.execute(
         "INSERT INTO settings(key, value_json, updated_at) VALUES (?,?,?) "
         "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",

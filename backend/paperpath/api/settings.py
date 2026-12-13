@@ -26,6 +26,14 @@ async def write_settings(body: dict[str, Any], db: DB) -> dict[str, Any]:
     unknown = set(body) - set(prefs.DEFAULTS)
     if unknown:
         raise HTTPException(422, f"unknown settings: {sorted(unknown)}")
+    try:
+        body = {k: prefs.check_pref(k, v) for k, v in body.items()}
+    except prefs.BadPref as e:
+        raise HTTPException(422, str(e)) from None
+    with db.read() as c:
+        merged = {**prefs.all_prefs(c), **body}
+    if merged["daily_goal_ceiling"] < merged["daily_goal_floor"]:
+        raise HTTPException(422, "The ceiling can't be below the floor.")
     async with db.write() as c:
         for k, v in body.items():
             prefs.put_pref(c, k, v)

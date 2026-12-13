@@ -251,12 +251,6 @@ async def test_a_missing_spill_file_is_a_cache_miss(dbfile, tmp_path):
     await h.aclose()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: CacheStore.get json-decodes a spill file without handling errors, so a truncated or corrupt "
-    "spill file raises JSONDecodeError out of every request for that key until the entry expires "
-    "(a missing file is already treated as a miss)",
-)
 async def test_a_corrupt_spill_file_is_a_cache_miss(dbfile, tmp_path):
     n = {"i": 0}
 

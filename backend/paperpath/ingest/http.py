@@ -127,16 +127,19 @@ class CacheStore:
         body = json.loads(row[0])
         if isinstance(body, dict) and "__spill__" in body:
             p = self.spill_dir / body["__spill__"]
-            if not p.exists():
+            try:
+                return json.loads(p.read_text())
+            except (OSError, ValueError):  # missing, or cut short by a crash: a miss, refetched and rewritten
                 return None
-            return json.loads(p.read_text())
         return body
 
     def put(self, key: str, source: str, status: int, data: Any, ttl_s: int) -> None:
         raw = json.dumps(data, separators=(",", ":"))
         if len(raw) > INLINE_LIMIT:
             name = f"{key}.json"
-            (self.spill_dir / name).write_text(raw)
+            tmp = self.spill_dir / f".{name}.tmp"
+            tmp.write_text(raw)
+            tmp.replace(self.spill_dir / name)  # atomic: a reader never sees half a file
             raw = json.dumps({"__spill__": name})
         now = datetime.now(UTC)
         with self._conn() as c:

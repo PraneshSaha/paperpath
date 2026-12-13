@@ -24,7 +24,8 @@ SURVEY_ABSTRACT = re.compile(
     r"\b(?:this|the present|our) (?:paper|article|work|chapter|review|survey) (?:reviews|surveys|summari[sz]es|"
     r"provides an? (?:comprehensive |systematic |brief |concise )?(?:review|survey|overview)|"
     r"presents an? (?:comprehensive |systematic |brief |concise )?(?:review|survey|overview))|"
-    r"\bin this (?:survey|review)\b|\bwe (?:survey|review) (?:the|recent|existing|state|current)\b|"
+    r"\bin this (?:survey|review)\b|\bwe survey (?:the|recent|existing|state|current)\b|"
+    r"\bwe review (?:the )?(?:recent |latest )?(?:advances|progress|developments|literature|state of the art)\b|"
     r"\b(?:comprehensive|systematic) (?:review|survey|overview) of\b",
     re.I,
 )

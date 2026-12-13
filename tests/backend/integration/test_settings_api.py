@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 
 def test_settings_roundtrip(app_client):
     before = app_client.get("/api/settings").json()
@@ -21,11 +19,6 @@ def test_settings_roundtrip(app_client):
     assert app_client.get("/api/settings").json() == after
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: PUT /api/settings stores any value (no type/range checks, unlike /api/settings/habit); "
-    "a non-numeric daily_goal_floor is accepted and then /api/today and /api/streak crash",
-)
 def test_generic_settings_put_rejects_values_the_habit_form_would_reject(app_client):
     for bad in ({"daily_goal_floor": "abc"}, {"daily_goal_floor": -5}, {"day_rollover_hour": 99}):
         assert app_client.put("/api/settings", json=bad).status_code == 422, bad

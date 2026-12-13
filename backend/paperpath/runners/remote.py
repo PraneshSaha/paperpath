@@ -134,13 +134,13 @@ class Target:
     extra_opts: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if not _HOST.match(self.host):
+        if not _HOST.fullmatch(self.host):
             raise RemoteError("The host name can only have letters, digits, dots, dashes and underscores.")
-        if self.user is not None and not _USER.match(self.user):
+        if self.user is not None and not _USER.fullmatch(self.user):
             raise RemoteError("The user name can only have letters, digits, dots, dashes and underscores.")
         if self.port is not None and not 0 < int(self.port) < 65536:
             raise RemoteError("The port must be between 1 and 65535.")
-        if not _DIR.match(self.remote_dir) or (
+        if not _DIR.fullmatch(self.remote_dir) or (
             self.remote_dir.startswith("~") and not self.remote_dir.startswith("~/")
         ):
             raise RemoteError("The remote folder can only have letters, digits and ./_-~ (no ..).")
@@ -469,7 +469,7 @@ async def push_dataset(t: Target, spec: dict[str, Any], on_line: Callable[[str],
 
 # ---- runs --------------------------------------------------------------------------------------------
 def check_run(run_id: str) -> str:
-    if not _RUN.match(run_id):
+    if not _RUN.fullmatch(run_id):
         raise RemoteError("Bad run id.")
     return run_id
 

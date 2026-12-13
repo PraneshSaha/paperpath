@@ -62,7 +62,11 @@ def select(
     # foundational: oldest quartile, highest centrality
     years = sorted(c.rec.year for c in pool.cands.values() if c.rec.year)
     q1 = years[len(years) // 4] if years else 0
-    old = [c for c in pool.cands.values() if c.rec.year and c.rec.year <= q1 and not survey(c)]
+    old = [
+        c
+        for c in pool.cands.values()
+        if c.rec.year and c.rec.year <= q1 and not survey(c) and c.scores["relevance"] >= min_rel
+    ]  # a foundation must still be on topic
     if not any((pool.cands[k].rec.year or 9999) <= q1 for k in chosen) and old:
         f = max(old, key=lambda c: c.scores["centrality"])
         take(f.key, "foundational quota (most central of the oldest quartile)")

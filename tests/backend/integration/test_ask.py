@@ -357,12 +357,6 @@ def test_each_failure_reaches_the_reader_as_its_own_plain_sentence(
     assert len(set(messages.values())) == len(ERRORS), messages  # one distinct sentence per cause
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a second question sent while one is still running in the same thread is accepted (202) "
-    "and then fails with the generic 'Something went wrong' error (conversation revision conflict); "
-    "it should be refused up front (409) or answered after the first",
-)
 def test_a_second_question_in_a_busy_thread_is_refused_or_answered(
     lib_client, paper, fake_ai, events, monkeypatch
 ):

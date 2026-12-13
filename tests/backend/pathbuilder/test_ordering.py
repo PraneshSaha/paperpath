@@ -97,12 +97,6 @@ def test_surveys_and_companions_never_sit_on_the_spine():
     assert_reading_order_valid(o, sel)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: order() transitively reduces the DAG before dropping surveys, so when a paper cites both "
-    "a survey and the survey's own prerequisite, the direct edge is reduced away and the spine loses the "
-    "papers between the anchors (spine becomes [A, D] instead of A, B, C, D)",
-)
 def test_a_survey_in_the_middle_of_a_chain_does_not_cut_the_spine():
     pool = make_pool(
         {
@@ -157,12 +151,6 @@ def test_a_prerequisite_of_the_spine_with_nothing_before_it_is_a_prelude():
     assert_reading_order_valid(o, sel)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: order()'s group numbers collide: a prelude of spine[i] gets 2i-1, the same group as the "
-    "branches of spine[i-1] (2(i-1)+1), so the two interleave by year and an older prelude is read before "
-    "the previous spine paper's branches instead of immediately before its own spine paper",
-)
 def test_a_prelude_is_read_immediately_before_its_spine_paper():
     pool = make_pool(_PRELUDE_WORLD, anchors=["A", "D"])
     o = order(pool, spec(), list(pool.cands))

@@ -512,7 +512,11 @@ def upsert_provider(c: sqlite3.Connection, cfg: ProviderConfig) -> ProviderConfi
 
 def delete_provider(c: sqlite3.Connection, provider_id: str) -> None:
     cfg = get_provider(c, provider_id)
+    from paperpath.services import prefs
+
     c.execute("DELETE FROM providers WHERE id = ?", (provider_id,))  # role_routing rows cascade
+    if prefs.get_pref(c, "path_web_search_provider") == provider_id:
+        prefs.put_pref(c, "path_web_search_provider", None)  # "Search with" goes back to Automatic
     if cfg and cfg.is_default:
         nxt = c.execute(
             "SELECT id FROM providers WHERE kind NOT IN ('claude_code', 'codex') ORDER BY created_at LIMIT 1"

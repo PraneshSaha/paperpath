@@ -188,6 +188,9 @@ class QAService:
             raise AskError("That paper isn't in the library.", 404)
         if req.thread_id and (thread is None or thread[2] != req.paper_id):
             raise AskError("That thread doesn't exist.", 404)
+        if thread is not None and any(r.thread_id == thread[0] for r in self.runs.values()):
+            # two answers writing one conversation would conflict and the second would fail midway
+            raise AskError("Wait for the answer in this thread to finish (or stop it), then ask again.")
 
         run_id = f"qa-{uuid.uuid4().hex[:16]}"
         anchor, quote = self._anchor(

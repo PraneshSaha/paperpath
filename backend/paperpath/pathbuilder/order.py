@@ -85,10 +85,13 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
     spine_max, _ = DEPTH_BUDGET[spec.depth]
     from paperpath.pathbuilder.surveys import is_survey
 
+    extra = list(extra)  # used twice below
     dag, removed = prereq_dag(pool, selected, extra)
     yr = {k: _year(pool, k) for k in selected}
     off = {k for k in selected if k in pool.companions or is_survey(pool.cands[k].rec)}
-    sdag = dag.subgraph(k for k in dag if k not in off)  # the spine never runs through a survey
+    # the spine never runs through a survey. Its DAG is reduced without them: reducing first and dropping
+    # them after would lose a direct edge that only looked redundant because a survey sat in between
+    sdag = prereq_dag(pool, [k for k in selected if k not in off], extra)[0] if off else dag
     if not len(sdag):
         sdag = dag
     anchors = [a for a in pool.anchors if a in sdag]
@@ -140,12 +143,13 @@ def order(pool: Pool, spec: TopicSpec, selected: list[str], extra: Iterable[tupl
         stages[-1].append(k)
 
     # Reading order: a topological sort (prerequisites always first), grouped by spine position:
-    # prelude of spine[i] → spine[i] → branches of spine[i].
+    # prelude of spine[i] → spine[i] → branches of spine[i]. Three groups per spine paper, so a prelude of
+    # spine[i] (3i-1) never shares a group with the branches of spine[i-1] (3i-2).
     def group(k: str) -> tuple[int, int]:
         if k in spine_idx:
-            return (2 * spine_idx[k], 0)
+            return (3 * spine_idx[k], 0)
         p = spine_idx[branches[k]]
-        return (2 * p - 1, topo_rank[k]) if k in prelude else (2 * p + 1, topo_rank[k])
+        return (3 * p - 1, topo_rank[k]) if k in prelude else (3 * p + 1, topo_rank[k])
 
     full = list(nx.lexicographical_topological_sort(dag, key=lambda k: (*group(k), k)))
     return Ordered(spine, branches, stages, dag, full, removed)

@@ -18,6 +18,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pypdfium2 as pdfium
@@ -254,9 +255,36 @@ def _links(doc: pdfium.PdfDocument) -> list[Link]:
     return out
 
 
+class EmptyPdfError(ValueError):
+    """The file is a PDF but has no pages."""
+
+
+def _open(path: Path) -> Any:
+    """Open with PDFium. PDFium can report a *stale* error from an earlier file on the same thread (an empty
+    PDF opened after a password-protected one says "password"), so a password error is confirmed with
+    pikepdf before it's trusted."""
+    try:
+        return pdfium.PdfDocument(str(path))
+    except pdfium.PdfiumError as e:
+        if "password" not in str(e).lower():
+            raise
+        import pikepdf
+
+        try:
+            with pikepdf.open(str(path)) as pdf:
+                n = len(pdf.pages)
+        except pikepdf.PasswordError:
+            raise e from None
+        except Exception:
+            raise pdfium.PdfiumError("Failed to load document (data format error).") from None
+        if n == 0:
+            raise EmptyPdfError("this PDF has no pages") from None
+        raise pdfium.PdfiumError("Failed to load document (data format error).") from None
+
+
 def extract(path: Path, *, with_links: bool = True) -> Extracted:
     with PDFIUM_LOCK:
-        doc = pdfium.PdfDocument(str(path))
+        doc = _open(path)
         try:
             pages = [_page_text(doc, i) for i in range(len(doc))]
             return Extracted(pages, _outline(doc), _links(doc) if with_links else [])
@@ -266,7 +294,7 @@ def extract(path: Path, *, with_links: bool = True) -> Extracted:
 
 def page_count(path: Path) -> int:
     with PDFIUM_LOCK:
-        doc = pdfium.PdfDocument(str(path))
+        doc = _open(path)
         try:
             return len(doc)
         finally:

@@ -24,7 +24,9 @@ TOP_VENUES: dict[str, str] = {
     "JMLR": r"journal of machine learning research|\bjmlr\b",
     "TMLR": r"transactions on machine learning research",
     "CoRL": r"conference on robot learning|\bcorl\b",
-    "RSS": r"robotics: science and systems|\brss\b",
+    # the acronym only where it names the conference: alone, with a year, or "RSS conference"/"proceedings of RSS"
+    "RSS": r"robotics: science and systems|^rss(?:\s*'?\d{2,4})?$|\brss (?:conference|'?\d{2,4})\b|"
+    r"proceedings of (?:the )?rss\b",
     "ICRA": r"international conference on robotics and automation|\bicra\b",
     "IROS": r"intelligent robots and systems|\biros\b",
     "Science Robotics": r"science robotics",

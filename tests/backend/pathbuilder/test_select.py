@@ -57,11 +57,6 @@ def test_nothing_on_topic_means_a_short_path_of_only_the_anchors():
     assert chosen == ["A1", "A2"]  # stops short rather than filling the budget with noise
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: select()'s foundational quota has no relevance guard: when no anchor is in the oldest "
-    "quartile it takes the most central old paper even if it is off-topic (relevance 0.2 < 0.55 cut-off)",
-)
 def test_the_foundational_quota_never_takes_an_off_topic_paper():
     pool = pool_of(
         cand("A1", 2018, 0.9),

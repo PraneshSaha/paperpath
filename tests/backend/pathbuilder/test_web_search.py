@@ -473,6 +473,11 @@ def test_the_api_only_accepts_providers_that_can_search(app_client, memory_keyri
     assert r.json()["path_web_search_provider"] == flash and r.json()["web_search"]["chosen"] is True
     r = app_client.put("/api/settings/data-sources", json={"path_web_search_provider": ""})
     assert r.json()["path_web_search_provider"] is None
+    # deleting the chosen provider puts Search with back on Automatic, not on an id that's gone
+    app_client.put("/api/settings/data-sources", json={"path_web_search_provider": flash})
+    assert app_client.delete(f"/api/providers/{flash}").status_code == 204
+    ds = app_client.get("/api/settings/data-sources").json()
+    assert ds["path_web_search_provider"] is None and ds["web_search_choices"] == []
 
 
 def test_parse_web_scout_keeps_good_rows_and_explains_a_bad_answer():

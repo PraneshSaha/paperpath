@@ -278,12 +278,6 @@ def test_unreadable_files_get_distinct_plain_reasons(tmp_path):
     assert "disk on fire" in readable_parse_error(RuntimeError("disk on fire"))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a zero-page PDF fails to open with PDFium's *stale* last error, and readable_parse_error "
-    "trusts that text, so after a password-protected PDF on the same thread an empty PDF is reported as "
-    "password-protected",
-)
 def test_a_zero_page_pdf_after_a_locked_one_is_not_called_password_protected(tmp_path):
     import pypdfium2 as pdfium
 

@@ -28,6 +28,8 @@ def _changed(ctx: JobContext, **data: Any) -> None:
 def readable_parse_error(e: BaseException) -> str:
     msg = str(e)
     low = msg.lower()
+    if "no pages" in low:
+        return "This PDF has no pages."
     if "password" in low:
         return "This PDF is password-protected, so it can't be read."
     if "data format" in low or "file not in pdf format" in low or "failed to load document" in low:

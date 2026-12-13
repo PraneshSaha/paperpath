@@ -120,13 +120,13 @@ def remote_dir(pod_id: str) -> str:
 
 def pod_name(run_id: str) -> str:
     n = NAME_PREFIX + run_id
-    if not _RUN_NAME.match(n):
+    if not _RUN_NAME.fullmatch(n):
         raise RunPodError("Bad run id.")
     return n
 
 
 def is_ours(name: str | None) -> bool:
-    return bool(name and _RUN_NAME.match(name))
+    return bool(name and _RUN_NAME.fullmatch(name))
 
 
 @dataclass
@@ -214,7 +214,7 @@ def public_key(home: Path) -> str:
 
 
 def known_hosts(home: Path, pod_id: str) -> Path:
-    if not re.match(r"^[A-Za-z0-9_-]{1,64}$", pod_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pod_id):
         raise RunPodError("Bad pod id.")
     return home / "runpod" / f"known_hosts_{pod_id}"
 

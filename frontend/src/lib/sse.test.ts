@@ -121,9 +121,7 @@ describe("EventStream", () => {
     expect(s.gaps).toBe(1); // only the 2 -> 4 jump
   });
 
-  // Known bug (reported, not fixed): any drop in seq is taken as a server restart, so after a late
-  // event the next in-order one is counted as a gap even though nothing was lost.
-  it.fails("does not count a false gap after a late event that isn't a reset", () => {
+  it("does not count a false gap after a late event that isn't a reset", () => {
     const s = make();
     s.start();
     const es = FakeES.all[0];

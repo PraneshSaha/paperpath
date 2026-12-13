@@ -17,6 +17,11 @@ END;
 
 CREATE TRIGGER trg_chunks_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid,text) VALUES (new.id,new.text); END;
 
+CREATE TRIGGER trg_chunks_au AFTER UPDATE OF text ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts,rowid,text) VALUES ('delete',old.id,old.text);
+  INSERT INTO chunks_fts(rowid,text) VALUES (new.id,new.text);
+END;
+
 CREATE TRIGGER trg_concepts_ad AFTER DELETE ON concepts BEGIN DELETE FROM vec_concepts WHERE rowid = old.id; END;
 
 CREATE TRIGGER trg_papers_lib_ad AFTER DELETE ON papers WHEN old.is_in_library = 1 BEGIN

@@ -109,11 +109,6 @@ def test_top_venue_boundaries(venue, expected):
     assert top_venue(PaperRecord(title="x", venue=venue)) == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the RSS venue pattern \\brss\\b matches any venue that mentions RSS as a word, e.g. an "
-    "'RSS feeds' workshop or a Rural Sociological Society meeting, giving it top-venue evidence",
-)
 @pytest.mark.parametrize(
     "venue",
     ["Annual Meeting of the Rural Sociological Society (RSS)", "Workshop on RSS Feeds and Syndication"],
@@ -149,11 +144,6 @@ def test_a_primary_paper_that_mentions_related_work_is_not_a_survey(abstract):
     assert not is_survey(PaperRecord(title="Fast detection", abstract=abstract))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: SURVEY_ABSTRACT's 'we review the|existing|recent …' alternative flags a primary paper that "
-    "reviews prior work in passing as a survey, so selection silently drops it",
-)
 def test_a_primary_paper_that_reviews_existing_methods_in_passing_is_not_a_survey():
     rec = PaperRecord(
         title="Anchor-free detection",

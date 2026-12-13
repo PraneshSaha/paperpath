@@ -85,12 +85,6 @@ async def test_reparse_replacing_chunks_resyncs_fts(db):
     await _fts_matches_its_table(db)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG (latent): chunks has AFTER INSERT/DELETE triggers but no AFTER UPDATE trigger, so "
-    "UPDATE chunks SET text=... leaves the external-content chunks_fts index on the old words. "
-    "No app code updates chunk text today (re-parse deletes and re-inserts).",
-)
 async def test_updating_chunk_text_resyncs_fts(db):
     await _paper_with_chunk(db, "region of interest pooling")
     async with db.write() as c:
@@ -101,7 +95,6 @@ async def test_updating_chunk_text_resyncs_fts(db):
 
 
 async def test_write_rolls_back_on_error(db):
-    import pytest
 
     with pytest.raises(RuntimeError):
         async with db.write() as c:
@@ -113,8 +106,6 @@ async def test_write_rolls_back_on_error(db):
 
 async def test_readers_are_query_only(db):
     import sqlite3
-
-    import pytest
 
     with db.read() as c, pytest.raises(sqlite3.OperationalError):
         c.execute("INSERT INTO settings(key,value_json,updated_at) VALUES ('k','1',?)", (NOW,))

@@ -70,7 +70,8 @@ export class EventStream {
     }
     // seq restarts at 1 when the server restarts; a jump forward means events were dropped
     if (ev.seq > this.lastSeq + 1 && this.lastSeq !== 0) this.gaps++;
-    this.lastSeq = ev.seq < this.lastSeq ? ev.seq : Math.max(this.lastSeq, ev.seq);
+    // only seq 1 is a restart; any other lower number is a late event, which mustn't wind lastSeq back
+    this.lastSeq = ev.seq === 1 ? 1 : Math.max(this.lastSeq, ev.seq);
     this.listeners.forEach((l) => l(ev));
   }
 
