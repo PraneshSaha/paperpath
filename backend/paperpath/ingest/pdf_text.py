@@ -350,8 +350,27 @@ def chars_in_rects(p: PageText, rects: list[list[float]], tol: float = 1.5) -> n
     for x0, y0, x1, y1 in rects:
         lo_x, hi_x = min(x0, x1) - tol, max(x0, x1) + tol
         lo_y, hi_y = min(y0, y1) - tol, max(y0, y1) + tol
+        # a selection box is one printed line, but the reader's text layer makes it taller than the line,
+        # so it reaches into the next one (seen live: highlights ran on to the next line). Count only the
+        # line it overlaps most, among those it overlaps sideways.
+        band = _line_band(p, lo_x, hi_x, lo_y, hi_y)
+        if band is not None:
+            lo_y, hi_y = band
         hit |= (cx >= lo_x) & (cx <= hi_x) & (cy >= lo_y) & (cy <= hi_y)
     return np.nonzero(hit & real)[0]
+
+
+def _line_band(p: PageText, lo_x: float, hi_x: float, lo_y: float, hi_y: float) -> tuple[float, float] | None:
+    """The vertical extent of the printed line a box overlaps most (None if it overlaps none)."""
+    best, best_overlap = None, 0.0
+    for ln in p.lines:
+        lx0, ly0, lx1, ly1 = ln.bbox
+        if min(hi_x, lx1) <= max(lo_x, lx0):
+            continue
+        overlap = min(hi_y, ly1) - max(lo_y, ly0)
+        if overlap > best_overlap:
+            best, best_overlap = (ly0, ly1), overlap
+    return best
 
 
 def clean(text: str) -> str:

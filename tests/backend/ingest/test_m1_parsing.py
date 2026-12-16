@@ -366,3 +366,16 @@ def test_a_word_hyphenated_at_a_line_end_splits_the_lines_and_joins_the_word():
     assert first[0] == 10 * start  # starts where the selection does, not at the margin
     assert first[1] == 100 and second[1] == 88  # one box per printed line
     assert clean("a con\x02cern") == "a concern" and clean("con\x02\r\ncern") == "concern"
+
+
+def test_a_selection_box_taller_than_its_line_doesnt_reach_the_next_line():
+    """Seen in the user's highlights: the reader's text layer gives selection boxes taller than the printed
+    line, so the box of the last selected line also covered the top of the next one, and the highlight ran
+    on to it. A box counts only the line it overlaps most."""
+    from paperpath.services.annotations import resolve_selection
+
+    p = _two_line_page("first line text\x02second line text")  # lines at y 100-110 and 88-98
+    tall = [0.0, 94.0, 60.0, 112.0]  # "first " (x 0-60), but reaching 4 units into the second line
+    r = resolve_selection(p, [tall])
+    assert r.quote == "first", r.quote
+    assert all(b[1] >= 100 for b in r.rects)  # nothing on the second line
