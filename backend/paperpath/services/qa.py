@@ -86,7 +86,12 @@ class _Run:
 # ---- errors ---------------------------------------------------------------------------------------
 def error_message(e: BaseException) -> str:
     """Plain sentence for anything a run can fail with."""
-    from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior, UsageLimitExceeded
+    from pydantic_ai.exceptions import (
+        ModelHTTPError,
+        OutputTokenLimitExceeded,
+        UnexpectedModelBehavior,
+        UsageLimitExceeded,
+    )
 
     from paperpath.llm.registry import ProviderError
 
@@ -108,6 +113,10 @@ def error_message(e: BaseException) -> str:
         return "The AI provider took too long to answer. Try again."
     if isinstance(e, ConnectionError | OSError) or type(e).__module__.startswith("httpx"):
         return "Couldn't reach the AI provider. Is it running? (For Ollama, start it with `ollama serve`.)"
+    if isinstance(e, OutputTokenLimitExceeded):  # before its parent, UnexpectedModelBehavior
+        return (
+            "The model ran out of room before it finished answering. Try again, or ask a narrower question."
+        )
     if isinstance(e, UnexpectedModelBehavior):
         return "The model gave an answer PaperPath couldn't use. Try again, or pick another model in Preferences."
     return "Something went wrong while answering. The details are in PaperPath's log."

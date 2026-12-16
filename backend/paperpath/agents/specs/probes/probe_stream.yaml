@@ -12,11 +12,11 @@ instructions:
     <rules>
     - About {{limits.word_budget}} words, in plain paragraphs.
     </rules>
-model_settings: {temperature: 0.3, max_tokens: 900}
+model_settings: {temperature: 0.3, max_tokens: 4096}
 retries: 1
 metadata:
   paperpath:
-    version: 1
+    version: 2
     role: reader_qa
     deps: ProbeDeps
     output: text

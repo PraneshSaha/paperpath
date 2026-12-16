@@ -81,3 +81,14 @@ def test_fragments_appended_in_order(specs):
     assert d.instructions[-3:] == [frags[n] for n in names]
     assert len(d.instructions) == 4 and "<task>" in d.instructions[0]
     assert d.spec_for_build()["instructions"] == d.instructions
+
+
+def test_a_capped_agent_leaves_room_for_a_reasoning_model_to_think():
+    """Seen live: Explain on deepseek-v4-pro failed with "model token limit (1600) exceeded before any
+    response": its thinking used up the cap. A cap guards against runaway output; the word budget sets
+    length. So any cap leaves room for thinking as well as the answer."""
+    for name, d in load_all().items():
+        cap = (d.spec.model_settings or {}).get("max_tokens")
+        assert cap is None or cap >= 4096, (
+            f"{name}: max_tokens {cap} leaves a reasoning model no room to think"
+        )

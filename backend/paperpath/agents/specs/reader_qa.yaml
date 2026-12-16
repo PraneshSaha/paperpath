@@ -47,7 +47,9 @@ instructions:
       before explaining it.
     {{/if}}
     </rules>
-model_settings: {temperature: 0.3, max_tokens: 1600}
+# max_tokens guards against runaway output; it isn't the length control (the word budget is). A reasoning
+# model's thinking counts against it too, so it leaves room for that (seen live: 1600 ran out mid-thought).
+model_settings: {temperature: 0.3, max_tokens: 8000}
 retries: 2
 tool_timeout: 25
 capabilities:
@@ -60,7 +62,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 4
+    version: 5
     role: reader_qa
     deps: ReaderQADeps
     output: text

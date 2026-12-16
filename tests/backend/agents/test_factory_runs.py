@@ -51,7 +51,13 @@ async def test_tool_roundtrip_and_untrusted_wrapping(factory, db):
     with db.read() as c:
         row = c.execute("SELECT agent, agent_version, role, provider_id, status FROM agent_runs").fetchone()
         trace = c.execute("SELECT trace_zlib, raw_bytes FROM agent_run_traces").fetchone()
-    assert tuple(row) == ("probe_tools", 1, "reader_qa", "fn", "ok")
+    assert tuple(row) == (
+        "probe_tools",
+        factory.definition("probe_tools").meta.version,
+        "reader_qa",
+        "fn",
+        "ok",
+    )
     assert len(zlib.decompress(trace[0])) == trace[1] and b"get_page_text" in zlib.decompress(trace[0])
 
 

@@ -36,20 +36,20 @@
     "hash": "f7c577ee026131c8"
   },
   "probe_ping": {
-    "version": 4,
-    "hash": "733e5877a75eb41e"
+    "version": 5,
+    "hash": "84a52cc9ab33430c"
   },
   "probe_stream": {
-    "version": 1,
-    "hash": "c58eef80b5498b3f"
+    "version": 2,
+    "hash": "ed7172977f84edef"
   },
   "probe_structured": {
     "version": 1,
     "hash": "45ffcc9406fc5851"
   },
   "probe_tools": {
-    "version": 1,
-    "hash": "4ccb79b96ded5c14"
+    "version": 2,
+    "hash": "9dc798d5f67c687f"
   },
   "quiz_gen": {
     "version": 2,
@@ -60,8 +60,8 @@
     "hash": "7eb968211b1e474c"
   },
   "reader_qa": {
-    "version": 4,
-    "hash": "7d6bb449965d4a87"
+    "version": 5,
+    "hash": "1b4ab2193c5296f1"
   },
   "reader_web_search": {
     "version": 1,
@@ -72,8 +72,8 @@
     "hash": "b6f746a4e454ac8d"
   },
   "socratic": {
-    "version": 1,
-    "hash": "63abf1a5d91e869f"
+    "version": 2,
+    "hash": "73f4986311bce1d7"
   },
   "socratic_assess": {
     "version": 1,

@@ -667,3 +667,15 @@ def test_a_paper_chip_can_open_at_a_page(lib_client, paper, pdfs):
     cite_reading(ctx, "paper", title, "how it pools", page=2)
     ref = ctx.deps.qa.refs[0]
     assert ref["paper_id"] == cited and ref["page"] == 1  # 0-based, like a section chip
+
+
+def test_running_out_of_tokens_says_so_not_that_the_answer_was_unusable():
+    """Seen live: a reasoning model used its whole token cap thinking, and the learner was told the model
+    "gave an answer PaperPath couldn't use", which sends them looking at the wrong thing."""
+    from pydantic_ai.exceptions import OutputTokenLimitExceeded, UnexpectedModelBehavior
+
+    from paperpath.services.qa import error_message
+
+    ran_out = error_message(OutputTokenLimitExceeded("Model token limit (1600) exceeded"))
+    assert "ran out of room" in ran_out and "couldn't use" not in ran_out
+    assert "couldn't use" in error_message(UnexpectedModelBehavior("bad tool call"))

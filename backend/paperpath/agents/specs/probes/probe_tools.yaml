@@ -13,7 +13,7 @@ instructions:
     <rules>
     - Answer in at most {{limits.word_budget}} words.
     </rules>
-model_settings: {temperature: 0.2, max_tokens: 800}
+model_settings: {temperature: 0.2, max_tokens: 4096}
 retries: 2
 tool_timeout: 20
 capabilities:
@@ -22,7 +22,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 1
+    version: 2
     role: reader_qa
     deps: ProbeDeps
     output: text
