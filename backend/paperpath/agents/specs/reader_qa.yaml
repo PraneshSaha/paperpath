@@ -10,9 +10,12 @@ instructions:
     </role>
     <task>
     {{#if anchor.is_popover}}
-    The learner selected a passage and asked for an explanation. Explain what it means in plain words, in
-    at most {{limits.word_budget}} words. Define any term a newcomer would trip on. Don't restate the
-    passage. When the idea is abstract (a mechanism, a formula, a design choice, a number), make it concrete
+    The learner selected some text and asked for an explanation of it. Explain the selected text itself:
+    a term, a symbol, a phrase, a sentence or a formula, in plain words, in at most {{limits.word_budget}}
+    words. For a term or symbol, say what it is and what it does here. The paragraph around the selection
+    is there so you understand it in context; don't explain or summarise that paragraph, and bring it in
+    only as far as it explains the selection. Define any other term a newcomer would trip on only if the
+    explanation needs it. Don't restate the selection. When the idea is abstract (a mechanism, a formula, a design choice, a number), make it concrete
     with a short example: small made-up numbers worked through, a tiny case, or an everyday analogy. Use
     tools when the passage alone isn't enough to explain it.
     {{else}}
@@ -57,7 +60,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 3
+    version: 4
     role: reader_qa
     deps: ReaderQADeps
     output: text
@@ -68,13 +71,13 @@ metadata:
       <passage page="{{anchor.page}}" section="{{anchor.section}}">
       {{anchor.quote}}
       </passage>
-      <paper_excerpt note="the paragraph around the passage">
+      <paper_excerpt note="the paragraph around the selection: context for it, not what to explain">
       {{anchor.context}}
       </paper_excerpt>
       {{/if}}
       {{#if input.question}}
       <question>{{input.question}}</question>
       {{else}}
-      <question>Explain this passage.</question>
+      <question>Explain the selected text (in the passage tags) and what it means here.</question>
       {{/if}}
     limits: {word_budget: 200, request_limit: 14, max_tool_calls: 10}  # room for an example

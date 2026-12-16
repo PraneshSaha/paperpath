@@ -516,6 +516,17 @@ def test_an_explain_is_told_to_explain_with_an_example_not_redirect(
     assert "Never answer only by pointing elsewhere" in system
     assert "after the explanation" in system  # references are extras, not the answer
     assert "example" in system and "at most 200 words" in system  # room for one
+    # seen live: a one-word selection ("discreteVAE,") got an explanation of the whole paragraph around it
+    assert (
+        "Explain the selected text itself" in system and "don't explain or summarise that paragraph" in system
+    )
+    user = " ".join(
+        str(p.content)
+        for m in calls[0]
+        for p in getattr(m, "parts", [])
+        if type(p).__name__ == "UserPromptPart"
+    )
+    assert "Explain the selected text" in user and "not what to explain" in user
 
 
 # ---- reading cited papers, and the web (the learner asked for both) ---------------------------------
