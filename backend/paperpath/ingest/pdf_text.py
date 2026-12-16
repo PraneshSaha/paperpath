@@ -153,6 +153,9 @@ def _page_text(doc: pdfium.PdfDocument, i: int) -> PageText:
         page.close()
 
 
+HYPHEN_BREAK = "\x02"  # pdfium's mark for a word hyphenated at a line end; no newline follows it
+
+
 def _split_lines(p: PageText) -> list[Line]:
     out: list[Line] = []
     start = 0
@@ -160,7 +163,12 @@ def _split_lines(p: PageText) -> list[Line]:
     n = len(t)
     i = 0
     while i <= n:
-        if i == n or t[i] in "\r\n":
+        if i < n and t[i] == HYPHEN_BREAK:
+            i += 1  # the mark (the printed hyphen) belongs to this line; the next line starts after it
+            end_here = True
+        else:
+            end_here = i == n or t[i] in "\r\n"
+        if end_here:
             if i > start:
                 seg = slice(start, i)
                 bx = p.boxes[seg]
@@ -347,9 +355,43 @@ def chars_in_rects(p: PageText, rects: list[list[float]], tol: float = 1.5) -> n
 
 
 def clean(text: str) -> str:
-    """Canonical text for display and matching: pdfium line breaks become spaces, hyphen-breaks join."""
-    import re
+    """Canonical text for display and matching: line breaks become spaces, words hyphenated across a line
+    break are joined (a "-" before the break, or pdfium's \\x02 mark)."""
+    return cleaned_with_map(text)[0]
 
-    t = text.replace("\r\n", "\n").replace("\r", "\n")
-    t = re.sub(r"(\w)-\n(\w)", r"\1\2", t)
-    return re.sub(r"\s+", " ", t).strip()
+
+def cleaned_with_map(text: str) -> tuple[str, np.ndarray]:
+    """`clean(text)` plus, for each cleaned char, its index in `text` (so matches map back)."""
+    out: list[str] = []
+    pos: list[int] = []
+    n = len(text)
+    i = 0
+    pending_space = False
+    while i < n:
+        ch = text[i]
+        if (
+            ch == HYPHEN_BREAK
+        ):  # a word hyphenated across lines: join it (the line ends here, see _split_lines)
+            i += 1
+            while i < n and text[i] in "\r\n":
+                i += 1
+            continue
+        if ch == "-" and i + 1 < n and text[i + 1] in "\r\n" and out and out[-1].isalnum():
+            j = i + 1
+            while j < n and text[j] in "\r\n":
+                j += 1
+            if j < n and text[j].isalnum():  # hyphen at a line break: join the word
+                i = j
+                continue
+        if ch.isspace():
+            pending_space = bool(out)
+            i += 1
+            continue
+        if pending_space:
+            out.append(" ")
+            pos.append(i)
+            pending_space = False
+        out.append(ch)
+        pos.append(i)
+        i += 1
+    return "".join(out), np.asarray(pos, dtype=np.int64)

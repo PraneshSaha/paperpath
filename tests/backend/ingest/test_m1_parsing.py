@@ -4,6 +4,7 @@ re-anchoring maps and delete safety (docs/phases/M1.md §4)."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests.backend.fixtures.pdfs.make_pdfs import REFERENCES, TITLE, make_all
@@ -321,3 +322,47 @@ def test_grobid_tei_improves_reference_titles(ex):
         p.entries[2].title_guess
         == "Spatial Pyramid Pooling in Deep Convolutional Networks for Visual Recognition"
     )
+
+
+def _two_line_page(text: str) -> Any:
+    """A page whose first line (y 100-110) runs until the hyphen mark and second (y 88-98) after it;
+    each char is 10 units wide."""
+    import numpy as np
+
+    from paperpath.ingest.pdf_text import PageText
+
+    cut = text.index("\x02") + 1
+    boxes = []
+    for i, _ in enumerate(text):
+        x = 10 * (i if i < cut else i - cut)
+        y = 100 if i < cut else 88
+        boxes.append([x, y, x + 10, y + 10])
+    n = len(text)
+    return PageText(
+        0,
+        text,
+        np.asarray(boxes, dtype=np.float32),
+        np.full(n, 10, np.float32),
+        np.zeros(n, bool),
+        600,
+        800,
+        0,
+    )
+
+
+def test_a_word_hyphenated_at_a_line_end_splits_the_lines_and_joins_the_word():
+    """Seen in the user's paper: pdfium marks the break in "con-cern" with \\x02 and no newline. The two
+    printed lines became one, so a highlight starting mid-line covered both from the left margin, and the
+    quote read "con\\x02cern"."""
+    from paperpath.ingest.pdf_text import clean
+    from paperpath.services.annotations import resolve_selection
+
+    p = _two_line_page("Representation is not a con\x02cern here")
+    assert [ln.text for ln in p.lines] == ["Representation is not a con\x02", "cern here"]
+    start = p.text.index("not")
+    r = resolve_selection(p, p.span_box(start, len(p.text)))
+    assert r.quote == "not a concern here"
+    first, second = r.rects
+    assert first[0] == 10 * start  # starts where the selection does, not at the margin
+    assert first[1] == 100 and second[1] == 88  # one box per printed line
+    assert clean("a con\x02cern") == "a concern" and clean("con\x02\r\ncern") == "concern"

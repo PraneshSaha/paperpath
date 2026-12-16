@@ -20,10 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from rapidfuzz import fuzz
 
-from paperpath.ingest.pdf_text import PAGES, Extracted, PageText, chars_in_rects, clean
+from paperpath.ingest.pdf_text import PAGES, Extracted, PageText, chars_in_rects, clean, cleaned_with_map
 
 KINDS = ("highlight", "note", "area", "thread")  # thread: the pin for an Ask thread (M2)
 CTX = 32
@@ -161,36 +160,6 @@ def update(c: sqlite3.Connection, aid: str, fields: dict[str, Any], now: str) ->
 
 
 # ---- re-anchoring ------------------------------------------------------------------------------------
-def cleaned_with_map(text: str) -> tuple[str, np.ndarray]:
-    """`clean(text)` plus, for each cleaned char, its index in `text` (so matches map back)."""
-    out: list[str] = []
-    pos: list[int] = []
-    n = len(text)
-    i = 0
-    pending_space = False
-    while i < n:
-        ch = text[i]
-        if ch == "-" and i + 1 < n and text[i + 1] in "\r\n" and out and out[-1].isalnum():
-            j = i + 1
-            while j < n and text[j] in "\r\n":
-                j += 1
-            if j < n and text[j].isalnum():  # hyphen at a line break: join the word
-                i = j
-                continue
-        if ch.isspace():
-            pending_space = bool(out)
-            i += 1
-            continue
-        if pending_space:
-            out.append(" ")
-            pos.append(i)
-            pending_space = False
-        out.append(ch)
-        pos.append(i)
-        i += 1
-    return "".join(out), np.asarray(pos, dtype=np.int64)
-
-
 def _place(
     quote: str, prefix: str, suffix: str, old_offset: int | None, hay: str
 ) -> tuple[int, int, float] | None:
@@ -238,7 +207,9 @@ def reanchor(
             moved += ok
             orphaned += not ok
             continue
-        hit = _place(quote, prefix or "", suffix or "", offset, hay)
+        hit = _place(
+            clean(quote), prefix or "", suffix or "", offset, hay
+        )  # quotes saved before the \x02 fix still match
         if hit is None:
             c.execute("UPDATE annotations SET is_orphaned = 1, updated_at = ? WHERE id = ?", (now, aid))
             orphaned += 1
