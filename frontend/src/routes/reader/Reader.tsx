@@ -172,6 +172,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const visionReason = aiReason ?? (av.data && !av.data.vision ? `${av.data.model ?? "This model"} can't read images. Pick a model with vision in Preferences to ask about figures.` : undefined);
   const threadsQ = useQuery({ queryKey: ["threads", paperId], queryFn: () => qa.threads(paperId) });
   const threadByAnn = useMemo(() => new Map((threadsQ.data ?? []).filter((t) => t.annotation_id).map((t) => [t.annotation_id!, t.id])), [threadsQ.data]);
+  const threadTitles = useMemo(() => new Map((threadsQ.data ?? []).filter((t) => t.annotation_id).map((t) => [t.annotation_id!, t.title])), [threadsQ.data]);
   const [explain, setExplain] = useState<{ runId: string; anchor: Anchor } | null>(null);
 
   const byPage = useMemo(() => {
@@ -637,6 +638,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
             if (tid) openThread(tid);
           }}
           onArea={(i, b) => void onArea(i, b)}
+          threadTitles={threadTitles}
         />
       ))}
       {pending && (

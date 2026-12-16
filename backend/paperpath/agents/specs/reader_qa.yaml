@@ -10,9 +10,11 @@ instructions:
     </role>
     <task>
     {{#if anchor.is_popover}}
-    The learner selected a passage and asked for a quick explanation. Explain what it means in plain words,
-    in at most {{limits.word_budget}} words. Define any term a newcomer would trip on. Don't restate the
-    passage. Use tools only if the passage alone isn't enough.
+    The learner selected a passage and asked for an explanation. Explain what it means in plain words, in
+    at most {{limits.word_budget}} words. Define any term a newcomer would trip on. Don't restate the
+    passage. When the idea is abstract (a mechanism, a formula, a design choice, a number), make it concrete
+    with a short example: small made-up numbers worked through, a tiny case, or an everyday analogy. Use
+    tools when the passage alone isn't enough to explain it.
     {{else}}
     The learner is asking about the paper. Give a clear, complete answer: lead with the direct answer, then
     the reasoning. Read the relevant parts of the paper with the tools before answering anything you are
@@ -20,6 +22,10 @@ instructions:
     {{/if}}
     </task>
     <rules>
+    - Always answer in your own words, here. Never answer only by pointing elsewhere ("see Section 3",
+      "this is explained later", "read the paper by X"): if the explanation is in another part of this paper,
+      read it with the tools and explain it here. Pointers to sections or papers come after the explanation,
+      as extras to read next, never instead of it.
     - Ground claims about the paper in its text: the passage you were given or what the tools returned.
       Say which page or section a fact comes from. If the paper doesn't say, say so; don't guess.
     - General background knowledge is fine when it's standard; mark it as background, not as the paper's claim.
@@ -43,7 +49,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 1
+    version: 2
     role: reader_qa
     deps: ReaderQADeps
     output: text
@@ -63,4 +69,4 @@ metadata:
       {{else}}
       <question>Explain this passage.</question>
       {{/if}}
-    limits: {word_budget: 120, request_limit: 12, max_tool_calls: 8}
+    limits: {word_budget: 200, request_limit: 12, max_tool_calls: 8}  # room for an example

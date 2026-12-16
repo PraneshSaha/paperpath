@@ -109,7 +109,9 @@ def test_no_provider_means_a_plain_reason(lib_client, paper, pdfs):
     assert r.status_code == 409 and "Preferences" in r.json()["detail"]
 
 
-def test_popover_streams_text_and_chips_then_continues_in_thread(lib_client, paper, pdfs, fake_ai, events):
+def test_an_explain_is_kept_pinned_to_its_passage_and_continues_in_that_thread(
+    lib_client, paper, pdfs, fake_ai, events
+):
     r = lib_client.post(
         "/api/qa/ask",
         json={
@@ -130,23 +132,45 @@ def test_popover_streams_text_and_chips_then_continues_in_thread(lib_client, pap
     assert "GridPool divides every region" in done["text"]  # the passage reached the model
     assert refs and refs[0]["ref"]["kind"] == "section" and refs[0]["ref"]["label"].startswith("1 ")
     assert [e["type"] for e in mine].index("qa.ref") < [e["type"] for e in mine].index("qa.done")
-    assert done["model"] == "tutor" and done["thread_id"] is None
+    assert done["model"] == "tutor"
 
-    # a popover isn't a thread until it's continued
-    assert lib_client.get(f"/api/papers/{paper}/threads").json() == []
-    t = lib_client.post(f"/api/qa/runs/{run_id}/to-thread")
-    assert t.status_code == 200, t.text
-    tid = t.json()["thread_id"]
+    # kept as soon as it's answered: a thread pinned to the passage, so it can be reopened from the page
+    tid = done["thread_id"]
     threads = lib_client.get(f"/api/papers/{paper}/threads").json()
-    assert [x["id"] for x in threads] == [tid] and threads[0]["page"] == 1 and threads[0]["rects"]
+    assert tid and [x["id"] for x in threads] == [tid] and threads[0]["page"] == 1 and threads[0]["rects"]
+    assert threads[0]["title"].startswith("Explain")
+    # Continue in thread opens that same thread rather than making a second one
+    t = lib_client.post(f"/api/qa/runs/{run_id}/to-thread")
+    assert t.status_code == 200 and t.json()["thread_id"] == tid, t.text
+    assert len(lib_client.get(f"/api/papers/{paper}/threads").json()) == 1
     th = lib_client.get(f"/api/threads/{tid}").json()
     assert [x["role"] for x in th["turns"]] == ["user", "assistant"]
     assert th["turns"][0]["quote"].startswith("GridPool divides every region")
     assert th["turns"][1]["refs"][0]["kind"] == "section" and th["turns"][1]["model"] == "tutor"
 
-    # the pin is a `thread` annotation, not a highlight
+    # the pin is a `thread` annotation (the page shows it as an asked-about passage with a link)
     anns = lib_client.get(f"/api/papers/{paper}/annotations").json()
     assert [a["kind"] for a in anns] == ["thread"]
+    assert th["annotation_id"] == anns[0]["id"]
+
+
+def test_a_stopped_explain_is_not_kept(lib_client, paper, pdfs, fake_ai, events, monkeypatch):
+    rt = lib_client.app.app.state.runtime
+    spy_model(monkeypatch, rt, lambda m: "word " * 400, delay=0.02)
+    r = lib_client.post(
+        "/api/qa/ask",
+        json={
+            "paper_id": paper,
+            "mode": "popover",
+            "anchor": {"page": 1, "rects": method_rects(pdfs["gridpool"])},
+        },
+    ).json()
+    wait_for(events, r["run_id"], types=("qa.delta",))
+    lib_client.post(f"/api/qa/runs/{r['run_id']}/cancel")
+    done = wait_for(events, r["run_id"])
+    assert done["cancelled"] and done["thread_id"] is None
+    assert lib_client.get(f"/api/papers/{paper}/threads").json() == []
+    assert lib_client.get(f"/api/papers/{paper}/annotations").json() == []
 
 
 def test_thread_follow_up_keeps_history(lib_client, paper, pdfs, fake_ai, events, monkeypatch):
@@ -458,3 +482,32 @@ def test_deleting_annotations_unlinks_cards_and_threads_without_losing_them(
     assert [t["role"] for t in th["turns"]] == ["user", "assistant"] and th["turns"][0]["text"] == "Why?"
     listed = client.get(f"/api/papers/{paper}/threads").json()
     assert [(x["id"], x["rects"]) for x in listed] == [(tid, None)]
+
+
+def test_an_explain_is_told_to_explain_with_an_example_not_redirect(
+    lib_client, paper, pdfs, fake_ai, events, monkeypatch
+):
+    """The learner asked: explain with an example when needed, and never just send them to another section;
+    references come on top of an explanation. This checks those instructions reach the model."""
+    from pydantic_ai.messages import SystemPromptPart
+
+    rt = lib_client.app.app.state.runtime
+    calls: list = []
+    spy_model(monkeypatch, rt, lambda m: "It splits each region into a grid.", calls=calls)
+    r = lib_client.post(
+        "/api/qa/ask",
+        json={
+            "paper_id": paper,
+            "mode": "popover",
+            "anchor": {"page": 1, "rects": method_rects(pdfs["gridpool"])},
+        },
+    ).json()
+    wait_for(events, r["run_id"])
+    system = " ".join(
+        [getattr(m, "instructions", None) or "" for m in calls[0]]
+        + [p.content for m in calls[0] for p in getattr(m, "parts", []) if isinstance(p, SystemPromptPart)]
+    )
+    system = " ".join(system.split())
+    assert "Never answer only by pointing elsewhere" in system
+    assert "after the explanation" in system  # references are extras, not the answer
+    assert "example" in system and "at most 200 words" in system  # room for one

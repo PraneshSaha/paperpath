@@ -14,11 +14,13 @@ const px = (b: Box) => ({ left: b.left, top: b.top, width: b.right - b.left, hei
 export function BelowLayer({ info, anns, tags, flash }: { info: PageInfo; anns: Annotation[]; tags: HighlightTag[]; flash: string | null }) {
   return (
     <>
-      {anns
-        .filter((a) => a.kind !== "thread") // a thread's pin is an icon in the margin, not a highlight
-        .map((a) =>
+      {anns.map((a) =>
         a.rects.map((r, i) => {
           const b = toCssBox(info.vp, r);
+          if (a.kind === "thread") {
+            // a passage you asked about: a light wash and underline, so it reads differently from your highlights
+            return <div key={`${a.id}-${i}`} data-ann={a.id} className="pp-asked" style={{ ...px(b), outline: flash === a.id ? "2px solid var(--accent)" : undefined }} />;
+          }
           const c = tagColor(a, tags);
           return (
             <div
@@ -47,6 +49,7 @@ export function AboveLayer({
   onNoteClick,
   onThreadClick,
   onArea,
+  threadTitles,
 }: {
   info: PageInfo;
   anns: Annotation[];
@@ -59,6 +62,8 @@ export function AboveLayer({
   onNoteClick: (a: Annotation, el: HTMLElement) => void;
   onThreadClick: (a: Annotation) => void;
   onArea: (page: PageInfo, box: Box) => void;
+  /** annotation id → its thread's title (for the link's label and tooltip) */
+  threadTitles?: ReadonlyMap<string, string>;
 }) {
   const width = info.vp.width;
   return (
@@ -102,18 +107,22 @@ export function AboveLayer({
       {anns
         .filter((a) => a.kind === "thread")
         .map((a) => {
-          const b = toCssBox(info.vp, a.rects[0]);
+          // a small link beside the end of the passage, back to the explanation or conversation about it
+          const end = toCssBox(info.vp, a.rects[a.rects.length - 1]);
+          const title = threadTitles?.get(a.id) ?? (a.quote ? `“${a.quote.slice(0, 80)}”` : "Thread");
+          const label = title.startsWith("Explain") ? "explained" : "asked";
           return (
             <button
               key={a.id}
               type="button"
               className="pp-thread"
               aria-label="Open thread"
-              title={a.quote ? `Thread: ${a.quote.slice(0, 80)}` : "Thread"}
-              style={{ top: b.top - 2, left: width - 46 }}
+              title={`${title} (open the ${label === "explained" ? "explanation" : "conversation"})`}
+              style={{ top: end.top - 2, left: width - 76 }} // in the margin, level with the passage's last line: never over the text
               onClick={() => onThreadClick(a)}
             >
-              <MessagesSquare size={14} strokeWidth={2} />
+              <MessagesSquare size={11} strokeWidth={2.2} />
+              {label}
             </button>
           );
         })}

@@ -134,7 +134,11 @@
 .stream-caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: caret 1s steps(2) infinite; }
 @keyframes caret { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .stream-caret { animation: none; } }
-.pp-thread { position: absolute; pointer-events: auto; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: var(--accent-weak); color: var(--accent); box-shadow: var(--shadow); cursor: pointer; }
+.pp-thread { position: absolute; pointer-events: auto; display: inline-flex; align-items: center; gap: 2px; padding: 0 4px; border: 0; border-radius: 4px; background: var(--accent-weak); color: var(--accent); font: 500 10.5px/16px var(--font-sans, system-ui); text-decoration: underline; text-underline-offset: 2px; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
+.pp-thread:hover, .pp-thread:focus-visible { filter: brightness(1.1); text-decoration-thickness: 2px; }
+/* a passage you asked about: a faint wash and an accent underline (your highlights keep their colours) */
+.pp-asked { position: absolute; background: var(--accent); opacity: 0.12; border-bottom: 2px solid var(--accent); border-radius: 2px; transition: outline-color 0.3s; }
+.reader-pages[data-reader-theme="dark"] .pp-asked { opacity: 0.2; }
 
 /* ---- Paths (M3): build log, graphs, detail card -------------------------------------------------- */
 .steps { display: flex; flex-direction: column; }

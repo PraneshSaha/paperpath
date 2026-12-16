@@ -58,6 +58,12 @@ export function ExplainPopover({ anchor, runId, onClose, onJumpPage }: { anchor:
       onClose();
     },
   });
+  const kept = run?.threadId;
+  useEffect(() => {
+    if (!kept) return;
+    void qc.invalidateQueries({ queryKey: ["threads"] });
+    void qc.invalidateQueries({ queryKey: ["annotations"] });
+  }, [kept, qc]);
   const close = () => {
     if (streaming) void qa.cancel(runId).catch(() => undefined); // don't keep a model busy for a closed popover
     onClose();
@@ -82,6 +88,7 @@ export function ExplainPopover({ anchor, runId, onClose, onJumpPage }: { anchor:
             </Button>
           )
         )}
+        {kept && <span className="text-xs text-muted">Saved: the “explained” link by the passage reopens it</span>}
         <span className="flex-1" />
         <ModelLine model={run?.model} />
       </Toolbar>

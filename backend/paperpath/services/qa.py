@@ -371,6 +371,10 @@ class QAService:
             run.response_entry_id = responses[-1].id if responses else None
             if run.thread_id:
                 await self._save_turn(run)
+            elif run.anchor is not None and run.response_entry_id:
+                # an Explain on a passage or area is kept as a thread pinned there, so the reader can
+                # come back to it from the page (the same step as Continue in thread)
+                await self._keep(run)
             usage = fr.result.usage
             bus.publish(
                 "qa.done",
@@ -438,7 +442,6 @@ class QAService:
         return True
 
     async def to_thread(self, run_id: str) -> str:
-        from paperpath.services import library
 
         run = self.finished.get(run_id)
         if run is None:
@@ -447,13 +450,20 @@ class QAService:
             return run.thread_id
         if not run.response_entry_id:
             raise AskError("That answer didn't finish, so there's nothing to continue.")
+        return await self._keep(run)
+
+    async def _keep(self, run: _Run) -> str:
+        """Turn a finished Explain into a thread pinned to its passage (its exchange is the first turn)."""
+        from paperpath.services import library
+
         with self.rt.db.read() as c:
             f = library.current_file(c, run.paper_id)
         thread_id = f"th-{uuid.uuid4().hex[:12]}"
         now = library.now()
         async with self.rt.db.write() as c:
             aid = self._pin(c, run.paper_id, f, run.anchor, now)
-            _insert_thread(c, thread_id, run.paper_id, aid, _title("", run.quote), run.conversation_id, now)
+            title = _title(f"Explain “{run.quote.strip()}”" if run.quote.strip() else "Explain", "")
+            _insert_thread(c, thread_id, run.paper_id, aid, title, run.conversation_id, now)
             c.execute(
                 "INSERT OR REPLACE INTO thread_turn_refs(entry_id, thread_id, refs_json, agent_run_id) VALUES (?,?,?,?)",
                 (run.response_entry_id, thread_id, json.dumps(run.refs), run.agent_run_id),
