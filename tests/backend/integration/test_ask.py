@@ -679,3 +679,82 @@ def test_running_out_of_tokens_says_so_not_that_the_answer_was_unusable():
     ran_out = error_message(OutputTokenLimitExceeded("Model token limit (1600) exceeded"))
     assert "ran out of room" in ran_out and "couldn't use" not in ran_out
     assert "couldn't use" in error_message(UnexpectedModelBehavior("bad tool call"))
+
+
+def test_text_written_before_a_tool_call_stays_in_the_answer(lib_client, paper, fake_ai, events, monkeypatch):
+    """Seen live: the model wrote the whole explanation, attached readings (a tool call), then wrote
+    "Done — the explanation is above", and only that last line was kept, in the popover and the thread."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    rt = lib_client.app.app.state.runtime
+    body, closing = (
+        "HOG counts edge directions in each small cell of a patch.",
+        "Done, the explanation is above.",
+    )
+
+    def model_fn(messages, info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(parts=[TextPart(body), ToolCallPart("get_outline", {})])
+        return ModelResponse(parts=[TextPart(closing)])
+
+    async def stream_fn(messages, info: AgentInfo):
+        if len(messages) == 1:
+            yield body
+            yield {0: DeltaToolCall(name="get_outline", json_args="{}")}
+        else:
+            yield closing
+
+    model = FunctionModel(model_fn, stream_function=stream_fn, model_name="spy")
+    monkeypatch.setattr(rt.router, "for_role", lambda role: ("spy", model))
+    r = lib_client.post(
+        "/api/qa/ask",
+        json={"paper_id": paper, "mode": "popover", "anchor": {"page": 0, "quote": "HOG features"}},
+    ).json()
+    done = wait_for(events, r["run_id"])
+    assert done["type"] == "qa.done", done
+    assert body in done["text"] and closing in done["text"], done["text"]
+    th = lib_client.get(f"/api/threads/{done['thread_id']}").json()
+    answers = [t for t in th["turns"] if t["role"] == "assistant"]
+    assert len(answers) == 1 and body in answers[0]["text"], th["turns"]
+
+
+def test_an_unresolved_reference_is_looked_up_by_its_arxiv_id_or_title():
+    """Seen live: read_cited_paper("71") looked up the whole reference entry (authors, venue, …) and found
+    nothing; the model had to retry with the title."""
+    from paperpath.agents.capabilities.reader import _bib_query
+
+    simmim = (
+        "Zhenda Xie, Zheng Zhang, Yue Cao, and Han Hu. Simmim: A simple framework for masked image "
+        "modeling. arXiv preprint arXiv:2111.09886, 2021. 1, 4"
+    )
+    assert _bib_query(simmim) == "2111.09886"
+    hog = (
+        "Navneet Dalal and Bill Triggs. Histograms of oriented gradients for human detection. "
+        "In CVPR, volume 1, pages 886–893. IEEE, 2005."
+    )
+    assert _bib_query(hog).lower().startswith("histograms of oriented gradients for human detection")
+
+
+def test_read_cited_paper_looks_an_unmatched_reference_up_by_what_it_names(lib_client, paper, monkeypatch):
+    import asyncio
+
+    from paperpath.agents.capabilities import reader
+    from paperpath.services import library
+
+    rt = lib_client.app.app.state.runtime
+    _cite(rt, paper, "3", None)  # not matched to a known paper when the paper was parsed
+    with rt.db.read() as c:
+        fid = library.current_file(c, paper)["id"]
+        raw = c.execute(
+            "SELECT raw_text FROM bib_entries WHERE paper_file_id = ? AND trim(marker, '[]') = '3'", (fid,)
+        ).fetchone()[0]
+    looked_up: list[str] = []
+
+    async def fake_lookup(ctx, identifier):
+        looked_up.append(identifier)
+        return None
+
+    monkeypatch.setattr(reader, "_lookup_online", fake_lookup)
+    asyncio.run(reader.read_cited_paper(_tool_ctx(rt, paper), "3", "what does it do"))
+    assert looked_up == [reader._bib_query(raw)] and len(looked_up[0]) < len(raw.strip()), (looked_up, raw)

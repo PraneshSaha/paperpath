@@ -374,9 +374,9 @@ class QAService:
                     cancellation_token=run.token,
                 )
             flush()
-            run.text = str(fr.output)
             run.agent_run_id = fr.run_id
             responses = [e for e in fr.saved_entries if isinstance(e.message, ModelResponse)]
+            run.text = answer_text([e.message for e in responses]) or str(fr.output)
             run.response_entry_id = responses[-1].id if responses else None
             if run.thread_id:
                 await self._save_turn(run)
@@ -596,16 +596,47 @@ def _insert_thread(
     )
 
 
+def answer_text(responses: list[Any]) -> str:
+    """The answer: all the text the model wrote over one turn's responses, not just after its last tool
+    call. (Seen live: a full explanation, then cite_reading, then "Done — the explanation is above",
+    and only that last line was kept.) This is also what the learner watched stream."""
+    from pydantic_ai.messages import TextPart
+
+    pieces = ("".join(p.content for p in m.parts if isinstance(p, TextPart)).strip() for m in responses)
+    return "\n\n".join(p for p in pieces if p)
+
+
 def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Conversation log → display turns: the learner's question (not the prompt template) and the final answer."""
-    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+    from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
 
     turns: list[dict[str, Any]] = []
+    turn: list[Any] = []  # this turn's response entries so far
+
+    def close_turn() -> None:
+        text = answer_text([x.message for x in turn])
+        if text:
+            last = turn[-1]
+            m = last.message
+            turns.append(
+                {
+                    "role": "assistant",
+                    "entry_id": last.id,
+                    "text": text,
+                    "refs": [r for x in turn for r in refs.get(x.id, [])],
+                    "model": m.model_name,
+                    "provider": m.provider_name,
+                    "at": m.timestamp.isoformat() if m.timestamp else None,
+                }
+            )
+        turn.clear()
+
     for e in entries:
         m = e.message
         if isinstance(m, ModelRequest):
             for part in m.parts:
                 if isinstance(part, UserPromptPart):
+                    close_turn()
                     raw = (
                         part.content
                         if isinstance(part.content, str)
@@ -625,22 +656,8 @@ def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]
                         }
                     )
         elif isinstance(m, ModelResponse):
-            if any(isinstance(p, ToolCallPart) for p in m.parts):
-                continue  # an intermediate step: the answer is the response without tool calls
-            text = "".join(p.content for p in m.parts if isinstance(p, TextPart)).strip()
-            if not text:
-                continue
-            turns.append(
-                {
-                    "role": "assistant",
-                    "entry_id": e.id,
-                    "text": text,
-                    "refs": refs.get(e.id, []),
-                    "model": m.model_name,
-                    "provider": m.provider_name,
-                    "at": m.timestamp.isoformat() if m.timestamp else None,
-                }
-            )
+            turn.append(e)
+    close_turn()
     return turns
 
 

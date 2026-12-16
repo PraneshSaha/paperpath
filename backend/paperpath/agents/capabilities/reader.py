@@ -487,6 +487,18 @@ def passage_link(paper_id: int, page0: int) -> str:
     return f"/read/{paper_id}?page={page0 + 1}"
 
 
+def _bib_query(raw: str) -> str:
+    """What to look a reference-list entry up by: its arXiv id or DOI if it gives one, else its title.
+    (Seen live: the whole entry, authors and venue included, found nothing online.)"""
+    from paperpath.ingest.bib_link import guess_title
+    from paperpath.ingest.identify import find_arxiv_id, find_doi
+
+    arxiv = find_arxiv_id("", raw)
+    if arxiv:
+        return arxiv[0]
+    return find_doi(raw) or guess_title(raw)
+
+
 async def _cited_paper_id(ctx: RunContext[Any], reference: str) -> int | None:
     """Which paper `reference` means: a marker of the open paper's reference list ("[12]"), or a title,
     arXiv id or DOI. Looked up in the reference list, then the database, then online (which adds it)."""
@@ -499,7 +511,7 @@ async def _cited_paper_id(ctx: RunContext[Any], reference: str) -> int | None:
             return None
         if hit[5]:
             return int(hit[5])
-        ref = hit[1] or ""  # unresolved: look the reference's own text up
+        ref = _bib_query(hit[1] or "")  # unresolved: look it up by what the reference names
     else:
         known = _paper_ref(ctx, ref).get("paper_id")
         if known:
