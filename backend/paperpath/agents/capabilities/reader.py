@@ -38,12 +38,18 @@ def _paper_id(ctx: RunContext[Any]) -> int:
     return int(paper.paper_id)
 
 
-def _file(ctx: RunContext[Any]) -> dict[str, Any]:
+def _parsed_file(rt: Any, paper_id: int) -> dict[str, Any] | None:
+    """A paper's current file, if its text has been read (parsed)."""
     from paperpath.services import library
 
-    with _rt(ctx).db.read() as c:
-        f = library.current_file(c, _paper_id(ctx))
-    if f is None or f.get("parse_status") not in ("parsed", "partial"):
+    with rt.db.read() as c:
+        f = library.current_file(c, paper_id)
+    return f if f is not None and f.get("parse_status") in ("parsed", "partial") else None
+
+
+def _file(ctx: RunContext[Any]) -> dict[str, Any]:
+    f = _parsed_file(_rt(ctx), _paper_id(ctx))
+    if f is None:
         raise ModelRetry("This paper's text isn't available (it has no parsed PDF).")
     return f
 
@@ -102,17 +108,12 @@ def get_page_text(ctx: RunContext[Any], page: int) -> str:
     return paper_text.page_text(f, page - 1)
 
 
-def search_paper(ctx: RunContext[Any], query: str, k: int = 5) -> str:
-    """Find the passages of the open paper most relevant to a query (keyword + meaning search).
-
-    Returns up to k passages with their section and page.
-    """
+def _passages(rt: Any, f: dict[str, Any], query: str, k: int) -> list[tuple[int, str, str]]:
+    """The passages of one parsed file most relevant to `query` (keyword + meaning search, fused):
+    (0-based page, section title, text), best first."""
     from paperpath.ingest import embed as embed_mod
     from paperpath.jobs.library_jobs import embedder_for
 
-    f = _file(ctx)
-    k = max(1, min(int(k), 8))
-    rt = _rt(ctx)
     fid = int(f["id"])
     lexical: list[int] = []
     semantic: list[int] = []
@@ -146,7 +147,7 @@ def search_paper(ctx: RunContext[Any], query: str, k: int = 5) -> str:
             semantic = []
     ids = rrf(lexical, semantic)[:k]
     if not ids:
-        return "No passages matched. Try other words, or read a section with get_section."
+        return []
     with rt.db.read() as c:
         rows = {
             int(r[0]): r
@@ -156,21 +157,30 @@ def search_paper(ctx: RunContext[Any], query: str, k: int = 5) -> str:
                 ids,
             )
         }
-    out = []
-    for i in ids:
-        if i in rows:
-            _, page, text, title = rows[i]
-            out.append(f"[§ {title or '?'}, page {(page or 0) + 1}]\n{text.strip()[:900]}")
-    return "\n\n---\n\n".join(out)
+    return [(int(rows[i][1] or 0), rows[i][3] or "?", rows[i][2].strip()) for i in ids if i in rows]
 
 
-def get_reference(ctx: RunContext[Any], marker: str) -> str:
-    """Look up an entry of the open paper's reference list by its marker ("12", "[12]") or by words in it."""
-    f = _file(ctx)
+def search_paper(ctx: RunContext[Any], query: str, k: int = 5) -> str:
+    """Find the passages of the open paper most relevant to a query (keyword + meaning search).
+
+    Returns up to k passages with their section and page.
+    """
+    found = _passages(_rt(ctx), _file(ctx), query, max(1, min(int(k), 8)))
+    if not found:
+        return "No passages matched. Try other words, or read a section with get_section."
+    return "\n\n---\n\n".join(f"[§ {sec}, page {page + 1}]\n{text[:900]}" for page, sec, text in found)
+
+
+def _bib_entry(ctx: RunContext[Any], marker: str) -> Any:
+    """The open paper's reference-list entry for a marker ("12", "[12]") or words in it, or None:
+    (marker, raw text, resolved title, year, arXiv id, resolved paper id)."""
+    f = _parsed_file(_rt(ctx), _paper_id(ctx))
+    if f is None:
+        return None
     m = marker.strip().strip("[]").strip()
     with _rt(ctx).db.read() as c:
         rows = c.execute(
-            "SELECT b.marker, b.raw_text, p.title, p.year, p.arxiv_id FROM bib_entries b "
+            "SELECT b.marker, b.raw_text, p.title, p.year, p.arxiv_id, b.resolved_paper_id FROM bib_entries b "
             "LEFT JOIN papers p ON p.id = b.resolved_paper_id WHERE b.paper_file_id = ?",
             (f["id"],),
         ).fetchall()
@@ -181,9 +191,16 @@ def get_reference(ctx: RunContext[Any], marker: str) -> str:
             ((sum(w in (r[1] or "").lower() for w in words), r) for r in rows), key=lambda t: -t[0]
         )
         hit = scored[0][1] if scored and scored[0][0] else None
+    return hit
+
+
+def get_reference(ctx: RunContext[Any], marker: str) -> str:
+    """Look up an entry of the open paper's reference list by its marker ("12", "[12]") or by words in it."""
+    _file(ctx)
+    hit = _bib_entry(ctx, marker)
     if hit is None:
         raise ModelRetry(f"No reference matches {marker!r}.")
-    marker_s, raw, title, year, arxiv = hit
+    marker_s, raw, title, year, arxiv, _pid = hit
     resolved = f"\nResolved: {title} ({year or '?'})" + (f", arXiv {arxiv}" if arxiv else "") if title else ""
     return f"[{marker_s or '?'}] {raw}{resolved}"
 
@@ -272,10 +289,10 @@ def _local_id(ctx: RunContext[Any], r: Any) -> int | None:
     return pid if row and row[0] else None
 
 
-async def get_paper(ctx: RunContext[Any], identifier: str) -> str:
-    """Look up one paper online (OpenAlex/arXiv) by arXiv id, DOI or exact title."""
+async def _lookup_online(ctx: RunContext[Any], identifier: str) -> Any:
+    """One paper's record from OpenAlex/arXiv by arXiv id, DOI or title (None if not found). Raises
+    HttpError/OSError when the databases can't be reached."""
     from paperpath.ingest.arxiv import Arxiv
-    from paperpath.ingest.http import HttpError, unreachable_message
     from paperpath.ingest.openalex import OpenAlex
     from paperpath.ingest.records import norm_arxiv, norm_doi
 
@@ -283,16 +300,23 @@ async def get_paper(ctx: RunContext[Any], identifier: str) -> str:
     try:
         ident = identifier.strip()
         if aid := norm_arxiv(ident):
-            rec = await Arxiv(http).by_id(aid)
-        elif doi := norm_doi(ident):
-            rec = await OpenAlex(http).by_doi(doi)
-        else:
-            found = await OpenAlex(http).search_title(ident, limit=1)
-            rec = found[0] if found else None
-    except (HttpError, OSError) as e:
-        return unreachable_message("The paper databases", e)
+            return await Arxiv(http).by_id(aid)
+        if doi := norm_doi(ident):
+            return await OpenAlex(http).by_doi(doi)
+        found = await OpenAlex(http).search_title(ident, limit=1)
+        return found[0] if found else None
     finally:
         await http.aclose()
+
+
+async def get_paper(ctx: RunContext[Any], identifier: str) -> str:
+    """Look up one paper online (OpenAlex/arXiv) by arXiv id, DOI or exact title."""
+    from paperpath.ingest.http import HttpError, unreachable_message
+
+    try:
+        rec = await _lookup_online(ctx, identifier)
+    except (HttpError, OSError) as e:
+        return unreachable_message("The paper databases", e)
     if rec is None:
         return f"No paper found for {identifier!r}."
     return _record_line(rec, _local_id(ctx, rec))
@@ -383,12 +407,17 @@ def get_concept(ctx: RunContext[Any], name: str) -> str:
 
 
 def cite_reading(
-    ctx: RunContext[Any], kind: Literal["section", "paper", "concept"], target: str, reason: str = ""
+    ctx: RunContext[Any],
+    kind: Literal["section", "paper", "concept"],
+    target: str,
+    reason: str = "",
+    page: int | None = None,
 ) -> str:
     """Attach a "read this" chip under your answer.
 
     kind="section": target is a section of the open paper ("3.2" or its title).
-    kind="paper": target is a paper's title, arXiv id or DOI (look it up first if unsure).
+    kind="paper": target is a paper's title, arXiv id or DOI (look it up first if unsure); page (1-based)
+    opens it at that page, e.g. a passage read_cited_paper found.
     kind="concept": target is a concept name.
     reason: a few words on why it helps.
     """
@@ -402,6 +431,8 @@ def cite_reading(
         ref.update(label=s["title"], section_id=s["id"], page=s["page_start"] or 0)
     elif kind == "paper":
         ref.update(_paper_ref(ctx, target))
+        if page and page >= 1:
+            ref["page"] = int(page) - 1  # 0-based, like a section chip's
     else:
         from paperpath.services.paths import find_concept
 
@@ -446,6 +477,138 @@ def _paper_ref(ctx: RunContext[Any], target: str) -> dict[str, Any]:
     return {"label": title, "paper_id": pid, "year": year, "arxiv_id": arxiv, "in_library": bool(in_lib)}
 
 
+# ---- cited papers and the web -------------------------------------------------------------------
+CITED_WAIT_S = 75.0  # how long read_cited_paper waits for a download and its parsing
+CITED_POLL_S = 1.0
+
+
+def passage_link(paper_id: int, page0: int) -> str:
+    """The in-app link to a page of a paper in the reader (answers hyperlink passages with it)."""
+    return f"/read/{paper_id}?page={page0 + 1}"
+
+
+async def _cited_paper_id(ctx: RunContext[Any], reference: str) -> int | None:
+    """Which paper `reference` means: a marker of the open paper's reference list ("[12]"), or a title,
+    arXiv id or DOI. Looked up in the reference list, then the database, then online (which adds it)."""
+    from paperpath.ingest.http import HttpError
+
+    ref = reference.strip()
+    if re.fullmatch(r"\[?\s*\d+[a-z]?\s*\]?", ref):  # a marker: only the reference list knows it
+        hit = _bib_entry(ctx, ref)
+        if hit is None:
+            return None
+        if hit[5]:
+            return int(hit[5])
+        ref = hit[1] or ""  # unresolved: look the reference's own text up
+    else:
+        known = _paper_ref(ctx, ref).get("paper_id")
+        if known:
+            return int(known)
+        hit = _bib_entry(ctx, ref)
+        if hit is not None and hit[5]:
+            return int(hit[5])
+    try:
+        rec = await _lookup_online(ctx, ref[:300])
+    except (HttpError, OSError):
+        return None
+    if rec is None:
+        return None
+    _local_id(ctx, rec)  # adds the record to the database
+    return _paper_ref(ctx, rec.arxiv_id or rec.title).get("paper_id")
+
+
+async def _wait_for_text(rt: Any, paper_id: int, job_id: str | None) -> tuple[dict[str, Any] | None, str]:
+    """The paper's parsed file once its download (job_id) and parsing finish, or (None, why not)."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CITED_WAIT_S
+    while True:
+        f = _parsed_file(rt, paper_id)
+        if f is not None:
+            return f, ""
+        if job_id:
+            with rt.db.read() as c:
+                row = c.execute("SELECT status, error FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row and row[0] in ("failed", "cancelled"):
+                return None, row[1] or "the download failed"
+        if loop.time() >= deadline:
+            return None, "the download is still queued or running (it continues in the background)"
+        await asyncio.sleep(CITED_POLL_S)
+
+
+async def read_cited_paper(ctx: RunContext[Any], reference: str, question: str) -> str:
+    """Read a paper the open paper cites (or any paper) to answer a question from it.
+
+    reference: its marker in the open paper's reference list ("12" or "[12]"), or its title, arXiv id or DOI.
+    question: what you need from it.
+    Downloads the paper into the learner's library when it isn't there (this can take up to a minute), then
+    returns its most relevant passages, each with its page and a link to that page in the reader. Hyperlink
+    what you use from it with those links.
+    """
+    from paperpath.services import library
+
+    rt = _rt(ctx)
+    pid = await _cited_paper_id(ctx, reference)
+    if pid is None:
+        return f"Couldn't identify {reference!r}. Try its exact title, or web_search for it."
+    with rt.db.read() as c:
+        title, year, abstract = c.execute(
+            "SELECT title, year, abstract FROM papers WHERE id = ?", (pid,)
+        ).fetchone()
+    head = f"{title} ({year or '?'}) — library paper {pid}, link {passage_link(pid, 0)}"
+    f = _parsed_file(rt, pid)
+    if f is None:
+        try:
+            job = await library.request_pdf(rt, pid)
+        except LookupError:
+            job = None
+        f, why = await _wait_for_text(rt, pid, job)
+        if f is None:
+            return f"{head}\nIts full text isn't available: {why}.\nAbstract: {(abstract or 'none known')[:1200]}"
+    found = _passages(rt, f, question, 4)
+    if not found:
+        return f"{head}\nNothing in it matched; its abstract: {(abstract or 'none known')[:1200]}"
+    return (
+        head
+        + "\n\n"
+        + "\n\n---\n\n".join(
+            f"[§ {sec}, page {page + 1}, link {passage_link(pid, page)}]\n{text[:900]}"
+            for page, sec, text in found
+        )
+    )
+
+
+def _searched(text: str) -> str:
+    """A web search reply must name its sources (a reply without links didn't really search)."""
+    if "http" not in text:
+        raise ValueError("the reply named no web sources")
+    return text
+
+
+async def web_search(ctx: RunContext[Any], query: str) -> str:
+    """Search the web for background the paper doesn't give (definitions, other work, explanations
+    elsewhere). Returns a short summary with its source links. Slower than the paper tools: use it when
+    they aren't enough."""
+    from paperpath.agents.deps import BaseDeps, Input
+    from paperpath.agents.web_search import searcher
+
+    rt = _rt(ctx)
+    s = searcher(
+        rt.factory,
+        "reader_web_search",
+        _searched,
+        whose="the Ask provider",
+        reply="reply with what you found and the links you found it at",
+    )
+    if s.run is None:
+        return f"Web search isn't available ({s.reason}). Answer from the paper and what you know."
+    try:
+        return await s.run(BaseDeps(input=Input(question=query[:500])))
+    except ValueError as e:
+        return f"The web search found nothing usable ({e}). Answer from the paper and what you know."
+
+
 # ---- capabilities -------------------------------------------------------------------------------
 @dataclass
 class PaperTools(AbstractCapability[Any]):
@@ -477,6 +640,14 @@ class GraphTools(AbstractCapability[Any]):
         ts.add_function(path_context, name="path_context")
         ts.add_function(get_concept, name="get_concept")
         return ts
+
+
+@dataclass
+class ResearchTools(AbstractCapability[Any]):
+    """Beyond the open paper: read the papers it cites, and search the web."""
+
+    def get_toolset(self) -> Any:
+        return FunctionToolset([read_cited_paper, web_search])
 
 
 @dataclass

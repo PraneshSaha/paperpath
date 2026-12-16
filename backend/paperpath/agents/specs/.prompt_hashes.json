@@ -60,8 +60,12 @@
     "hash": "7eb968211b1e474c"
   },
   "reader_qa": {
-    "version": 2,
-    "hash": "804d9cd8a869eafa"
+    "version": 3,
+    "hash": "3ef38350e7d4e1c7"
+  },
+  "reader_web_search": {
+    "version": 1,
+    "hash": "2bf5043d54bd6ae9"
   },
   "review_grade": {
     "version": 1,

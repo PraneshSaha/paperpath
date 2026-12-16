@@ -130,6 +130,29 @@ def file_row(c: sqlite3.Connection, file_id: int) -> dict[str, Any] | None:
     return dict(zip([d[0] for d in cur.description], r, strict=True)) if r else None
 
 
+async def request_pdf(rt: Any, paper_id: int) -> str | None:
+    """Add a known paper to the library and queue its PDF download (then parsing). Returns the job id, or
+    None when it already has a file. One step for the Library's Add and the reader's read_cited_paper.
+    Raises LookupError for an unknown paper."""
+    from paperpath.jobs import queue
+
+    with rt.db.read() as c:
+        if c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None:
+            raise LookupError(paper_id)
+        has_file = c.execute(
+            "SELECT id FROM paper_files WHERE paper_id = ? AND parse_status <> 'missing'", (paper_id,)
+        ).fetchone()
+    if has_file:
+        return None
+    async with rt.db.write() as c:
+        c.execute("UPDATE papers SET is_in_library = 1 WHERE id = ?", (paper_id,))
+        jid = queue.enqueue(c, "paper_fetch", {"paper_id": paper_id})
+    rt.bus.publish("job.status", job_id=jid, status="queued", kind="paper_fetch")
+    rt.bus.publish("library.changed", paper_id=paper_id)
+    rt.worker.notify()
+    return str(jid)
+
+
 def current_file(c: sqlite3.Connection, paper_id: int) -> dict[str, Any] | None:
     """The file the reader opens: the newest parsed (or parsing) copy, preferring higher arXiv versions."""
     cur = c.execute(

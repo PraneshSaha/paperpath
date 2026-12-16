@@ -124,7 +124,13 @@ export function Refs({ refs, onJumpPage }: { refs: Ref[]; onJumpPage: (page0: nu
           const sub = r.year ? String(r.year) : undefined;
           if (r.in_library && r.paper_id)
             return (
-              <RefChip key={i} kind="paper" sub={sub} title={r.reason || "Open this paper"} onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(r.paper_id) } })}>
+              <RefChip
+                key={i}
+                kind="paper"
+                sub={r.page != null ? `p. ${r.page + 1}` : sub}
+                title={r.reason || "Open this paper"}
+                onClick={() => void navigate({ to: "/read/$paperId", params: { paperId: String(r.paper_id) }, search: r.page != null ? { page: r.page + 1 } : {} })}
+              >
                 {r.label}
               </RefChip>
             );

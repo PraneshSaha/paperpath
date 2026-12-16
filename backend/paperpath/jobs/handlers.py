@@ -97,64 +97,25 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
     return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
 
 
-GO_AHEAD = (
-    "Go ahead: call your web search tool now. Writing a search as text (like <tool_search>...</tool_search>) "
-    "doesn't run it. When you have searched, reply with only the JSON object described in your instructions."
-)
-
-
 def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
-    """The path builder's web step: run only when it's on and the routed provider has its own web search."""
+    """The path builder's web step: run only when it's on and a provider you added can search the web."""
+    from paperpath.agents.outputs import parse_web_scout
+    from paperpath.agents.web_search import searcher
     from paperpath.pathbuilder.pipeline import WebScout
 
     if not enabled:
         return WebScout(reason="web search is off in Preferences → Data sources")
-    info = factory.web_search_for("path_web_scout")
-    if info is None or not info.available:
-        if info is None or not info.routed:
-            return WebScout(reason="the path builder's provider can't search the web")
-        return WebScout(reason=f"{info.routed} can't search the web, and no other provider you added can")
-    who = f"{info.provider} ({info.model})" if info.model else info.provider
-
-    async def once(deps: Any, follow_up: Any = None) -> Any:
-        check_cancelled()
-        extra: dict[str, Any] = {"follow_up": follow_up} if follow_up is not None else {}
-        if info.fallback:  # the routed provider can't search: another one you added does the search only
-            model = factory.model_for(info.provider_id)
-            return await factory.run(
-                "path_web_scout", deps, web_search=True, model=model, provider_id=info.provider_id, **extra
-            )
-        return await factory.run("path_web_scout", deps, web_search=True, **extra)
-
-    async def run(deps: Any) -> Any:
-        """Up to two more tries when the answer has no paper list. A model sometimes only announces the
-        search, or writes one as text (<tool_search>…</tool_search>), and stops (seen live on deepseek-flash).
-        The first retry continues that exchange and tells it to call the tool; the second starts afresh.
-        The last failure names what it said, for the build log."""
-        import re
-
-        from paperpath.agents.outputs import parse_web_scout
-
-        first = await once(deps)  # a provider hiccup is retried in the factory
-        text = str(first.output or "")
-        try:
-            return parse_web_scout(text)
-        except ValueError:
-            go_on = (first.result.all_messages(), GO_AHEAD)
-            text = str((await once(deps, go_on)).output or "")
-        try:
-            return parse_web_scout(text)
-        except ValueError:  # seen live: still a search written as text after the nudge; a fresh start
-            text = str((await once(deps)).output or "")  # often searches (each miss takes about a second)
-        try:
-            return parse_web_scout(text)
-        except ValueError as e:
-            said = re.sub(r"\s+", " ", text).strip()[:140] or "nothing"
-            raise ValueError(f"{e}, three times (the last reply began: {said!r})") from None
-
-    if info.chosen:  # picked under "Search with": say so, not that the routed provider can't search
-        return WebScout(run=run, provider=who, chosen=True)
-    return WebScout(run=run, provider=who, for_routed=info.routed if info.fallback else "")
+    s = searcher(
+        factory,
+        "path_web_scout",
+        parse_web_scout,
+        whose="the path builder's provider",
+        reply="reply with only the JSON object described in your instructions",
+        check_cancelled=check_cancelled,
+    )
+    if s.run is None:
+        return WebScout(reason=s.reason)
+    return WebScout(run=s.run, provider=s.provider, chosen=s.chosen, for_routed=s.for_routed)
 
 
 @job("path_build")

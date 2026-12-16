@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -17,6 +18,23 @@ describe("Markdown", () => {
     const a = container.querySelector("a")!;
     expect(a.getAttribute("target")).toBe("_blank");
     expect(a.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("opens a link into PaperPath (a cited paper's page) in the app, not a new tab", async () => {
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const root = createRootRoute({
+      component: () => <Markdown>{"See [Fast R-CNN, p. 3](/read/12?page=3) and [the site](https://example.org)."}</Markdown>,
+    });
+    const router = createRouter({ routeTree: root, history });
+    render(<RouterProvider router={router} />);
+    const inApp = await screen.findByRole("link", { name: "Fast R-CNN, p. 3" });
+    expect(inApp.getAttribute("target")).toBeNull();
+    fireEvent.click(inApp);
+    expect(history.location.pathname + history.location.search).toBe("/read/12?page=3");
+    expect(screen.getByRole("link", { name: "the site" }).getAttribute("target")).toBe("_blank");
+    // a protocol-relative link is another site, not the app
+    const { container } = render(<Markdown>{"[x](//evil.example/read/1)"}</Markdown>);
+    expect(container.querySelector("a")?.getAttribute("target")).toBe("_blank");
   });
 });
 

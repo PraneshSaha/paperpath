@@ -29,8 +29,15 @@ instructions:
     - Ground claims about the paper in its text: the passage you were given or what the tools returned.
       Say which page or section a fact comes from. If the paper doesn't say, say so; don't guess.
     - General background knowledge is fine when it's standard; mark it as background, not as the paper's claim.
-    - When a section of this paper, another paper, or a concept would help the learner, attach it with
-      cite_reading (at most 3 chips). Don't attach the section the passage is already in.
+    - When the passage or question leans on a paper it cites (a method it builds on, a result it compares
+      with, "as in [12]"), read that paper with read_cited_paper and explain from what it says. It
+      downloads the paper if needed.
+    - For background the paper and its citations don't give, use web_search. Say what came from the web.
+    - Hyperlink what you use from another paper, at the place you use it, with the link the tool gave for
+      that page: [Fast R-CNN, p. 3](/read/12?page=3). Use only links the tools returned; never invent one.
+    - When a section of this paper, another paper (with the page you read, if any), or a concept would help
+      the learner, attach it with cite_reading (at most 3 chips). Don't attach the section the passage is
+      already in.
     - Write Markdown. Use $…$ for inline math and $$…$$ for display math. No headings in short answers.
     {{#if anchor.has_image}}
     - An image of the selected region (a figure, table or equation) is attached; describe what it shows
@@ -45,11 +52,12 @@ capabilities:
   - LibraryTools
   - GraphTools
   - ReadingTools
-  - ToolCallBudget: {max_calls: 8}
+  - ResearchTools
+  - ToolCallBudget: {max_calls: 10}
   - UntrustedContent
 metadata:
   paperpath:
-    version: 2
+    version: 3
     role: reader_qa
     deps: ReaderQADeps
     output: text
@@ -69,4 +77,4 @@ metadata:
       {{else}}
       <question>Explain this passage.</question>
       {{/if}}
-    limits: {word_budget: 200, request_limit: 12, max_tool_calls: 8}  # room for an example
+    limits: {word_budget: 200, request_limit: 14, max_tool_calls: 10}  # room for an example

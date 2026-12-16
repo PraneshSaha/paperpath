@@ -286,7 +286,10 @@ def test_image_ask_needs_a_png_and_a_vision_model(lib_client, paper, fake_ai, ev
 def test_injected_text_stays_data_and_tools_are_the_catalogue(
     lib_client, paper, fake_ai, events, monkeypatch
 ):
-    """Paper text reaches the model only inside data tags, and the model sees only the read-only catalogue."""
+    """Paper text reaches the model only inside data tags, and the model sees only this catalogue: tools that
+    read, plus two the learner asked for that reach further. read_cited_paper may add a paper to the library,
+    but only one the scholarly databases know, downloaded from arXiv or its known open-access copy (never a
+    URL from paper text); web_search's results come back as untrusted data, like paper text."""
     from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -327,6 +330,8 @@ def test_injected_text_stays_data_and_tools_are_the_catalogue(
         "path_context",
         "get_concept",
         "cite_reading",
+        "read_cited_paper",
+        "web_search",
     }
     assert seen["tools"] == allowed, seen["tools"]
     assert evil not in seen["instructions"]
@@ -511,3 +516,143 @@ def test_an_explain_is_told_to_explain_with_an_example_not_redirect(
     assert "Never answer only by pointing elsewhere" in system
     assert "after the explanation" in system  # references are extras, not the answer
     assert "example" in system and "at most 200 words" in system  # room for one
+
+
+# ---- reading cited papers, and the web (the learner asked for both) ---------------------------------
+from paperpath.ingest.records import PaperRecord  # noqa: E402
+from paperpath.ingest.resolver import upsert  # noqa: E402
+
+
+def _tool_ctx(rt, paper_id):
+    from types import SimpleNamespace
+
+    from paperpath.agents.deps import PaperCtx, ReaderQADeps
+
+    return SimpleNamespace(deps=ReaderQADeps(paper=PaperCtx(paper_id=paper_id), services=rt))
+
+
+def _cite(rt, paper_id: int, marker: str, cited_id: int | None) -> None:
+    """Test setup: point one entry of the paper's reference list at a paper."""
+    import asyncio
+
+    from paperpath.services import library
+
+    async def go():
+        with rt.db.read() as c:
+            fid = library.current_file(c, paper_id)["id"]
+        async with rt.db.write() as c:
+            c.execute(
+                "UPDATE bib_entries SET resolved_paper_id = ? WHERE paper_file_id = ? AND trim(marker, '[]') = ?",
+                (cited_id, fid, marker),
+            )
+
+    asyncio.run(go())
+
+
+def test_read_cited_paper_reads_the_cited_paper_and_links_its_pages(lib_client, paper, pdfs):
+    import asyncio
+
+    from paperpath.agents.capabilities.reader import read_cited_paper
+
+    rt = lib_client.app.app.state.runtime
+    cited = upload(lib_client, pdfs["nooutline"])["imported"][0]["paper_id"]
+    wait_idle(lib_client)
+    _cite(rt, paper, "3", cited)
+    out = asyncio.run(read_cited_paper(_tool_ctx(rt, paper), "[3]", "how is a fixed-size output obtained"))
+    assert f"library paper {cited}" in out and "Pooling Without Borders" in out
+    import re
+
+    linked = re.findall(rf"\[§ [^\]]*, page (\d+), link /read/{cited}\?page=(\d+)\]", out)
+    assert linked and all(a == b for a, b in linked), out  # each passage links to its own page
+    assert "grid" in out.lower()
+
+
+def test_read_cited_paper_downloads_a_paper_not_in_the_library_then_reads_it(
+    lib_client, paper, pdfs, monkeypatch
+):
+    import asyncio
+
+    from paperpath.agents.capabilities import reader
+    from paperpath.services import library
+
+    rt = lib_client.app.app.state.runtime
+    with rt.db.write_sync() as c:  # a paper known only from a citation: no file yet
+        cited = upsert(c, PaperRecord(title="Pooling Without Borders", year=2016, arxiv_id="1601.00001"))
+    _cite(rt, paper, "3", cited)
+    asked: list[int] = []
+
+    async def fake_download(rt_, pid):  # the network part: the PDF arrives as an upload would
+        asked.append(pid)
+        r = lib_client.post(
+            f"/api/library/papers/{pid}/upload",
+            files={"files": ("paper.pdf", pdfs["nooutline"].read_bytes(), "application/pdf")},
+        )
+        assert r.status_code == 201, r.text
+        return None
+
+    monkeypatch.setattr(library, "request_pdf", fake_download)
+    out = asyncio.run(reader.read_cited_paper(_tool_ctx(rt, paper), "3", "fixed-size output"))
+    assert asked == [cited]
+    assert f"/read/{cited}?page=" in out, out
+
+
+def test_read_cited_paper_says_why_when_it_cant_get_the_text(lib_client, paper, monkeypatch):
+    import asyncio
+
+    from paperpath.agents.capabilities import reader
+    from paperpath.jobs import queue
+    from paperpath.services import library
+
+    rt = lib_client.app.app.state.runtime
+    with rt.db.write_sync() as c:
+        cited = upsert(
+            c, PaperRecord(title="Closed Paper", year=2015, abstract="It pools each region into a grid.")
+        )
+        job = queue.enqueue(c, "noop_test", {})
+        c.execute(
+            "UPDATE jobs SET status = 'failed', error = 'No open-access PDF is known' WHERE id = ?", (job,)
+        )
+    _cite(rt, paper, "3", cited)
+
+    async def no_pdf(rt_, pid):
+        return job
+
+    monkeypatch.setattr(library, "request_pdf", no_pdf)
+    out = asyncio.run(reader.read_cited_paper(_tool_ctx(rt, paper), "[3]", "grid"))
+    assert "No open-access PDF is known" in out and "It pools each region into a grid." in out  # the abstract
+
+
+def test_web_search_without_a_search_capable_provider_says_so(lib_client, paper):
+    import asyncio
+
+    from paperpath.agents.capabilities.reader import web_search
+
+    rt = lib_client.app.app.state.runtime
+    out = asyncio.run(web_search(_tool_ctx(rt, paper), "what is RoI pooling"))
+    assert out.startswith("Web search isn't available")
+
+
+def test_web_search_retries_a_reply_without_sources_then_says_so(lib_client, paper, fake_ai):
+    """The test provider can search but its replies name no sources: the shared runner retries (as for
+    the path builder's web step), then the tool tells the tutor to answer without the web."""
+    import asyncio
+
+    from paperpath.agents.capabilities.reader import web_search
+
+    rt = lib_client.app.app.state.runtime
+    out = asyncio.run(web_search(_tool_ctx(rt, paper), "what is RoI pooling"))
+    assert "found nothing usable" in out and "three times" in out
+
+
+def test_a_paper_chip_can_open_at_a_page(lib_client, paper, pdfs):
+    from paperpath.agents.capabilities.reader import cite_reading
+
+    rt = lib_client.app.app.state.runtime
+    cited = upload(lib_client, pdfs["nooutline"])["imported"][0]["paper_id"]
+    wait_idle(lib_client)
+    ctx = _tool_ctx(rt, paper)
+    with rt.db.read() as c:
+        title = c.execute("SELECT title FROM papers WHERE id = ?", (cited,)).fetchone()[0]
+    cite_reading(ctx, "paper", title, "how it pools", page=2)
+    ref = ctx.deps.qa.refs[0]
+    assert ref["paper_id"] == cited and ref["page"] == 1  # 0-based, like a section chip

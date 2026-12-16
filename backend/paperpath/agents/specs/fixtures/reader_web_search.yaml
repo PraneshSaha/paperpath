@@ -1,0 +1,3 @@
+default:
+  input:
+    question: "What is RoI pooling in object detection, and which paper introduced it?"

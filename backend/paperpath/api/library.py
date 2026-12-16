@@ -456,21 +456,11 @@ async def fetch(body: FetchIn, db: DB, rt: RT) -> dict[str, Any]:
         async with db.write() as c:
             pid = resolver.upsert(c, rec)
             c.execute("UPDATE papers SET is_in_library = 1 WHERE id = ?", (pid,))
-    with db.read() as c:
-        if c.execute("SELECT 1 FROM papers WHERE id = ?", (pid,)).fetchone() is None:
-            raise HTTPException(404, "no such paper")
-        has_file = c.execute(
-            "SELECT id FROM paper_files WHERE paper_id = ? AND parse_status <> 'missing'", (pid,)
-        ).fetchone()
-    if has_file:
-        return {"paper_id": pid, "job_id": None, "already": True}
-    async with db.write() as c:
-        c.execute("UPDATE papers SET is_in_library = 1 WHERE id = ?", (pid,))
-        jid = queue.enqueue(c, "paper_fetch", {"paper_id": pid})
-    rt.bus.publish("job.status", job_id=jid, status="queued", kind="paper_fetch")
-    rt.bus.publish("library.changed", paper_id=pid)
-    rt.worker.notify()
-    return {"paper_id": pid, "job_id": jid, "already": False}
+    try:
+        jid = await lib.request_pdf(rt, pid)
+    except LookupError:
+        raise HTTPException(404, "no such paper") from None
+    return {"paper_id": pid, "job_id": jid, "already": jid is None}
 
 
 @router.post("/library/papers/{paper_id}/upload", status_code=201)

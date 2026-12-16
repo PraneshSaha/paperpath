@@ -1,4 +1,6 @@
 import "katex/dist/katex.min.css";
+import { useRouter } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -10,7 +12,8 @@ const rehype = [rehypeKatex];
 
 /**
  * Model-written Markdown with math ($…$, $$…$$). Raw HTML is never rendered (react-markdown escapes it),
- * and links open in a new tab without access to this page.
+ * and links open in a new tab without access to this page. Links into PaperPath itself (an answer's
+ * "/read/12?page=3", a passage of a cited paper) open here, in the app.
  */
 export function Markdown({ children, className }: { children: string; className?: string }) {
   return (
@@ -20,16 +23,35 @@ export function Markdown({ children, className }: { children: string; className?
         rehypePlugins={rehype}
         skipHtml
         components={{
-          a: ({ href, children: c }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {c}
-            </a>
-          ),
+          a: ({ href, children: c }) =>
+            href && /^\/(?!\/)/.test(href) ? (
+              <AppLink href={href}>{c}</AppLink>
+            ) : (
+              <a href={href} target="_blank" rel="noopener noreferrer">
+                {c}
+              </a>
+            ),
         }}
       >
         {children}
       </ReactMarkdown>
     </div>
+  );
+}
+
+function AppLink({ href, children }: { href: string; children: ReactNode }) {
+  const router = useRouter();
+  return (
+    <a
+      href={href}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; // a new tab or window, as asked
+        e.preventDefault();
+        router.history.push(href);
+      }}
+    >
+      {children}
+    </a>
   );
 }
 
