@@ -1,6 +1,6 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, MessagesSquare, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
+import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, Maximize2, MessagesSquare, Minimize2, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { PaperSteps } from "../../components/path/PaperSteps";
@@ -14,13 +14,15 @@ import { QueryState } from "../../components/ui/state";
 import { lib, reader, type Annotation, type BibEntry, type CitationHit, type HighlightTag, type Rect, type ReaderBoot, type ReaderTheme } from "../../lib/library";
 import { review, useNodeQuiz } from "../../lib/learn";
 import { blobToBase64, qa, type AskAnchor } from "../../lib/qa";
+import { useFocusMode } from "../../lib/focusMode";
 import { useSSE } from "../../lib/sse";
+import { cn } from "../../lib/utils";
 import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
 import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
-import { useReader } from "./store";
+import { useReader, type PanelTab } from "./store";
 import { scrollToPdf, usePdfViewer, type PageInfo } from "./usePdfViewer";
 
 const ICON = { size: 15, strokeWidth: 1.6 } as const;
@@ -115,6 +117,18 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const toast = useToast((s) => s.show);
   const container = useRef<HTMLDivElement>(null);
   const { tool, tag, theme, setTool, setTag, setTheme, togglePanel, openThread } = useReader();
+  const focus = useFocusMode();
+  // focus starts with the side panel closed (N and T still open it) and gives it back afterwards
+  const panelBefore = useRef<PanelTab | null>(null);
+  useEffect(() => {
+    if (focus.on) {
+      panelBefore.current = useReader.getState().panel;
+      useReader.getState().setPanel(null);
+    } else if (panelBefore.current) {
+      useReader.getState().setPanel(panelBefore.current);
+      panelBefore.current = null;
+    }
+  }, [focus.on]);
   const url = useMemo(() => reader.pdfUrl(fileId), [fileId]);
   const { pdf, error, pages, page, scale } = usePdfViewer(container, url, search.page ?? (boot.progress?.last_page ?? 0) + 1);
   // a link to a page of the paper that's already open (quiz feedback, review cards) jumps there
@@ -405,8 +419,12 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         case "-":
           if (v) v.decreaseScale();
           break;
+        case "f":
+          focus.toggle();
+          break;
         case "Escape":
           if (tool === "area") setTool("select");
+          else if (focus.on) focus.exit();
           break;
       }
     };
@@ -467,11 +485,14 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
 
   const openAnnotation = openAnn && anns.find((a) => a.id === openAnn.id);
   const noteCount = anns.filter((a) => a.kind !== "thread").length;
+  // leaving the reader ends focus (the rest of the app needs its sidebar back)
+  useEffect(() => () => useFocusMode.getState().exit(), []);
   const citeEntries = cite ? cite.hit.entries.map((e) => entryById.get(e)).filter((x): x is NonNullable<typeof x> => Boolean(x)) : [];
 
   return (
-    <div className="absolute inset-0 flex flex-col">
-      <header className="flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2">
+    <div className="absolute inset-0 flex flex-col" data-focus={focus.on || undefined}>
+      {focus.on && <FocusBar page={page} count={pageCount} onExit={focus.exit} />}
+      <header className={cn("flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2", focus.on && "!hidden")}>
         <div className="flex items-center gap-2">
           <BackLink node={node} />
         <h1 className="min-w-0 flex-1 truncate font-paper text-[16px]" title={boot.paper.title}>
@@ -500,6 +521,9 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         </Button>
         <Button size="sm" variant="ghost" aria-label="Notes" onClick={() => togglePanel("notes")}>
           <NotebookPen {...ICON} /> {noteCount > 0 && <span className="text-xs">{noteCount}</span>}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={focus.enter} title="Focus: full screen, only the paper (F; Esc to leave)">
+          <Maximize2 {...ICON} /> Focus
         </Button>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -562,7 +586,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         )}
         </div>
       </header>
-      {(parsing || noText || error || exportPdf.error) && (
+      {!focus.on && (parsing || noText || error || exportPdf.error) && (
         <div className="flex flex-col gap-2 border-b border-line bg-bg px-3 py-2">
           {parsing && <Callout>Still reading this paper. You can read now; highlights and citation cards turn on when processing finishes.</Callout>}
           {noText && <Callout tone="warn">This PDF has no text layer (probably a scan), so text highlights aren't possible. The area tool still works.</Callout>}
@@ -668,7 +692,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
       <span className="sr-only" aria-live="polite">
         Page {page} of {pageCount}
       </span>
-      <ShortcutHint />
+      {!focus.on && <ShortcutHint />}
     </div>
   );
 }
@@ -729,6 +753,9 @@ function ShortcutHint() {
       <span>
         <Kbd>a</Kbd> area
       </span>
+      <span>
+        <Kbd>f</Kbd> focus
+      </span>
     </div>
   );
 }
@@ -751,3 +778,17 @@ async function cropArea(doc: import("pdfjs-dist").PDFDocumentProxy, pageNumber: 
   return new Promise((res) => out.toBlob((bl) => res(bl), "image/png"));
 }
 
+
+/** Focus mode's only chrome: where you are, and the way out. Faint until hovered, so it doesn't distract. */
+function FocusBar({ page, count, onExit }: { page: number; count: number; onExit: () => void }) {
+  return (
+    <div data-testid="focus-bar" className="absolute right-4 top-3 z-40 flex items-center gap-2 rounded-lg border border-line bg-surface/90 px-2 py-1 text-xs text-muted opacity-40 shadow-[var(--shadow)] transition-opacity hover:opacity-100 focus-within:opacity-100">
+      <span className="tabular-nums">
+        {page} / {count}
+      </span>
+      <Button size="sm" variant="ghost" onClick={onExit} title="Leave focus (Esc or F)">
+        <Minimize2 {...ICON} /> Exit focus
+      </Button>
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
 import { UpdateBanner } from "../components/update-banner";
+import { useFocusMode } from "../lib/focusMode";
 import { Pill } from "../components/ui/pill";
 import { get, type Provider } from "../lib/api";
 import { habit, localDay, reminderDue, useReviewCount, useToday } from "../lib/learn";
@@ -125,11 +126,15 @@ export function Shell() {
   const due = useReviewCount();
   useReminder();
   const isOn = (to: string, exact?: boolean) => (exact ? path === to : path === to || path.startsWith(`${to}/`));
+  const focus = useFocusMode((s) => s.on);
   return (
-    <div className="grid h-full grid-cols-[212px_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]">
+    <div className={cn("grid h-full", focus ? "grid-cols-1" : "grid-cols-[212px_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]")}>
       <nav
         aria-label="Main"
-        className="flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-surface px-2.5 py-4 max-[760px]:flex-row max-[760px]:border-b max-[760px]:border-r-0 max-[760px]:px-3 max-[760px]:py-2"
+        className={cn(
+          "flex flex-col gap-0.5 overflow-y-auto border-r border-line bg-surface px-2.5 py-4 max-[760px]:flex-row max-[760px]:border-b max-[760px]:border-r-0 max-[760px]:px-3 max-[760px]:py-2",
+          focus && "!hidden",
+        )}
       >
         <div className="flex items-center gap-2 px-2 pb-4 text-base font-bold tracking-tight max-[760px]:pb-1">
           <Logo />
