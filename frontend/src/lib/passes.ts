@@ -1,6 +1,6 @@
 /** Primary papers, the five passes and the question bank (docs/phases/M7.md): API, types, live hooks. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { del, get, patch, post, put } from "./api";
+import { del, download, get, patch, post, put } from "./api";
 import { useSSE } from "./sse";
 
 const enc = encodeURIComponent;
@@ -63,6 +63,8 @@ export interface ResearchItem {
   updated_at: string;
   /** M8: the path built toward it. */
   child: { id: string; title: string; status: string } | null;
+  /** M9a: the experiment started from it. */
+  experiment?: { id: string; title: string } | null;
 }
 export interface ItemList {
   items: ResearchItem[];
@@ -99,7 +101,8 @@ export const passes = {
   removeDimension: (pathId: string, id: string) => del(`/paths/${enc(pathId)}/dimensions/${enc(id)}`),
   keepDimension: (pathId: string, id: string) => post<{ ok: boolean }>(`/paths/${enc(pathId)}/dimensions/${enc(id)}/keep`),
   propose: (pathId: string) => post<{ job_id: string | null }>(`/paths/${enc(pathId)}/dimensions/propose`, { more: true }),
-  notesUrl: (paperId: number) => `/api/papers/${paperId}/notes.md`,
+  /** the paper's notes and passes as Markdown (server names the file) */
+  saveNotes: (paperId: number) => download(`/papers/${paperId}/notes.md`, "notes.md"),
 };
 
 export const bank = {

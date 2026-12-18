@@ -486,6 +486,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   });
 
   const [exported, setExported] = useState<string | null>(null);
+  const notes = useMutation({ mutationFn: () => passes.saveNotes(paperId), onSuccess: (name) => toast(`Saved ${name}`), onError: (e) => toast(e.message) });
   const exportPdf = useMutation({
     mutationFn: () => reader.exportPdf(fileId),
     onSuccess: (r) => {
@@ -527,7 +528,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
                 <MenuItem disabled={exportPdf.isPending || !anns.length} onSelect={() => (close(), exportPdf.mutate())}>
                   Annotated PDF
                 </MenuItem>
-                <MenuItem onSelect={() => (close(), (window.location.href = passes.notesUrl(paperId)))}>Notes &amp; passes (Markdown)</MenuItem>
+                <MenuItem onSelect={() => (close(), notes.mutate())}>Notes &amp; passes (Markdown)</MenuItem>
               </>
             )}
           </Menu>

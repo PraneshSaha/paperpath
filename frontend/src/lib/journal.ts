@@ -1,0 +1,163 @@
+/** Experiments and the research journal (docs/phases/M9a.md §9.2): API and types. */
+import { api, del, download, get, patch, post, put } from "./api";
+import type { EnvState } from "./impl";
+
+const enc = encodeURIComponent;
+
+export type ExperimentStatus = "planned" | "running" | "done" | "dropped";
+export const EXPERIMENT_STATUSES: ExperimentStatus[] = ["planned", "running", "done", "dropped"];
+export const TIME_LIMITS = [600, 1800, 3600, 7200, 21600] as const;
+
+export interface PaperBrief {
+  id: number;
+  title: string;
+  year: number | null;
+}
+export interface ExperimentBrief {
+  id: string;
+  title: string;
+  status: ExperimentStatus;
+  updated_at: string;
+  last_entry_at: string | null;
+  papers: string[];
+}
+export interface ExpFile {
+  path: string;
+  size: number;
+  editable: boolean;
+}
+export interface ExpRun {
+  id: string;
+  status: string;
+  created_at: string;
+  ended_at: string | null;
+  cost: number | null;
+  runner: string | null;
+  runner_kind: string | null;
+  seconds: number | null;
+}
+export interface Experiment {
+  id: string;
+  title: string;
+  hypothesis: string | null;
+  status: ExperimentStatus;
+  command: string;
+  timeout_s: number;
+  runner_id: string | null;
+  papers: PaperBrief[];
+  items: { id: string; kind: string; text: string; status: string }[];
+  live_run: string | null;
+  folder: string;
+  files: ExpFile[];
+  runs: ExpRun[];
+  env: { hash: string; packages: string[]; dropped: string[]; state: EnvState | null };
+}
+export interface EntryRun {
+  id: string;
+  status: string;
+  started_at: string | null;
+  ended_at: string | null;
+  cost: number | null;
+  seconds: number | null;
+  error: string | null;
+  runner: string | null;
+  runner_kind: string | null;
+  log_tail: string[];
+}
+export interface Entry {
+  id: string;
+  kind: "note" | "run";
+  body: string;
+  created_at: string;
+  updated_at: string;
+  experiment: { id: string; title: string } | null;
+  paper: { id: number; title: string } | null;
+  run: EntryRun | null;
+}
+export interface FromItem {
+  item: { id: string; kind: string; text: string; status: string };
+  title: string;
+  hypothesis: string;
+  papers: PaperBrief[];
+  existing: { id: string; title: string } | null;
+}
+export interface NewExperiment {
+  title: string;
+  hypothesis: string;
+  paper_ids: number[];
+  item_id?: string;
+}
+export type ExperimentPatch = Partial<Pick<Experiment, "title" | "hypothesis" | "status" | "command" | "timeout_s" | "runner_id">>;
+
+function qs(p: Record<string, string | number | null | undefined>): string {
+  const s = Object.entries(p)
+    .filter(([, v]) => v != null && v !== "")
+    .map(([k, v]) => `${k}=${enc(String(v))}`)
+    .join("&");
+  return s ? `?${s}` : "";
+}
+
+/** a file name from a title */
+export function slug(s: string): string {
+  return (
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 60) || "experiment"
+  );
+}
+
+export const journal = {
+  experiments: () => get<{ experiments: ExperimentBrief[] }>("/experiments"),
+  fromItem: (itemId: string) => get<FromItem>(`/experiments/from-item/${enc(itemId)}`),
+  create: (b: NewExperiment) => post<{ id: string }>("/experiments", b),
+  get: (id: string) => get<Experiment>(`/experiments/${enc(id)}`),
+  update: (id: string, b: ExperimentPatch) => patch<{ ok: boolean }>(`/experiments/${enc(id)}`, b),
+  remove: (id: string) => api<{ moved_to: string | null }>(`/experiments/${enc(id)}`, { method: "DELETE" }),
+  link: (id: string, paperId: number, on: boolean) => post<{ ok: boolean }>(`/experiments/${enc(id)}/papers`, { paper_id: paperId, on }),
+  open: (id: string) => post<{ ok: boolean }>(`/experiments/${enc(id)}/open`),
+  exportMd: (id: string, title: string) => download(`/experiments/${enc(id)}/export`, `${slug(title)}.md`),
+  readFile: (id: string, path: string) => get<{ path: string; text: string }>(`/experiments/${enc(id)}/file${qs({ path })}`),
+  writeFile: (id: string, path: string, text: string) => put<{ ok: boolean }>(`/experiments/${enc(id)}/file`, { path, text }),
+  deleteFile: (id: string, path: string) => del(`/experiments/${enc(id)}/file${qs({ path })}`),
+  run: (id: string) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`),
+  entries: (f: { experiment_id?: string; kind?: string; paper_id?: number } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
+  addNote: (b: { body: string; experiment_id?: string; paper_id?: number }) => post<{ id: string }>("/journal", b),
+  editEntry: (id: string, body: string) => patch<{ ok: boolean }>(`/journal/${enc(id)}`, { body }),
+  deleteEntry: (id: string) => del(`/journal/${enc(id)}`),
+};
+
+// ---- pure helpers (tested) ---------------------------------------------------------------------------
+/** "Today", "Yesterday", or "12 Dec" (with the year when it isn't this year). */
+export function dayLabel(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(now) - start(d)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString([], { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+}
+
+/** Entries grouped by day, newest day first, keeping their order. */
+export function byDay<T extends { created_at: string }>(xs: T[], now: Date = new Date()): { day: string; items: T[] }[] {
+  const out: { day: string; items: T[] }[] = [];
+  for (const x of xs) {
+    const day = dayLabel(x.created_at, now);
+    const last = out[out.length - 1];
+    if (last && last.day === day) last.items.push(x);
+    else out.push({ day, items: [x] });
+  }
+  return out;
+}
+
+export function limitLabel(s: number): string {
+  return s < 3600 ? `${s / 60} min` : `${s / 3600} h`;
+}
+
+export function duration(s: number | null | undefined): string {
+  if (s == null) return "";
+  if (s < 90) return `${s.toFixed(1)} s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m} min ${Math.round(s % 60)} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}

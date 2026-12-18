@@ -555,12 +555,16 @@ async def stop_run(t: Target, run_id: str) -> None:
     )
 
 
-async def pull(t: Target, run_id: str, rel: str, local: Path) -> bool:
-    """rsync a file or folder of the run back (the report, TensorBoard logs)."""
+async def pull(t: Target, run_id: str, rel: str, local: Path, *, max_mb: int | None = None) -> bool:
+    """rsync a file or folder of the run back (the report, TensorBoard logs, an experiment's outputs).
+    With max_mb, larger files stay on the runner."""
     check_run(run_id)
     local.parent.mkdir(parents=True, exist_ok=True)
     src = t.remote(f"runs/{run_id}/{rel}")
-    o = await call(t.rsync_argv(src, str(local)), timeout_s=600)
+    argv = t.rsync_argv(src, str(local))
+    if max_mb:
+        argv.insert(2, f"--max-size={max_mb}m")
+    o = await call(argv, timeout_s=600)
     return o.returncode == 0
 
 

@@ -154,15 +154,16 @@ async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
     limit = max(1, min(500, limit))
     with rt.db.read() as c:
         rows = c.execute(
-            "SELECT r.id, l.level, l.title, p.title, n.id, n.path_id, rn.name, rn.kind FROM impl_runs r "
+            "SELECT r.id, l.level, l.title, p.title, n.id, n.path_id, rn.name, rn.kind, x.id, x.title FROM impl_runs r "
             "LEFT JOIN impl_levels l ON l.id = r.level_id LEFT JOIN impl_exercises e ON e.id = l.exercise_id "
             "LEFT JOIN path_nodes n ON n.id = e.path_node_id LEFT JOIN papers p ON p.id = n.paper_id "
-            "LEFT JOIN runners rn ON rn.id = r.runner_id WHERE r.kind IN ('tests','train') "
+            "LEFT JOIN runners rn ON rn.id = r.runner_id LEFT JOIN experiments x ON x.id = r.experiment_id "
+            "WHERE r.kind IN ('tests','train','command') "
             "ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
             (limit,),
         ).fetchall()
         out = []
-        for rid, level, ltitle, ptitle, node_id, path_id, rname, rkind in rows:
+        for rid, level, ltitle, ptitle, node_id, path_id, rname, rkind, xid, xtitle in rows:
             run = impl.run_row(c, rid)
             res = run.get("result") or {}
             out.append({
@@ -171,6 +172,7 @@ async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
                 "created_at": run["created_at"], "started_at": run["started_at"], "ended_at": run["ended_at"],
                 "seconds": res.get("seconds"), "passed": res.get("passed"), "total": res.get("total"),
                 "cost_actual": run["cost_actual"], "cost_estimate": run["cost_estimate"], "remote": run["remote"],
+                "experiment": {"id": xid, "title": xtitle} if xid else None,
             })  # fmt: skip
         spent = remote_runs.spent_by_provider(c)
     # month_spent (RunPod) stays for the current page; `spent` is per provider (docs/phases/M9a.md §9.1)

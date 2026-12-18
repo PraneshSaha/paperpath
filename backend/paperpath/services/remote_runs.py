@@ -430,8 +430,8 @@ class SshBackend:
     async def signal_stop(self, t: remote.Target, rid: str) -> None:
         await remote.stop_run(t, rid)
 
-    async def pull(self, t: remote.Target, rid: str, rel: str, dst: Path) -> bool:
-        return await remote.pull(t, rid, rel, dst)
+    async def pull(self, t: remote.Target, rid: str, rel: str, dst: Path, max_mb: int | None = None) -> bool:
+        return await remote.pull(t, rid, rel, dst, max_mb=max_mb)
 
     def past_deadline(self, ref: dict[str, Any]) -> bool:
         return False
@@ -779,6 +779,11 @@ class Remote:
                 if await be.pull(t, rid, "report.json", self.home / "runs" / rid / "report.json"):
                     rep = json.loads((self.home / "runs" / rid / "report.json").read_text())
             await self._pull_tb(be, t, rid, run)
+            if (
+                run["kind"] == "command"
+            ):  # an experiment's outputs/ (the owner hook keeps up to 200 MB of them)
+                with contextlib.suppress(remote.RemoteError, OSError):
+                    await be.pull(t, rid, "outputs/", self.home / "runs" / rid / "outputs", max_mb=200)
         if state.get("missing"):
             note = note or f"The run's folder is gone from {t.host}."
         if note:
@@ -820,7 +825,7 @@ class Remote:
         with db.read() as c:
             row = c.execute("SELECT runner_id, kind FROM impl_runs WHERE id = ?", (rid,)).fetchone()
             rkind = c.execute("SELECT kind FROM runners WHERE id = ?", (row[0],)).fetchone() if row else None
-        await self.mgr.owner_finished(owner, kind or (row[1] if row else None), r, rep)
+        await self.mgr.owner_finished(owner, rid, kind or (row[1] if row else None), r, rep)
         if rkind:
             await self.backend(rkind[0]).release(rid)
         self.mgr._flush_now()

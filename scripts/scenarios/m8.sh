@@ -58,9 +58,9 @@ S)  # two finalised topic paths; on the first: 3 papers read (one quiz failed), 
 
 Q)  # Questions → Extend path from this → the new path never repeats what you've read; Add back
   go /questions; sleep 2
-  check Q1 "each open question offers Extend path from this; Start experiment still waits for M9a" '
+  check Q1 "each open question offers Extend path from this and (since M9a) Start experiment" '
     await waitFor(()=>qa("[data-testid=item-extend]").length===2); const i=qa("[data-testid=bank-item]").find(x=>/region proposals/.test(x.innerText));
-    return [!!i && !btnByText("Extend path from this",i).disabled && btnByText("Start experiment",i).disabled, qa("[data-testid=item-extend]").length+" extend buttons"];'
+    return [!!i && !btnByText("Extend path from this",i).disabled && !btnByText("Start experiment",i).disabled, qa("[data-testid=item-extend]").length+" extend buttons"];'
   js 'const i=qa("[data-testid=bank-item]").find(x=>/region proposals/.test(x.innerText)); i.querySelector("[data-testid=item-extend]").click(); return "ok";' >/dev/null; sleep 2
   check Q2 "the drawer defaults to the question's path and lists the papers you've read, the linked one first; a failed quiz still counts" '
     await waitFor(()=>q("[data-testid=onward-known] li")); const sel=q("#onward-from"); const li=qa("[data-testid=onward-known] li").map(x=>norm(x.innerText));

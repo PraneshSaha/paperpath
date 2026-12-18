@@ -58,7 +58,7 @@ CREATE TABLE "impl_runs" (
   level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE,
   kind TEXT,                               -- tests | train | validate (experiments: command, M9a-2)
   price_per_hr REAL
-);
+, experiment_id TEXT REFERENCES experiments(id) ON DELETE SET NULL);
 
 CREATE TABLE impl_workspaces (            -- user code lives ON DISK only (workspaces/<id>/)
   id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL REFERENCES impl_exercises(id) ON DELETE CASCADE,
@@ -90,6 +90,8 @@ CREATE INDEX ix_impl_hints_level ON impl_hints(level_id, created_at);
 CREATE INDEX ix_impl_levels_job_id ON impl_levels(job_id);
 
 CREATE INDEX ix_impl_levels_subset_id ON impl_levels(subset_id);
+
+CREATE INDEX ix_impl_runs_experiment_id ON impl_runs(experiment_id, created_at);
 
 CREATE INDEX ix_impl_runs_level_id ON impl_runs(level_id, created_at);
 

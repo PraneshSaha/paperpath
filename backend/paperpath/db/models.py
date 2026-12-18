@@ -649,6 +649,7 @@ class ImplRuns(SQLModel, table=True):
     level_id: str | None = Field(default=None)
     kind: str | None = Field(default=None)
     price_per_hr: float | None = Field(default=None)
+    experiment_id: str | None = Field(default=None)
 
 
 class Spend(SQLModel, table=True):
@@ -693,6 +694,47 @@ class DailyStats(SQLModel, table=True):
     is_met: int | None = Field(default=None)
     is_freeze_used: int | None = Field(default=None)
     why_json: str | None = Field(default=None)
+
+# --- 09_journal --------------------------------------------------------------------------------
+
+
+class Experiments(SQLModel, table=True):
+    __tablename__ = "experiments"
+    id: str = Field(primary_key=True)
+    title: str
+    hypothesis: str | None = Field(default=None)
+    status: str
+    command: str
+    timeout_s: int
+    runner_id: str | None = Field(default=None)
+    env_hash: str | None = Field(default=None)
+    created_at: str
+    updated_at: str
+    deleted_at: str | None = Field(default=None)
+
+
+class ExperimentPapers(SQLModel, table=True):
+    __tablename__ = "experiment_papers"
+    experiment_id: str = Field(primary_key=True)
+    paper_id: int | None = Field(primary_key=True, default=None)
+
+
+class ExperimentItems(SQLModel, table=True):
+    __tablename__ = "experiment_items"
+    experiment_id: str = Field(primary_key=True)
+    item_id: str = Field(primary_key=True)
+
+
+class JournalEntries(SQLModel, table=True):
+    __tablename__ = "journal_entries"
+    id: str = Field(primary_key=True)
+    experiment_id: str | None = Field(default=None)
+    paper_id: int | None = Field(default=None)
+    kind: str
+    body_md: str
+    run_id: str | None = Field(default=None)
+    created_at: str
+    updated_at: str
 
 # --- 08_system ---------------------------------------------------------------------------------
 

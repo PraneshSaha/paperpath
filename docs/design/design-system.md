@@ -179,9 +179,9 @@ Rules:
   debate with a reply card (Reply, I'm done, "Turn n of at most 8"), the assessment card, and the
   sourced list ("What the papers say is open", one card per problem: statement, why it's hard, named
   in / attacked by, "you didn't raise this", Build a path for this problem).
-- **Runs** (`/runs`): `Page` with the month's RunPod spend as a badge; one table (when, exercise link,
-  tests/train, runner, result pill, time, cost; Stop on live rows), scrolling sideways inside its card
-  on phones.
+- **Runs** (`/runs`): `Page` with one spend badge per paid provider; one table (when, what: an exercise
+  link or an "experiment" pill and link, tests/train/command, runner, result pill, time, cost; Stop on
+  live rows), scrolling sideways inside its card on phones.
 - **Path lineage**: under the path header, "Extended from <parent> · <kind>" and "Extensions: …" as
   muted text with accent links. Extend… is a `Menu` (fresh papers, a deeper stage…, a weak concept…,
   from an open problem); the two "…" items pick in a `Drawer`. The last stage is a card after the
@@ -198,8 +198,20 @@ Rules:
 - **Questions** (`/questions`, nav between Library and Review): `Page`, then status `Segmented` with
   counts, kind `Segmented`, a path select (≤220px) and New question. One card per item: kind pill
   (question acc, experiment idea warn), source line, status select; the text at 14.5px; the quote as
-  `.quote-line`; linked papers as wrapping pills with ×; later-milestone buttons disabled with "Coming in
-  M8 / M9a" titles.
+  `.quote-line`; linked papers as wrapping pills with ×. Start experiment opens `StartExperimentDrawer`;
+  an item with an experiment shows "Experiment: <title>" in its place.
+- **Journal** (`/journal`, nav after Questions, `NotebookPen`): `Page` with New experiment; a timeline
+  card (All/Notes/Runs `Segmented`, experiment select, `Composer`, entries grouped by day under `.label`
+  headings) beside a 340px experiments column (cards: title, status pill, papers · last entry).
+- **Journal entry** (`EntryItem`, `.journal-entry`): a 2px left rule (accent for a run); meta line (time,
+  experiment link, paper link, run pill, runner · time · cost); a run's log tail in `.console` with no
+  minimum height; the note; Edit / "+ Add what this shows" / Delete (notes only).
+- **Experiment** (`/journal/$expId`): breadcrumb, h1 with a status select, Open folder / Export Markdown /
+  Remove… (inline confirm); hypothesis; paper pills with × and + Link paper (`PaperSearch`); the idea it
+  came from. Left: Files (file list + lazy `CodeEditor`, autosave, + New file, dropped requirement lines
+  in a warn `Callout`), then its journal. Right (360px): Run (command, runner select limited to Local and
+  SSH, time limit, `EnvConfirm` with `noun="experiment"` until the env is ready, Run/Stop, live console)
+  and Runs.
 
 ## 5. Product rules expressed in UI
 - **AI providers:**
@@ -288,7 +300,21 @@ Rules:
   - One live path per question; a failed or deleted path frees it. Building toward a question moves it
     from open to exploring, never further.
 
+- **Journal and experiments (M9a):**
+  - An experiment is a folder you own (`~/.paperpath/experiments/<id>/`); removing one moves the folder
+    aside and says where, and is refused while a run is live.
+  - Each run keeps the code and command that produced it (`runs/<run>/code/`) and brings back
+    `outputs/` (≤ 200 MB). Every run that ends adds an entry; its facts are read live, and it can't be
+    deleted, only annotated.
+  - Requirement lines that won't be installed are shown, never dropped silently.
+  - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
+
 ## 6. Change log
+- **2026-12-18 (M9a-2)**
+  - Added `PaperSearch` (shared library search; Questions' Link paper uses it), `StartExperimentDrawer`,
+    `EntryItem`, `Composer`, the Journal and experiment pages, `.journal-entry`, `download()`.
+  - `EnvConfirm` takes `noun` ("level" | "experiment"). Runs shows experiment rows and per-provider spend.
+  - Fixed: M7's Markdown export sent no token (403); it now uses `download()`.
 - **2026-12-18 (M8)**
   - Added `ReadChecks` (ticked paper list with a reason line each), `DepthField` (the one depth control,
     now also on New path), `ExtendQuestionDrawer`, `TowardQuestionDrawer`, `BuiltOn`, the `useCombine`

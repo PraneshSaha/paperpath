@@ -75,6 +75,18 @@ const questionsPage = createRoute({
   component: lazyRouteComponent(() => import("./routes/questions/Questions"), "QuestionsPage"),
 });
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
+// The research journal (M9a): experiments and notes across papers.
+const journalPage = createRoute({
+  getParentRoute: () => root,
+  path: "/journal",
+  component: lazyRouteComponent(() => import("./routes/journal/Journal"), "JournalPage"),
+});
+const experimentPage = createRoute({
+  getParentRoute: () => root,
+  path: "/journal/$expId",
+  component: lazyRouteComponent(() => import("./routes/journal/Experiment"), "ExperimentPage"),
+});
+
 const quizPage = createRoute({
   getParentRoute: () => root,
   path: "/paths/$pathId/papers/$nodeId/quiz",
@@ -139,6 +151,8 @@ export const routeTree = root.addChildren([
   read,
   passesPage,
   questionsPage,
+  journalPage,
+  experimentPage,
   quizPage,
   implementPage,
   openProblemsPage,

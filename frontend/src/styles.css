@@ -334,4 +334,17 @@ button.primary-on { background: var(--accent-weak); color: var(--accent); border
 .dim-row.sugg { background: var(--accent-weak); border-radius: var(--radius-control); padding: 10px; border-bottom: 0; }
 @media (max-width: 640px) { .dim-row { grid-template-columns: 1fr; } }
 .cmp-table td.empty { color: var(--muted); font-style: italic; }
+/* M9a: a journal entry (a note, or a finished run with its log tail) */
+.journal-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-left: 2px solid var(--line);
+  padding: 2px 0 2px 14px;
+}
+.journal-entry.is-run {
+  border-left-color: var(--accent);
+}
+
 .quote-line { border-left: 3px solid var(--line); padding-left: 10px; font-family: var(--f-paper); color: var(--muted); font-size: 13px; }

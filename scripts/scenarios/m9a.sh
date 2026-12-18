@@ -1,0 +1,199 @@
+#!/bin/zsh
+# M9a-2 acceptance scenarios (docs/phases/M9a.md §9.2), driven through a real, headed browser.
+# Usage: m9a.sh <section>   S Q X J R D N A
+#   S setup · Q Questions → Start experiment · X the experiment page (files, env, run, entry, outputs)
+#   J the Journal page · R the Runs page · D removing an experiment · N the M7 notes export (token fix)
+#   A alignment (1280 and 390 px)
+# Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR (the scratch server's data folder).
+# Runs on the synthetic scholar, the fake model and one imported test PDF (PDFS); the experiment runs on this Mac with uv. The SSH runner
+# for experiments is covered by tests/backend/integration/test_journal_api.py (a throwaway local sshd).
+set -u
+HERE=${0:A:h}
+source "$HERE/lib.sh"
+SEC=${1:?section}
+: ${HOMEDIR:?}
+DB=$HOMEDIR/paperpath.db
+
+PRELUDE="$PRELUDE
+const tok=()=>q('meta[name=paperpath-token]').content;
+const api=async(p,o={})=>{const r=await fetch('/api'+p,{...o,headers:{'x-paperpath-token':tok(),...(o.json?{'content-type':'application/json'}:{})},body:o.json?JSON.stringify(o.json):o.body}); const t=await r.text(); try{return {status:r.status,body:JSON.parse(t)}}catch{return {status:r.status,body:t}}};
+const toastTxt=()=>norm(qa('[role=status]').map(e=>e.innerText).join(' '));
+const btnByText=(t,root=document)=>[...root.querySelectorAll('button,a,[role=menuitem]')].find(b=>norm(b.innerText).startsWith(t));
+const setVal=(el,v)=>{const P=el.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement; Object.getOwnPropertyDescriptor(P.prototype,'value').set.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}));};
+const setSel=(el,v)=>{el.value=v; el.dispatchEvent(new Event('change',{bubbles:true}));};"
+
+tokcurl() { curl -s $BASE/ | grep -o 'paperpath-token" content="[^"]*' | cut -d'"' -f3; }
+apiSh() {
+  local t=$(tokcurl)
+  if [ $# -ge 3 ]; then curl -s -X $1 -H "x-paperpath-token: $t" -H 'content-type: application/json' -d "$3" $BASE/api$2
+  else curl -s -X $1 -H "x-paperpath-token: $t" $BASE/api$2; fi
+}
+sql() { sqlite3 "$DB" "$1"; }
+jid() { python3 -c "import sys,json;print(json.load(sys.stdin)['id'])"; }
+waitPath() { local i st; for i in $(seq 1 60); do st=$(sql "select status from paths where id='$1'"); [ "$st" = draft -o "$st" = failed ] && break; sleep 2; done; }
+EXP() { sql "select id from experiments where deleted_at is null order by created_at limit 1"; }
+
+MAIN='from pathlib import Path
+import json, time
+out = Path("outputs"); out.mkdir(exist_ok=True)
+for head in ("binned256", "continuous"):
+    sr = 0.41 if head == "binned256" else 0.59
+    print(f"{head:>10}  success {sr:.3f}", flush=True)
+    time.sleep(1)
+    (out / f"{head}.json").write_text(json.dumps({"head": head, "success": sr}))
+'
+
+case $SEC in
+S)  # a finalised path whose papers can be linked, and an experiment idea from it
+  apiSh POST /providers '{"kind":"api","provider":"test","model":"planner","name":"Fake planner"}' >/dev/null
+  A=$(apiSh POST /paths '{"kind":"topic","topic":"R-CNN and fast object detection","depth":"overview","branches":true,"frontier_months":24}' | jid)
+  waitPath $A; apiSh POST /paths/$A/finalise >/dev/null
+  P=$(sql "select paper_id from path_nodes where path_id='$A' order by order_idx limit 1")
+  apiSh POST /research-items "{\"kind\":\"experiment\",\"text\":\"Swap RoI pooling for RoIAlign and compare box accuracy. Run 3 seeds each.\",\"path_id\":\"$A\",\"paper_ids\":[$P]}" >/dev/null
+  apiSh POST /research-items "{\"kind\":\"question\",\"text\":\"Why do region proposals stay the bottleneck once the features are shared?\",\"path_id\":\"$A\"}" >/dev/null
+  curl -s -H "x-paperpath-token: $(tokcurl)" -F "files=@$PDFS/gridpool.pdf" $BASE/api/library/import >/dev/null  # a paper in the library to link
+  n=$(sql "select count(*) from research_items")
+  shcheck S1 "setup: an active path, an experiment idea linked to one of its papers, a question" $([ "$n" = 2 ] && echo 1 || echo 0) "A=$A paper=$P"
+  ;;
+
+Q)  # Questions → Start experiment → the experiment page; the idea is exploring and links to it
+  go /questions; sleep 2
+  check Q1 "every idea and question offers Start experiment (enabled)" '
+    await waitFor(()=>qa("[data-testid=item-start]").length===2); return [qa("[data-testid=item-start]").every(b=>!b.disabled), qa("[data-testid=item-start]").length+" buttons"];'
+  js 'const i=qa("[data-testid=bank-item]").find(x=>/RoIAlign/.test(x.innerText)); i.querySelector("[data-testid=item-start]").click(); return "ok";' >/dev/null; sleep 2
+  check Q2 "the drawer is filled from the idea: a short title, the text as hypothesis, its paper ticked; the idea will move to exploring" '
+    await waitFor(()=>q("[data-testid=start-experiment]")); const t=q("#exp-title").value, h=q("#exp-hyp").value;
+    return [t==="Swap RoI pooling for RoIAlign and compare box accuracy" && /3 seeds/.test(h) && qa("[data-testid=start-experiment] input[type=checkbox]:checked").length===1 && /open.*exploring/.test(txt("[data-testid=start-experiment]")), t];'
+  shot Q2-start
+  click '[data-testid=create-experiment]'; sleep 0.8
+  made_toast=$(js 'return toastTxt();')
+  check Q3 "Create opens the experiment page; the toast says the idea is exploring" '
+    await waitFor(()=>/\/journal\/exp-/.test(location.pathname) && q("[data-testid=experiment-files]")); return [/exploring/.test('"'$made_toast'"') && /RoIAlign/.test(txt("h1")), location.pathname+" · "+'"'$made_toast'"'];'
+  shot Q3-experiment
+  go /questions; sleep 2
+  check Q4 "Questions: the idea is exploring and shows Experiment: <title>; the question still offers Start experiment" '
+    await waitFor(()=>q("[data-testid=item-experiment]")); const i=q("[data-testid=item-experiment]").closest("[data-testid=bank-item]");
+    return [i.querySelector("[data-testid=item-status]").value==="exploring" && qa("[data-testid=item-start]").length===1, norm(q("[data-testid=item-experiment]").innerText)];'
+  ;;
+
+X)  # the experiment page: files, the editor saving to disk, dropped requirement lines, env install, a run, its entry
+  E=$(EXP); go "/journal/$E"; sleep 3
+  check X1 "files list main.py and requirements.txt; main.py is open in the editor; the folder path is shown" '
+    await waitFor(()=>window.__ppEditor && q("[data-testid=code-editor]")); const f=qa("[aria-label=Files] button").map(b=>norm(b.innerText));
+    return [f.includes("main.py") && f.includes("requirements.txt") && /experiments\/exp-/.test(txt("[data-testid=experiment-files]")) && /hello from the experiment/.test(window.__ppEditor.getValue()), f.join(", ")];'
+  MAINJS=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$MAIN")
+  js "window.__ppEditor.setValue($MAINJS); return 'ok';" >/dev/null; sleep 2
+  ondisk=$(grep -c "binned256" "$HOMEDIR/experiments/$E/main.py" 2>/dev/null)
+  shcheck X2 "typing in the editor saves main.py into the experiment's folder" $([ "${ondisk:-0}" -ge 1 ] && echo 1 || echo 0) "$HOMEDIR/experiments/$E/main.py"
+  js 'btnByText("requirements.txt", q("[aria-label=Files]")).click(); return "ok";' >/dev/null; sleep 2
+  js 'window.__ppEditor.setValue("numpy\n--extra-index-url https://download.pytorch.org/whl/cu124\n"); return "ok";' >/dev/null; sleep 2.5
+  check X3 "a --extra-index-url line is reported as not used, not silently dropped" '
+    await waitFor(()=>q("[data-testid=dropped-reqs]")); return [/extra-index-url/.test(txt("[data-testid=dropped-reqs]")), txt("[data-testid=dropped-reqs]").slice(0,100)];'
+  shot X3-requirements
+  check X4 "Run waits for the environment: the review lists numpy and pytest, with Install" '
+    await waitFor(()=>q("[data-testid=env-confirm]")); const p=qa("[data-testid=pkg]").map(x=>norm(x.innerText));
+    return [p.some(x=>/^numpy/.test(x)) && p.some(x=>/^pytest/.test(x)) && /environment for this experiment/i.test(txt("[data-testid=env-confirm]")) && !q("[data-testid=exp-run]"), p.join(" | ")];'
+  click '[data-testid=env-install]'
+  check X5 "Install builds the environment, then Run appears" '
+    const ok=await waitFor(()=>q("[data-testid=exp-run]"), 240000); return [!!ok, ok ? "ready" : txt("[data-testid=env-confirm]").slice(-120)];'
+  click '[data-testid=exp-run]'; sleep 1
+  check X6 "Run streams the console live and shows Stop while it runs" '
+    const ok=await waitFor(()=>/binned256/.test(txt("[data-testid=exp-console]")) && q("[data-testid=exp-stop]"), 60000); return [!!ok, txt("[data-testid=exp-console]").slice(0,80)];'
+  shot X6-running
+  check X7 "when it ends, the run is listed as succeeded and the journal gets its entry with the log tail" '
+    const ok=await waitFor(()=>q("[data-testid=experiment-journal] [data-kind=run]") && /succeeded/.test(txt("[data-testid=experiment-runs]")), 60000);
+    const e=q("[data-testid=experiment-journal] [data-kind=run]"); return [!!ok && /continuous\s+success 0.590/.test(norm(e?.querySelector("[data-testid=entry-log]")?.innerText)) && /Local/.test(e.innerText), norm(e?.innerText).slice(0,120)];'
+  R=$(sql "select id from impl_runs where experiment_id='$E' order by created_at desc limit 1")
+  okout=$([ -f "$HOMEDIR/experiments/$E/runs/$R/outputs/continuous.json" ] && [ -f "$HOMEDIR/experiments/$E/runs/$R/code/main.py" ] && echo 1 || echo 0)
+  shcheck X8 "the run's outputs and the code that produced them are kept in the folder under runs/<run>/" $okout "runs/$R/{outputs,code}"
+  js 'q("[data-testid=experiment-journal] [data-testid=entry-annotate]").click(); return "ok";' >/dev/null; sleep 1
+  js 'setVal(q("[data-testid=experiment-journal] textarea[aria-label=Entry]"), "Continuous beats binned by 0.18 on this subset."); btnByText("Save", q("[data-testid=experiment-journal] [data-kind=run]")).click(); return "ok";' >/dev/null; sleep 1.5
+  js 'setVal(q("[data-testid=experiment-journal] textarea[aria-label=\"New entry\"]"), "Next: try 1024 bins."); q("[data-testid=journal-add]").click(); return "ok";' >/dev/null; sleep 1.5
+  check X9 "you can write what the run shows under it, and add a note to the experiment" '
+    await waitFor(()=>qa("[data-testid=experiment-journal] [data-testid=journal-entry]").length===2); const t=txt("[data-testid=experiment-journal]");
+    return [/beats binned by 0.18/.test(t) && /1024 bins/.test(t), qa("[data-testid=experiment-journal] [data-testid=journal-entry]").length+" entries"];'
+  js 'setSel(q("[data-testid=experiment-status]"), "done"); return "ok";' >/dev/null; sleep 1.5
+  md=$(apiSh GET /experiments/$E/export)
+  okmd=$([[ "$md" == "# Swap RoI pooling"* && "$md" == *"beats binned"* && "$md" == *"continuous  success"* && "$md" == *"1024 bins"* ]] && echo 1 || echo 0)
+  shcheck X10 "status → done; the Markdown export has the hypothesis, the run with its log, and the notes" $okmd "$(sql "select status from experiments where id='$E'") · $(echo "$md" | wc -l | tr -d ' ') lines"
+  click '[data-testid=experiment-export]'; sleep 1
+  check X11 "Export Markdown in the page saves the file under the experiment's name" 'await waitFor(()=>/Saved/.test(toastTxt())); return [/Saved swap-roi-pooling.*\.md/.test(toastTxt()), toastTxt()];'
+  shot X11-done
+  ;;
+
+J)  # the Journal page: nav, timeline by day, filters, a free note about a paper, the experiments list
+  go /; sleep 1.5
+  js 'qa("nav a").find(a=>norm(a.innerText)==="Journal").click(); return "ok";' >/dev/null; sleep 2
+  check J1 "Journal is in the nav after Questions and opens the timeline, grouped by day" '
+    await waitFor(()=>q("[data-testid=journal-timeline] [data-testid=journal-entry]")); const nav=qa("nav a").map(a=>norm(a.innerText));
+    return [location.pathname==="/journal" && nav.indexOf("Journal")===nav.indexOf("Questions")+1 && /^today$/i.test(txt("[data-testid=journal-timeline] h3")), nav.join(",")];'
+  js 'btnByText("Runs", q("[data-testid=journal-timeline] [role=group]")).click(); return "ok";' >/dev/null; sleep 1.5
+  check J2 "Runs shows only run entries" '
+    await waitFor(()=>qa("[data-testid=journal-timeline] [data-testid=journal-entry]").length>0); const k=qa("[data-testid=journal-timeline] [data-testid=journal-entry]").map(e=>e.dataset.kind);
+    return [k.length>0 && k.every(x=>x==="run"), k.join(",")];'
+  js 'btnByText("All", q("[data-testid=journal-timeline] [role=group]")).click(); return "ok";' >/dev/null; sleep 1
+  js 'btnByText("About a paper", q("[data-testid=journal-composer]")).click(); return "ok";' >/dev/null; sleep 0.8
+  fill '[data-testid=journal-composer] [data-testid=paper-search] input' 'grid'; sleep 2
+  js 'const b=q("[data-testid=journal-composer] [data-testid=paper-search] li button"); if(!b) return "none"; b.click(); return "ok";' >/dev/null; sleep 0.8
+  js 'setVal(q("[data-testid=journal-composer] textarea"), "Every bottleneck question here is about where precision is lost."); q("[data-testid=journal-add]").click(); return "ok";' >/dev/null; sleep 1.5
+  check J3 "a free note, about a paper, lands at the top of Today" '
+    await waitFor(()=>/precision is lost/.test(txt("[data-testid=journal-timeline] [data-testid=journal-entry]"))); const e=q("[data-testid=journal-timeline] [data-testid=journal-entry]");
+    return [/precision is lost/.test(e.innerText) && /note/.test(e.innerText) && e.querySelectorAll("a[href^=\"/read/\"]").length===1, norm(e.innerText).slice(0,120)];'
+  check J4 "the experiments list shows it with its status and its last entry" '
+    const c=q("[data-testid=experiment-card]"); return [!!c && /RoIAlign/.test(c.innerText) && /done/.test(c.innerText) && /last entry today/.test(c.innerText), norm(c?.innerText)];'
+  shot J4-journal
+  js 'setSel(q("[aria-label=Experiment]"), q("[aria-label=Experiment] option:nth-child(2)").value); return "ok";' >/dev/null; sleep 1.5
+  check J5 "filtering by experiment hides the free note" '
+    await waitFor(()=>!/precision is lost/.test(txt("[data-testid=journal-timeline]"))); return [qa("[data-testid=journal-timeline] [data-testid=journal-entry]").length===2, qa("[data-testid=journal-timeline] [data-testid=journal-entry]").length+" entries"];'
+  click '[data-testid=new-experiment]'; sleep 1
+  check J6 "New experiment opens a blank form (title, hypothesis, papers)" '
+    await waitFor(()=>q("[data-testid=start-experiment]")); return [q("#exp-title").value==="" && q("[data-testid=create-experiment]").disabled, txt("[role=dialog] h2")];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.5
+  ;;
+
+R)  # the Runs page lists the experiment run and links to it; spend per paid provider
+  go /runs; sleep 2
+  check R1 "Runs lists the experiment's run as a Command, linked to the experiment; RunPod spend shows" '
+    await waitFor(()=>q("[data-testid=run-row]")); const r=q("[data-testid=run-row]"); const a=r.querySelector("a[href^=\"/journal/exp-\"]");
+    return [!!a && /experiment/.test(r.innerText) && /Command/.test(r.innerText) && /finished/.test(r.innerText) && /RunPod this month/.test(txt("header")), norm(r.innerText).slice(0,120)];'
+  shot R1-runs
+  ;;
+
+D)  # removing an experiment moves its folder aside; it leaves the journal; its idea goes back to Start experiment
+  E=$(EXP); go "/journal/$E"; sleep 2.5
+  js 'btnByText("Remove").click(); return "ok";' >/dev/null; sleep 0.6
+  click '[data-testid=experiment-remove-confirm]'; sleep 0.8
+  rm_toast=$(js 'return toastTxt();')
+  check D1 "Remove → the Journal; the toast names where the folder went" '
+    await waitFor(()=>location.pathname==="/journal"); return [/moved to .*\.trash-/.test('"'$rm_toast'"'), '"'$rm_toast'"'.slice(0,140)];'
+  moved=$(ls -d $HOMEDIR/experiments/$E.trash-* 2>/dev/null | head -1)
+  okm=$([ -n "$moved" ] && [ -f "$moved/main.py" ] && [ ! -e "$HOMEDIR/experiments/$E" ] && echo 1 || echo 0)
+  shcheck D2 "the folder was moved aside with its files, not deleted" $okm "${moved:-missing}"
+  check D3 "its entries and card are gone; the free note stays" '
+    await waitFor(()=>!q("[data-testid=experiment-card]")); return [/precision is lost/.test(txt("[data-testid=journal-timeline]")) && qa("[data-testid=journal-timeline] [data-testid=journal-entry]").length===1, qa("[data-testid=journal-entry]").length+" entries"];'
+  ;;
+
+N)  # the M7 notes export (a plain link sent no token: 403) now saves through the shared download
+  P=$(sql "select paper_id from paper_files limit 1"); go "/read/$P"; sleep 3
+  click '[data-testid=export-menu]'; sleep 0.6
+  js 'btnByText("Notes & passes (Markdown)").click(); return "ok";' >/dev/null; sleep 1.2
+  saved=$(js 'return toastTxt();')
+  check N1 "Reader → Export → Notes & passes (Markdown) saves the file (no 403)" 'return [/Saved .*\.notes\.md/.test('"'$saved'"'), '"'$saved'"'];'
+  ;;
+
+A)  # alignment: no sideways scroll at 1280 and 390 px; screenshots for review
+  E=$(apiSh POST /experiments '{"title":"Alignment check: a long experiment title that has to wrap on a phone","hypothesis":"Long text wraps.","paper_ids":[]}' | jid)
+  for w in 1280 390; do
+    $AB set viewport $w 900 >/dev/null 2>&1
+    for p in /journal "/journal/$E" /questions /runs; do
+      go "$p"; sleep 2.5
+      n=$(echo "$p" | tr '/' '_')
+      check "A$w$n" "no horizontal scroll at ${w}px on $p, and nothing spills out of a card" 'await sleep(500);
+        const spill=qa(".card").flatMap(c=>{const r=c.getBoundingClientRect(); return [...c.querySelectorAll("*")].filter(x=>{const b=x.getBoundingClientRect(); return b.width>0 && b.right>r.right+1 && getComputedStyle(x).position!=="fixed" && !x.closest(".overflow-auto,.overflow-x-auto,.cm-editor,[class*=overflow-hidden]");}).map(x=>x.tagName+"."+(x.className||"").toString().slice(0,30));});
+        return [document.documentElement.scrollWidth<=innerWidth+1 && spill.length===0, document.documentElement.scrollWidth+"/"+innerWidth+(spill.length?" spill: "+spill.slice(0,3).join(", "):"")];'
+      shot "A-$w$n"
+    done
+  done
+  $AB set viewport 1280 900 >/dev/null 2>&1
+  ;;
+esac

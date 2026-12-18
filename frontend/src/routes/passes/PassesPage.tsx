@@ -1,9 +1,11 @@
 /** A primary paper's passes, wide (docs/phases/M7.md §7.2): pass 2's dimensions (editable, per path) and the
  * one-page critique side by side. The same parts as the reader's Passes tab. */
+import { useMutation } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download } from "lucide-react";
 import { DimensionsEditor, PassActions, PassBody } from "../../components/path/Passes";
 import { PassDots, PrimaryControl } from "../../components/path/Primary";
+import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Card, CardHeader } from "../../components/ui/card";
@@ -15,6 +17,8 @@ export function PassesPage() {
   const { paperId } = useParams({ from: "/read/$paperId/passes" });
   const { path } = useSearch({ from: "/read/$paperId/passes" });
   const id = Number(paperId);
+  const toast = useToast((s) => s.show);
+  const notes = useMutation({ mutationFn: () => passes.saveNotes(id), onSuccess: (name) => toast(`Saved ${name}`), onError: (e) => toast(e.message) });
   const q = usePaperPasses(id, path ?? null);
   const d = q.data;
   const p2 = d?.passes.find((p) => p.dimensions);
@@ -60,10 +64,8 @@ export function PassesPage() {
                   <PassBody data={d} ps={p5} />
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <PassActions data={d} n={5} discussLabel="Discuss the critique" />
-                    <Button size="sm" asChild>
-                      <a href={passes.notesUrl(id)} download>
-                        <Download size={14} strokeWidth={1.6} /> Export Markdown
-                      </a>
+                    <Button size="sm" onClick={() => notes.mutate()} disabled={notes.isPending} data-testid="notes-export">
+                      <Download size={14} strokeWidth={1.6} /> Export Markdown
                     </Button>
                   </div>
                 </Card>

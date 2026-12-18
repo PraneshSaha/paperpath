@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -28,6 +29,8 @@ from paperpath.runners import datasets as ds
 from paperpath.runners import envs, proc, workspace
 from paperpath.runners.base import Owner, RunSpec
 from paperpath.services import streak
+
+log = logging.getLogger(__name__)
 
 LEVEL_NAMES = {1: "components", 2: "assemble", 3: "train on a subset"}
 LEVEL_TITLES = {1: "Components", 2: "Assemble", 3: "Train on a subset"}
@@ -544,7 +547,7 @@ def make_subset_sync(c: sqlite3.Connection, home: Path, e: ds.Entry, p: ds.Subse
 # ---- runs -------------------------------------------------------------------------------------------
 RUN_COLS = ("id", "workspace_id", "level", "status", "cmd_json", "log_path", "tb_logdir", "result_json", "created_at",
             "started_at", "ended_at", "level_id", "kind", "runner_id", "cost_estimate", "cost_actual", "budget_cap",
-            "price_per_hr", "deadman_deadline", "remote_ref_json")  # fmt: skip
+            "price_per_hr", "deadman_deadline", "remote_ref_json", "experiment_id")  # fmt: skip
 
 
 def run_row(c: sqlite3.Connection, run_id: str) -> dict[str, Any]:
@@ -912,11 +915,135 @@ class Manager:
         )
 
     async def owner_finished(
-        self, owner: Owner, kind: str | None, r: proc.ProcResult | None, rep: dict[str, Any] | None
+        self, owner: Owner, rid: str, kind: str | None, r: proc.ProcResult | None, rep: dict[str, Any] | None
     ) -> None:
-        """The owner's hook when any run ends: a level's passing tests earn its points."""
+        """The owner's hook when any run ends: a level's passing tests earn its points; an experiment keeps
+        the run's outputs and gets a journal entry (docs/phases/M9a.md §9.2)."""
         if owner.kind == "level" and kind == "tests" and r is not None:
             await self.award_if_passed(owner.id, r, rep)
+        elif owner.kind == "experiment":
+            from paperpath.services import experiments as exps
+
+            got: dict[str, Any] = {}
+            with contextlib.suppress(OSError, ValueError, exps.ExperimentError):
+                got = await asyncio.to_thread(exps.collect_outputs, self.home, owner.id, rid)
+            async with self.rt.db.write() as c:
+                exps.add_run_entry(c, owner.id, rid)
+                if got.get("left"):
+                    c.execute(
+                        "UPDATE impl_runs SET result_json = json_set(coalesce(result_json, '{}'), '$.outputs_left', json(?)) WHERE id = ?",
+                        (json.dumps(got["left"][:50]), rid),
+                    )
+            self.rt.bus.publish("journal.changed", experiment_id=owner.id, run_id=rid)
+
+    async def start_experiment_run(self, exp_id: str) -> str:
+        """Run an experiment's command on its runner (this Mac or an SSH host in M9a-2)."""
+        from paperpath.services import experiments as exps
+        from paperpath.services import remote_runs
+
+        db = self.rt.db
+        owner = Owner.experiment(exp_id)
+        async with db.write() as c:
+            e = exps.get(c, self.home, exp_id)
+            if self.owner_busy(owner, c) or e["live_run"]:
+                raise ImplError("A run is already going for this experiment: stop it first.", 409)
+            exps.parse_command(e["command"])
+            reqs, _ = exps.requirements(self.home, exp_id)
+            h = envs.env_hash(reqs)
+            ensure_env_row(c, h, reqs)
+            default = c.execute("SELECT id FROM runners WHERE is_default = 1 AND is_archived = 0").fetchone()
+            runner = remote_runs.runner_row(c, e["runner_id"] or (default[0] if default else "local"))
+            if runner["kind"] not in ("local", "ssh") or runner["is_archived"]:
+                runner = remote_runs.runner_row(c, "local")
+            be = self.remote.backend(runner["kind"])
+            if not be.detached:
+                env = env_state(c, self.home, h)
+                if env is None or env["status"] != "ready":
+                    raise ImplError("Install this experiment's Python environment first.", 409)
+            rid = _id("run")
+            c.execute(
+                "INSERT INTO impl_runs(id, workspace_id, experiment_id, runner_id, status, log_path, created_at, kind) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (rid, None, exp_id, runner["id"], "queued", str(self.home / "runs" / rid / "log.txt"), _now(), "command"),
+            )  # fmt: skip
+            c.execute(
+                "UPDATE experiments SET env_hash = ?, status = CASE WHEN status = 'planned' THEN 'running' ELSE status END, "
+                "updated_at = ? WHERE id = ?",
+                (h, _now(), exp_id),
+            )
+            c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), h))
+        build = lambda c: exps.spec(c, self.home, exp_id, rid)  # noqa: E731
+        if be.detached:
+            self.remote.stops[rid] = asyncio.Event()
+            self.tasks[owner.busy_key] = asyncio.create_task(self.remote.run(rid, owner, runner, None, build))
+        else:
+            self.tasks[owner.busy_key] = asyncio.create_task(self._run_local(rid, owner, build))
+        self.rt.bus.publish("impl.changed", **owner.fields, run_id=rid, status="queued")
+        return rid
+
+    async def _run_local(
+        self, rid: str, owner: Owner, build: Callable[[sqlite3.Connection], RunSpec]
+    ) -> None:
+        """A RunSpec on this Mac, through the pipe (not detached: closing PaperPath stops it)."""
+        db, bus = self.rt.db, self.rt.bus
+        status = "failed"
+        r: proc.ProcResult | None = None
+        kind: str | None = None
+        try:
+            with db.read() as c:
+                spec = build(c)
+            kind = spec.kind
+            rdir = self.home / "runs" / rid
+            await asyncio.to_thread(spec.materialise, rdir)
+            async with db.write() as c:
+                c.execute(
+                    "UPDATE impl_runs SET status = 'running', started_at = ? WHERE id = ?", (_now(), rid)
+                )
+            bus.publish("impl.changed", **owner.fields, run_id=rid, status="running")
+            venv = envs.env_dir(self.home, spec.env_hash)
+            python = envs.python_of(venv)
+            cmd, env = spec.resolve(str(python))
+            cmd = [a.replace("{run}", str(rdir)) for a in cmd]
+            env = {k: v.replace("{run}", str(rdir)) for k, v in env.items()}
+            env["PAPERPATH_DEVICE"] = await device_for(self, python, rdir)
+            async with db.write() as c:
+                c.execute("UPDATE impl_runs SET cmd_json = ? WHERE id = ?", (json.dumps(cmd), rid))
+            p = proc.Proc()
+            self.procs[rid] = p
+            logf = (rdir / "log.txt").open("a", encoding="utf-8")
+
+            def line(s: str) -> Any:
+                logf.write(s + "\n")
+                self._line(rid, "run_id", s)
+
+            try:
+                r = await p.run(
+                    cmd, cwd=rdir, env=proc.scrubbed_env(venv, env), timeout_s=spec.timeout_s, on_line=line
+                )
+            finally:
+                logf.close()
+                self.procs.pop(rid, None)
+            status = await finish_run(db, rid, r, None)
+        except Exception as e:
+            msg = (
+                str(e)
+                if isinstance(e, ImplError) or type(e).__name__ == "ExperimentError"
+                else f"{type(e).__name__}: {e}"
+            )
+            self._line(rid, "run_id", msg)
+            async with db.write() as c:
+                c.execute(
+                    "UPDATE impl_runs SET status = 'failed', result_json = ?, ended_at = ? WHERE id = ? AND status IN ('queued','running')",
+                    (json.dumps({"error": msg[:1000], "tests": []}), _now(), rid),
+                )
+            status = "failed"
+        finally:
+            try:
+                await self.owner_finished(owner, rid, kind, r, None)
+            except Exception:
+                log.warning("experiment run %s: finishing failed", rid, exc_info=True)
+            self._flush_now()
+            bus.publish("impl.changed", **owner.fields, run_id=rid, status=status)
 
     async def start_run(self, level_id: str, kind: str, confirm: dict[str, Any] | None = None) -> str:
         from paperpath.services import remote_runs
@@ -984,7 +1111,7 @@ class Manager:
                                           mgr=self, run_id=rid, on_line=on_line)  # fmt: skip
                 assert r is not None
                 status = await finish_run(db, rid, r, rep)
-                await self.owner_finished(Owner.level(level_id, lv["workspace_id"]), kind, r, rep)
+                await self.owner_finished(Owner.level(level_id, lv["workspace_id"]), rid, kind, r, rep)
             else:
                 status = await self._train(rid, lv, files, spec, timeout, on_line)
         except Exception as e:
@@ -1316,6 +1443,12 @@ def compute_summary(c: sqlite3.Connection, home: Path) -> dict[str, Any]:
         "SELECT hash, packages_json, status, size_bytes, used_at FROM impl_envs ORDER BY used_at DESC"
     ).fetchall()
     in_use = {r[0] for r in c.execute("SELECT DISTINCT env_hash FROM impl_levels WHERE env_hash IS NOT NULL")}
+    in_use |= {
+        r[0]
+        for r in c.execute(
+            "SELECT env_hash FROM experiments WHERE env_hash IS NOT NULL AND deleted_at IS NULL"
+        )
+    }
     out = []
     for h, pk, status, size, used in rows:
         on_disk = envs.python_of(envs.env_dir(home, h)).exists()
@@ -1330,6 +1463,12 @@ def clean_envs(
 ) -> list[str]:
     """Remove envs no level uses (or not used for a while). The uv cache stays, so reinstalling is quick."""
     in_use = {r[0] for r in c.execute("SELECT DISTINCT env_hash FROM impl_levels WHERE env_hash IS NOT NULL")}
+    in_use |= {
+        r[0]
+        for r in c.execute(
+            "SELECT env_hash FROM experiments WHERE env_hash IS NOT NULL AND deleted_at IS NULL"
+        )
+    }
     cutoff = time.time() - older_than_days * 86400
     removed = []
     for h, used in c.execute(

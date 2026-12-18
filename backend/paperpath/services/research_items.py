@@ -167,6 +167,12 @@ def items(
         "SELECT x.item_id, p.id, p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id ORDER BY p.year"
     ):
         papers.setdefault(iid, []).append({"id": pid, "title": title, "year": year})
+    exps: dict[str, dict[str, str]] = {}
+    for iid, eid, etitle in c.execute(
+        "SELECT x.item_id, e.id, e.title FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
+        "WHERE e.deleted_at IS NULL ORDER BY e.created_at"
+    ):
+        exps[iid] = {"id": eid, "title": etitle}  # the newest wins
     return [
         {
             "id": r[0],
@@ -184,6 +190,8 @@ def items(
             "updated_at": r[12],
             # M8: the path built toward it (a failed build frees the item to try again)
             "child": {"id": r[13], "title": r[14], "status": r[15]} if r[13] and r[15] != "failed" else None,
+            # M9a: the experiment started from it
+            "experiment": exps.get(r[0]),
         }
         for r in rows
     ]

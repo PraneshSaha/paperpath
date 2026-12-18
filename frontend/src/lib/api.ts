@@ -66,7 +66,8 @@ function messageFrom(status: number, body: unknown): string {
   return `HTTP ${status}`;
 }
 
-export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+/** One request with the app's token (header only: query tokens are refused outside events and files). */
+async function request(path: string, init: RequestInit & { json?: unknown } = {}): Promise<Response> {
   const { json, headers, ...rest } = init;
   const send = () => {
     const h = new Headers(headers);
@@ -74,9 +75,14 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     if (json !== undefined) h.set("content-type", "application/json");
     return fetch(`/api${path}`, { ...rest, headers: h, body: json !== undefined ? JSON.stringify(json) : rest.body });
   };
-  let res = await send();
+  const res = await send();
   // a 403 right after a server restart = stale token: refresh once, retry once
-  if (res.status === 403 && (await refreshToken())) res = await send();
+  if (res.status === 403 && (await refreshToken())) return send();
+  return res;
+}
+
+export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const res = await request(path, init);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   let body: unknown = undefined;
@@ -87,6 +93,37 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   }
   if (!res.ok) throw new ApiError(res.status, messageFrom(res.status, body), body);
   return body as T;
+}
+
+/** Save a file the server sends (a plain <a href download> can't carry the token, so it would get a 403).
+ * The name comes from the server's Content-Disposition, else `fallback`. */
+export async function download(path: string, fallback: string): Promise<string> {
+  const res = await request(path);
+  if (!res.ok) {
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      /* plain text */
+    }
+    throw new ApiError(res.status, messageFrom(res.status, body), body);
+  }
+  const name = fileName(res.headers.get("content-disposition")) ?? fallback;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return name;
+}
+
+export function fileName(disposition: string | null): string | null {
+  const m = disposition?.match(/filename="([^"]+)"/);
+  return m ? m[1] : null;
 }
 
 export const get = <T>(p: string) => api<T>(p);

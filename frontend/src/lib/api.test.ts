@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, _setToken, api, del, post, readToken } from "./api";
+import { ApiError, _setToken, api, del, download, fileName, post, readToken } from "./api";
 import { useAppUpdate } from "./appUpdate";
 
 const fetchMock = vi.fn();
@@ -116,5 +116,29 @@ describe("a restart with new page code", () => {
     fetchMock.mockResolvedValueOnce(res(403, { error: "bad_token" })).mockResolvedValueOnce(page("/assets/index-OLD.js")).mockResolvedValueOnce(res(200, { ok: true }));
     await api("/settings");
     expect(useAppUpdate.getState().stale).toBe(false);
+  });
+});
+
+describe("download", () => {
+  it("fetches with the token header (never in the URL) and saves under the server's file name", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    const clicked: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this.download);
+    });
+    fetchMock.mockResolvedValue(new Response("# notes", { status: 200, headers: { "content-disposition": 'attachment; filename="r-cnn.notes.md"' } }));
+    await expect(download("/papers/3/notes.md", "notes.md")).resolves.toBe("r-cnn.notes.md");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/papers/3/notes.md");
+    expect(new Headers(init.headers).get("x-paperpath-token")).toBe("tok-123");
+    expect(clicked).toEqual(["r-cnn.notes.md"]);
+  });
+
+  it("falls back to the given name, and surfaces the server's message on failure", async () => {
+    expect(fileName(null)).toBeNull();
+    expect(fileName('attachment; filename="a.md"')).toBe("a.md");
+    fetchMock.mockResolvedValue(res(404, { detail: "That paper isn't in the library." }));
+    await expect(download("/papers/9/notes.md", "notes.md")).rejects.toThrow(/isn't in the library/);
   });
 });

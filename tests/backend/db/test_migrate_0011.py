@@ -13,7 +13,7 @@ NOW = "2026-12-01T00:00:00Z"
 
 
 def _upto(tmp_path: Path, last: int) -> Path:
-    root = tmp_path / "sql"
+    root = tmp_path / f"sql{last}"
     (root / "migrations").mkdir(parents=True)
     src = sql_root() / "migrations"
     for f in sorted(src.rglob("*.sql")):
@@ -50,7 +50,7 @@ def test_runs_rebuild_keeps_rows_order_and_indexes(tmp_path):
     )
     before = [tuple(r) for r in conn.execute("SELECT * FROM impl_runs ORDER BY rowid")]
 
-    migrate(conn, root=sql_root())
+    migrate(conn, root=_upto(tmp_path, 11))
 
     assert [tuple(r) for r in conn.execute("SELECT * FROM impl_runs ORDER BY rowid")] == before
     assert [

@@ -1,10 +1,12 @@
 /** The question bank (docs/phases/M7.md §7.4): research questions and experiment ideas across paths, from
- * passes, open problems, or typed. M8: build a path toward one. Starting an experiment (M9a) comes later. */
+ * passes, open problems, or typed. M8: build a path toward one. M9a: start an experiment from one. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
 import { ExtendQuestionDrawer } from "../../components/path/Onward";
+import { PaperSearch } from "../../components/PaperSearch";
 import { useToast } from "../../components/toast";
 import { Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
@@ -13,7 +15,6 @@ import { ErrorText, Field } from "../../components/ui/field";
 import { Page } from "../../components/ui/page";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
-import { lib } from "../../lib/library";
 import { bank, type ItemKind, type ItemList, type ItemStatus, type ResearchItem } from "../../lib/passes";
 
 const STATUSES: ItemStatus[] = ["open", "exploring", "answered", "dropped"];
@@ -26,6 +27,7 @@ export function QuestionsPage() {
   const [pathId, setPathId] = useState("");
   const [creating, setCreating] = useState(false);
   const [extending, setExtending] = useState<string | null>(null);
+  const [starting, setStarting] = useState<string | null>(null);
   // counts come from the unfiltered-by-status list so every segment shows its number
   const q = useQuery({
     queryKey: ["bank", kind, pathId],
@@ -72,7 +74,7 @@ export function QuestionsPage() {
       <QueryState pending={q.isPending} error={q.error}>
         <div className="flex flex-col gap-2.5" data-testid="bank-list">
           {items.length ? (
-            items.map((i) => <ItemCard key={i.id} item={i} onExtend={() => setExtending(i.id)} />)
+            items.map((i) => <ItemCard key={i.id} item={i} onExtend={() => setExtending(i.id)} onStart={() => setStarting(i.id)} />)
           ) : (
             <Card>
               <p className="m-0 text-muted">
@@ -85,6 +87,7 @@ export function QuestionsPage() {
         </div>
       </QueryState>
       <ExtendQuestionDrawer itemId={extending} onClose={() => setExtending(null)} />
+      <StartExperimentDrawer open={starting !== null} itemId={starting} onClose={() => setStarting(null)} />
     </Page>
   );
 }
@@ -151,7 +154,7 @@ function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () =
   );
 }
 
-function ItemCard({ item, onExtend }: { item: ResearchItem; onExtend: () => void }) {
+function ItemCard({ item, onExtend, onStart }: { item: ResearchItem; onExtend: () => void; onStart: () => void }) {
   const refresh = useRefresh();
   const [notesOpen, setNotesOpen] = useState(Boolean(item.notes));
   const [notes, setNotes] = useState(item.notes);
@@ -213,9 +216,18 @@ function ItemCard({ item, onExtend }: { item: ResearchItem; onExtend: () => void
             Extend path from this
           </Button>
         )}
-        <Button size="sm" disabled title="Coming in M9a">
-          Start experiment
-        </Button>
+        {item.experiment ? (
+          <span className="flex min-w-0 max-w-[320px] items-baseline gap-1 text-[13px] text-muted" data-testid="item-experiment" title={item.experiment.title}>
+            <span className="shrink-0">Experiment:</span>
+            <Link to="/journal/$expId" params={{ expId: item.experiment.id }} className="truncate text-accent hover:underline">
+              {item.experiment.title}
+            </Link>
+          </span>
+        ) : (
+          <Button size="sm" onClick={onStart} data-testid="item-start">
+            Start experiment
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={() => setNotesOpen((v) => !v)} aria-expanded={notesOpen}>
           Notes
         </Button>
@@ -251,26 +263,6 @@ function ItemCard({ item, onExtend }: { item: ResearchItem; onExtend: () => void
 }
 
 function LinkPaper({ item, onDone }: { item: ResearchItem; onDone: () => void }) {
-  const [query, setQuery] = useState("");
-  const found = useQuery({ queryKey: ["library", "link", query], queryFn: () => lib.list({ q: query }), enabled: query.trim().length > 1 });
   const link = useMutation({ mutationFn: (pid: number) => bank.linkPaper(item.id, pid), onSuccess: onDone });
-  const have = new Set(item.papers.map((p) => p.id));
-  return (
-    <div className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line p-2">
-      <input aria-label="Find a paper in your library" placeholder="Find a paper in your library…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
-      <ul className="flex flex-col gap-1">
-        {(found.data?.items ?? [])
-          .filter((p) => !have.has(p.id))
-          .slice(0, 6)
-          .map((p) => (
-            <li key={p.id}>
-              <button type="button" className="w-full rounded-md px-2 py-1 text-left text-[13px] hover:bg-surface-2" onClick={() => link.mutate(p.id)}>
-                <span className="font-paper">{p.title}</span> <span className="text-muted">{p.year ?? ""}</span>
-              </button>
-            </li>
-          ))}
-      </ul>
-      <ErrorText error={link.error ?? found.error} />
-    </div>
-  );
+  return <PaperSearch onPick={(pid) => link.mutate(pid)} exclude={item.papers.map((p) => p.id)} error={link.error} />;
 }

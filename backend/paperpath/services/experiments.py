@@ -1,0 +1,603 @@
+"""Experiments and the research journal (docs/phases/M9a.md §9.2).
+
+An experiment is a folder you edit (`~/.paperpath/experiments/<id>/`, derived from the id) plus a command
+you run on a runner. Each run gets a snapshot of the folder; its code and its `outputs/` are kept under
+`runs/<run id>/` in the folder. The journal holds notes (on an experiment, a paper, or nothing) and one
+entry per finished run, whose facts (status, runner, time, cost, log) are read live from the run.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from paperpath.runners import base, envs
+
+STATUSES = ("planned", "running", "done", "dropped")
+KINDS = ("note", "run")
+EDITABLE = (".py", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".cfg", ".sh", ".csv")
+MAX_FILE = 1_000_000
+MAX_SNAPSHOT = 50 * 1024 * 1024
+MAX_OUTPUTS = 200 * 1024 * 1024
+SKIP_DIRS = ("runs", "outputs", "__pycache__")
+TIMEOUTS = (600, 1800, 3600, 7200, 21600)
+_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+_ID = re.compile(r"^exp-[0-9a-f]{12}$")
+
+MAIN_PY = '''"""{title}
+
+Hypothesis: {hypothesis}
+
+Run it with the Run button. Anything written to outputs/ comes back under runs/<run>/outputs/.
+"""
+from pathlib import Path
+
+out = Path("outputs")
+out.mkdir(exist_ok=True)
+
+print("hello from the experiment")
+(out / "result.txt").write_text("replace me with your measurement\\n")
+'''
+REQUIREMENTS = "numpy\n"
+
+
+class ExperimentError(Exception):
+    def __init__(self, msg: str, status: int = 422) -> None:
+        super().__init__(msg)
+        self.status = status
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def folder(home: Path, exp_id: str) -> Path:
+    if not _ID.fullmatch(exp_id):
+        raise ExperimentError("That experiment doesn't exist.", 404)
+    return home / "experiments" / exp_id
+
+
+# ---- experiments ---------------------------------------------------------------------------------------
+def _title(t: str) -> str:
+    t = " ".join((t or "").split())
+    if not t:
+        raise ExperimentError("Give the experiment a title.")
+    return t[:200]
+
+
+def short_title(text: str, n: int = 80) -> str:
+    """A title from an idea's text: its first sentence, cut at a word."""
+    t = " ".join(text.split())
+    m = re.match(r"(.+?[.?!])(\s|$)", t)
+    t = m.group(1) if m and len(m.group(1)) <= n else t
+    if len(t) <= n:
+        return t.rstrip(".")
+    return t[:n].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def create(
+    c: sqlite3.Connection,
+    home: Path,
+    *,
+    title: str,
+    hypothesis: str = "",
+    paper_ids: list[int] | None = None,
+    item_id: str | None = None,
+) -> str:
+    """A new experiment and its folder; from an idea, the idea moves open → exploring and is linked."""
+    eid = _id("exp")
+    title = _title(title)
+    hyp = (hypothesis or "").strip()[:4000]
+    if item_id is not None:
+        it = c.execute("SELECT status FROM research_items WHERE id = ?", (item_id,)).fetchone()
+        if it is None:
+            raise ExperimentError("That idea doesn't exist.", 404)
+    now = _now()
+    c.execute(
+        "INSERT INTO experiments(id, title, hypothesis, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (eid, title, hyp or None, "planned", now, now),
+    )
+    for pid in dict.fromkeys(paper_ids or []):
+        if c.execute("SELECT 1 FROM papers WHERE id = ?", (pid,)).fetchone() is None:
+            raise ExperimentError("One of those papers doesn't exist.", 404)
+        c.execute("INSERT INTO experiment_papers(experiment_id, paper_id) VALUES (?,?)", (eid, pid))
+    if item_id is not None:
+        c.execute("INSERT INTO experiment_items(experiment_id, item_id) VALUES (?,?)", (eid, item_id))
+        c.execute(
+            "UPDATE research_items SET status = 'exploring', updated_at = ? WHERE id = ? AND status = 'open'",
+            (now, item_id),
+        )
+    d = folder(home, eid)
+    d.mkdir(parents=True, exist_ok=False)
+    (d / "main.py").write_text(
+        MAIN_PY.format(title=title, hypothesis=hyp or "(write it here)"), encoding="utf-8"
+    )
+    (d / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8")
+    return eid
+
+
+def _row(c: sqlite3.Connection, eid: str) -> Any:
+    r = c.execute(
+        "SELECT id, title, hypothesis, status, command, timeout_s, runner_id, env_hash, created_at, updated_at, deleted_at "
+        "FROM experiments WHERE id = ?",
+        (eid,),
+    ).fetchone()
+    if r is None or r[10]:
+        raise ExperimentError("That experiment doesn't exist.", 404)
+    return r
+
+
+def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
+    r = _row(c, eid)
+    papers = [
+        {"id": p[0], "title": p[1], "year": p[2]}
+        for p in c.execute(
+            "SELECT p.id, p.title, p.year FROM experiment_papers x JOIN papers p ON p.id = x.paper_id "
+            "WHERE x.experiment_id = ? ORDER BY p.year, p.title",
+            (eid,),
+        )
+    ]
+    items = [
+        {"id": i[0], "kind": i[1], "text": i[2], "status": i[3]}
+        for i in c.execute(
+            "SELECT i.id, i.kind, i.text, i.status FROM experiment_items x JOIN research_items i ON i.id = x.item_id "
+            "WHERE x.experiment_id = ?",
+            (eid,),
+        )
+    ]
+    live = c.execute(
+        "SELECT id FROM impl_runs WHERE experiment_id = ? AND status IN ('queued','provisioning','running') LIMIT 1",
+        (eid,),
+    ).fetchone()
+    return {
+        "id": r[0], "title": r[1], "hypothesis": r[2], "status": r[3], "command": r[4], "timeout_s": r[5],
+        "runner_id": r[6], "env_hash": r[7], "created_at": r[8], "updated_at": r[9], "papers": papers,
+        "items": items, "live_run": live[0] if live else None, "folder": str(folder(home, eid)),
+    }  # fmt: skip
+
+
+def listing(c: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = c.execute(
+        "SELECT e.id, e.title, e.status, e.updated_at, "
+        "(SELECT max(created_at) FROM journal_entries j WHERE j.experiment_id = e.id), "
+        "(SELECT group_concat(p.title, '\x1f') FROM experiment_papers x JOIN papers p ON p.id = x.paper_id WHERE x.experiment_id = e.id) "
+        "FROM experiments e WHERE e.deleted_at IS NULL ORDER BY coalesce("
+        "(SELECT max(created_at) FROM journal_entries j WHERE j.experiment_id = e.id), e.updated_at) DESC"
+    ).fetchall()
+    return [
+        {
+            "id": r[0],
+            "title": r[1],
+            "status": r[2],
+            "updated_at": r[3],
+            "last_entry_at": r[4],
+            "papers": r[5].split("\x1f") if r[5] else [],
+        }
+        for r in rows
+    ]
+
+
+def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
+    _row(c, eid)
+    sets: dict[str, Any] = {}
+    if body.get("title") is not None:
+        sets["title"] = _title(body["title"])
+    if body.get("hypothesis") is not None:
+        sets["hypothesis"] = str(body["hypothesis"]).strip()[:4000] or None
+    if body.get("status") is not None:
+        if body["status"] not in STATUSES:
+            raise ExperimentError("Status is planned, running, done or dropped.")
+        sets["status"] = body["status"]
+    if body.get("command") is not None:
+        parse_command(body["command"])  # refuses what can't be run
+        sets["command"] = " ".join(str(body["command"]).split())
+    if body.get("timeout_s") is not None:
+        if int(body["timeout_s"]) not in TIMEOUTS:
+            raise ExperimentError("Pick one of the offered time limits.")
+        sets["timeout_s"] = int(body["timeout_s"])
+    if "runner_id" in body:
+        rid = body["runner_id"]
+        if rid is not None:
+            k = c.execute("SELECT kind, is_archived FROM runners WHERE id = ?", (rid,)).fetchone()
+            if k is None or k[1]:
+                raise ExperimentError("That runner doesn't exist.", 404)
+            if k[0] not in ("local", "ssh"):
+                raise ExperimentError("Experiments run on this Mac or an SSH host for now.", 409)
+        sets["runner_id"] = rid
+    if sets:
+        sets["updated_at"] = _now()
+        c.execute(
+            f"UPDATE experiments SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?",
+            (*sets.values(), eid),
+        )
+
+
+def link_paper(c: sqlite3.Connection, eid: str, paper_id: int, on: bool) -> None:
+    _row(c, eid)
+    if on:
+        if c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None:
+            raise ExperimentError("That paper doesn't exist.", 404)
+        c.execute(
+            "INSERT OR IGNORE INTO experiment_papers(experiment_id, paper_id) VALUES (?,?)", (eid, paper_id)
+        )
+    else:
+        c.execute("DELETE FROM experiment_papers WHERE experiment_id = ? AND paper_id = ?", (eid, paper_id))
+
+
+def remove(c: sqlite3.Connection, home: Path, eid: str) -> str | None:
+    """Soft-delete; the folder is moved aside (never deleted). Returns where it went."""
+    _row(c, eid)
+    if c.execute(
+        "SELECT 1 FROM impl_runs WHERE experiment_id = ? AND status IN ('queued','provisioning','running')",
+        (eid,),
+    ).fetchone():
+        raise ExperimentError("A run is going: stop it first.", 409)
+    c.execute("UPDATE experiments SET deleted_at = ?, updated_at = ? WHERE id = ?", (_now(), _now(), eid))
+    d = folder(home, eid)
+    if d.exists():
+        dst = d.with_name(f"{d.name}.trash-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}")
+        d.rename(dst)
+        return str(dst)
+    return None
+
+
+def open_folder(home: Path, eid: str) -> None:
+    d = folder(home, eid)
+    if sys.platform != "darwin":
+        raise ExperimentError(f"Open it yourself: {d}", 409)
+    if not d.is_dir():
+        raise ExperimentError("The folder is missing.", 404)
+    subprocess.Popen(["open", str(d)])
+
+
+# ---- files ---------------------------------------------------------------------------------------------
+def safe_rel(path: str) -> str:
+    p = PurePosixPath(path.replace("\\", "/"))
+    if not p.parts or p.is_absolute() or len(p.parts) > 3:
+        raise ExperimentError("File paths must be relative and at most three folders deep.")
+    for part in p.parts:
+        if part in (".", "..") or not _PART.match(part):
+            raise ExperimentError(f"“{path}” isn't an allowed file name (letters, digits, _ . - only).")
+    if p.parts[0] in SKIP_DIRS:
+        raise ExperimentError("runs/ and outputs/ are written by runs, not edited here.")
+    if not p.name.endswith(EDITABLE):
+        raise ExperimentError(f"Only {', '.join(EDITABLE)} files can be edited here.")
+    return str(p)
+
+
+def _walk(root: Path) -> list[Path]:
+    out: list[Any] = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).parts
+        if (
+            p.is_file()
+            and not p.is_symlink()
+            and not any(x.startswith(".") for x in rel)
+            and rel[0] not in SKIP_DIRS
+            and "__pycache__" not in rel
+        ):
+            out.append(p)
+    return out
+
+
+def files(home: Path, eid: str) -> list[dict[str, Any]]:
+    root = folder(home, eid)
+    out: list[Any] = []
+    for p in _walk(root):
+        rel = p.relative_to(root).as_posix()
+        size = p.stat().st_size
+        editable = p.name.endswith(EDITABLE) and size <= MAX_FILE and len(p.relative_to(root).parts) <= 3
+        out.append({"path": rel, "size": size, "editable": editable})
+    return out
+
+
+def read_file(home: Path, eid: str, rel: str) -> str:
+    p = folder(home, eid) / safe_rel(rel)
+    if not p.is_file():
+        raise ExperimentError("That file doesn't exist.", 404)
+    if p.stat().st_size > MAX_FILE:
+        raise ExperimentError("Files over 1 MB aren't opened here.", 413)
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def write_file(home: Path, eid: str, rel: str, text: str) -> None:
+    root = folder(home, eid)
+    rel = safe_rel(rel)
+    if len(text.encode()) > MAX_FILE:
+        raise ExperimentError("Files are limited to 1 MB.", 413)
+    t = root / rel
+    t.parent.mkdir(parents=True, exist_ok=True)
+    if not t.resolve().is_relative_to(root.resolve()):
+        raise ExperimentError("That path leaves the experiment folder.")
+    t.write_text(text, encoding="utf-8")
+
+
+def delete_file(home: Path, eid: str, rel: str) -> None:
+    p = folder(home, eid) / safe_rel(rel)
+    if p.is_file():
+        p.unlink()
+
+
+# ---- running -------------------------------------------------------------------------------------------
+def parse_command(cmd: str) -> list[str]:
+    try:
+        argv = shlex.split(cmd or "")
+    except ValueError:
+        raise ExperimentError("That command has an unclosed quote.") from None
+    if not argv:
+        raise ExperimentError("Give a command to run, like python main.py.")
+    if len(" ".join(argv)) > 500:
+        raise ExperimentError("Keep the command under 500 characters.")
+    return argv
+
+
+def requirements(home: Path, eid: str) -> tuple[list[str], list[str]]:
+    """The packages to install, and the lines left out (options, URLs, paths are never installed)."""
+    p = folder(home, eid) / "requirements.txt"
+    lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+    kept = envs.normalise(lines)
+    stripped = [ln.strip() for ln in lines]
+    dropped = [
+        s for s in stripped if s and not s.startswith("#") and (s.startswith(("-", ".", "/")) or "://" in s)
+    ]
+    return kept, dropped
+
+
+def snapshot(src: Path, dst: Path) -> None:
+    """The experiment's files for one run (not runs/, outputs/, dot-folders or caches), at most 50 MB."""
+    picked = _walk(src)
+    total = sum(p.stat().st_size for p in picked)
+    if total > MAX_SNAPSHOT:
+        raise ExperimentError(
+            f"The folder is {total / 1024**2:.0f} MB; runs take at most {MAX_SNAPSHOT // 1024**2} MB. "
+            "Move data into the run's own download, or out of the folder."
+        )
+    for p in picked:
+        t = dst / p.relative_to(src)
+        t.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, t)
+
+
+def run_dir_for(home: Path, rid: str) -> Path:
+    d = home / "runs" / rid
+    if not re.fullmatch(r"run-[0-9a-f]{12}", rid):
+        raise ValueError("bad run id")
+    return d
+
+
+def spec(c: sqlite3.Connection, home: Path, eid: str, rid: str) -> base.RunSpec:
+    e = _row(c, eid)
+    reqs, _dropped = requirements(home, eid)
+    h = envs.env_hash(reqs)
+    argv = parse_command(e[4])
+    if argv[0] in ("python", "python3"):
+        argv[0] = "{python}"
+    src = folder(home, eid)
+    keep = src / "runs" / rid / "code"
+
+    def materialise(d: Path) -> None:
+        if d.exists():
+            raise ValueError("run directory exists")
+        d.mkdir(parents=True)
+        snapshot(src, d)
+        (d / "outputs").mkdir(exist_ok=True)
+        # what produced the result, kept with the experiment
+        snapshot(src, keep)
+        (keep / "COMMAND").write_text(" ".join(shlex.quote(a) for a in parse_command(e[4])) + "\n")
+
+    return base.RunSpec(
+        run_id=rid, owner=base.Owner.experiment(eid), kind="command", materialise=materialise, cmd=argv,
+        env={"PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg",
+             "PP_OUTPUTS": "{run}/outputs"},
+        env_hash=h, requirements=reqs, timeout_s=float(e[5]), extra={"pull": ["outputs/"]},
+    )  # fmt: skip
+
+
+def collect_outputs(home: Path, eid: str, rid: str) -> dict[str, Any]:
+    """Copy the run's outputs/ into the experiment's runs/<run>/outputs/, at most 200 MB; the rest is listed."""
+    src = run_dir_for(home, rid) / "outputs"
+    dst = folder(home, eid) / "runs" / rid / "outputs"
+    kept: list[str] = []
+    left: list[str] = []
+    total = 0
+    if src.is_dir():
+        for p in sorted(src.rglob("*")):
+            if not p.is_file() or p.is_symlink():
+                continue
+            size = p.stat().st_size
+            rel = p.relative_to(src).as_posix()
+            if total + size > MAX_OUTPUTS:
+                left.append(rel)
+                continue
+            t = dst / rel
+            t.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, t)
+            kept.append(rel)
+            total += size
+    return {"files": kept, "left": left, "bytes": total}
+
+
+# ---- journal -------------------------------------------------------------------------------------------
+def add_note(
+    c: sqlite3.Connection, body: str, *, experiment_id: str | None = None, paper_id: int | None = None
+) -> str:
+    text = (body or "").strip()
+    if not text:
+        raise ExperimentError("Write something first.")
+    if experiment_id:
+        _row(c, experiment_id)
+    if (
+        paper_id is not None
+        and c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None
+    ):
+        raise ExperimentError("That paper doesn't exist.", 404)
+    jid = _id("je")
+    now = _now()
+    c.execute(
+        "INSERT INTO journal_entries(id, experiment_id, paper_id, kind, body_md, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (jid, experiment_id, paper_id, "note", text[:50_000], now, now),
+    )
+    return jid
+
+
+def add_run_entry(c: sqlite3.Connection, experiment_id: str, run_id: str) -> None:
+    """One entry per finished run (any way it ended); a second call for the same run is a no-op."""
+    now = _now()
+    c.execute(
+        "INSERT OR IGNORE INTO journal_entries(id, experiment_id, kind, body_md, run_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (_id("je"), experiment_id, "run", "", run_id, now, now),
+    )
+
+
+def edit_entry(c: sqlite3.Connection, jid: str, body: str) -> None:
+    r = c.execute("SELECT kind FROM journal_entries WHERE id = ?", (jid,)).fetchone()
+    if r is None:
+        raise ExperimentError("That entry doesn't exist.", 404)
+    if r[0] == "note" and not body.strip():
+        raise ExperimentError("A note can't be empty: delete it instead.")
+    c.execute(
+        "UPDATE journal_entries SET body_md = ?, updated_at = ? WHERE id = ?",
+        (body.strip()[:50_000], _now(), jid),
+    )
+
+
+def delete_entry(c: sqlite3.Connection, jid: str) -> None:
+    r = c.execute("SELECT kind FROM journal_entries WHERE id = ?", (jid,)).fetchone()
+    if r is None:
+        raise ExperimentError("That entry doesn't exist.", 404)
+    if r[0] == "run":
+        raise ExperimentError("A run's entry stays; clear its note instead.", 409)
+    c.execute("DELETE FROM journal_entries WHERE id = ?", (jid,))
+
+
+def _log_tail(home: Path, log_path: str | None, n: int = 8) -> list[str]:
+    p = Path(log_path or "")
+    if not p.is_file() or not p.resolve().is_relative_to((home / "runs").resolve()):
+        return []
+    return p.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+
+
+def entries(
+    c: sqlite3.Connection,
+    home: Path,
+    *,
+    experiment_id: str | None = None,
+    kind: str | None = None,
+    paper_id: int | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Newest first; run facts read live. Entries of removed experiments are hidden."""
+    where = ["(e.id IS NULL OR e.deleted_at IS NULL)"]
+    args: list[Any] = []
+    if experiment_id:
+        where.append("j.experiment_id = ?")
+        args.append(experiment_id)
+    if kind:
+        if kind not in KINDS:
+            raise ExperimentError("Show notes or runs.")
+        where.append("j.kind = ?")
+        args.append(kind)
+    if paper_id is not None:
+        where.append(
+            "(j.paper_id = ? OR j.experiment_id IN (SELECT experiment_id FROM experiment_papers WHERE paper_id = ?))"
+        )
+        args += [paper_id, paper_id]
+    rows = c.execute(
+        "SELECT j.id, j.kind, j.body_md, j.created_at, j.updated_at, j.experiment_id, e.title, j.paper_id, p.title, "
+        "r.id, r.status, r.started_at, r.ended_at, r.cost_actual, r.result_json, r.log_path, rn.name, rn.kind "
+        "FROM journal_entries j LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
+        "LEFT JOIN impl_runs r ON r.id = j.run_id LEFT JOIN runners rn ON rn.id = r.runner_id "
+        f"WHERE {' AND '.join(where)} ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?",
+        (*args, max(1, min(1000, limit))),
+    ).fetchall()
+    out: list[Any] = []
+    for r in rows:
+        run = None
+        if r[9]:
+            res = json.loads(r[14]) if r[14] else {}
+            run = {"id": r[9], "status": r[10], "started_at": r[11], "ended_at": r[12], "cost": r[13],
+                   "seconds": res.get("seconds"), "error": res.get("error"), "runner": r[16], "runner_kind": r[17],
+                   "log_tail": _log_tail(home, r[15])}  # fmt: skip
+        out.append({"id": r[0], "kind": r[1], "body": r[2], "created_at": r[3], "updated_at": r[4],
+                    "experiment": {"id": r[5], "title": r[6]} if r[5] else None,
+                    "paper": {"id": r[7], "title": r[8]} if r[7] else None, "run": run})  # fmt: skip
+    return out
+
+
+def runs(c: sqlite3.Connection, eid: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": r[0],
+            "status": r[1],
+            "created_at": r[2],
+            "ended_at": r[3],
+            "cost": r[4],
+            "runner": r[5],
+            "runner_kind": r[6],
+            "seconds": (json.loads(r[7]) if r[7] else {}).get("seconds"),
+        }
+        for r in c.execute(
+            "SELECT r.id, r.status, r.created_at, r.ended_at, r.cost_actual, rn.name, rn.kind, r.result_json "
+            "FROM impl_runs r LEFT JOIN runners rn ON rn.id = r.runner_id WHERE r.experiment_id = ? "
+            "ORDER BY r.created_at DESC, r.rowid DESC LIMIT 50",
+            (eid,),
+        )
+    ]
+
+
+def export_md(c: sqlite3.Connection, home: Path, eid: str) -> str:
+    e = get(c, home, eid)
+    lines = [f"# {e['title']}", ""]
+    if e["hypothesis"]:
+        lines += [f"**Hypothesis.** {e['hypothesis']}", ""]
+    lines += [f"Status: {e['status']} · Command: `{e['command']}`", ""]
+    if e["papers"]:
+        lines += [
+            "**Papers:** "
+            + "; ".join(f"{p['title']} ({p['year']})" if p["year"] else p["title"] for p in e["papers"]),
+            "",
+        ]
+    for it in e["items"]:
+        lines += [f"> From the idea: {it['text']}", ""]
+    lines += ["## Journal", ""]
+    for x in reversed(entries(c, home, experiment_id=eid, limit=1000)):
+        when = x["created_at"][:16].replace("T", " ")
+        if x["kind"] == "run" and x["run"]:
+            r = x["run"]
+            facts = [r["status"], r["runner"] or "?"]
+            if r["seconds"] is not None:
+                facts.append(f"{r['seconds']:.0f} s")
+            if r["cost"]:
+                facts.append(f"${r['cost']:.2f}")
+            lines += [f"### {when} · run {r['id']} ({', '.join(facts)})", ""]
+            if r["log_tail"]:
+                lines += ["```", *r["log_tail"], "```", ""]
+        else:
+            lines += [f"### {when} · note", ""]
+        if x["body"]:
+            lines += [x["body"], ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def env_hashes_in_use(c: sqlite3.Connection) -> set[str]:
+    return {
+        r[0]
+        for r in c.execute(
+            "SELECT env_hash FROM experiments WHERE env_hash IS NOT NULL AND deleted_at IS NULL"
+        )
+    }

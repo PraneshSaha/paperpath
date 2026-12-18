@@ -1,0 +1,142 @@
+/** "Start experiment" (docs/phases/M9a.md §9.2): from an idea in Questions, or a blank one from the Journal.
+ * Creates the experiment and its folder (main.py, requirements.txt), then opens its page. */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { journal, type PaperBrief } from "../../lib/journal";
+import { shortTitle } from "../../lib/onward";
+import { PaperSearch } from "../PaperSearch";
+import { useToast } from "../toast";
+import { Button } from "../ui/button";
+import { Callout } from "../ui/callout";
+import { Drawer } from "../ui/drawer";
+import { ErrorText, Field } from "../ui/field";
+import { QueryState } from "../ui/state";
+import { Toolbar } from "../ui/toolbar";
+
+export function StartExperimentDrawer({ open, itemId, onClose }: { open: boolean; itemId?: string | null; onClose: () => void }) {
+  return (
+    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title="Start an experiment" description={itemId ? "From your experiment idea. Everything here can be changed later." : "A folder you edit and run, with its own journal."}>
+      {open && (itemId ? <FromIdea key={itemId} itemId={itemId} onClose={onClose} /> : <ExperimentForm onClose={onClose} />)}
+    </Drawer>
+  );
+}
+
+function FromIdea({ itemId, onClose }: { itemId: string; onClose: () => void }) {
+  const pre = useQuery({ queryKey: ["journal", "from-item", itemId], queryFn: () => journal.fromItem(itemId) });
+  const d = pre.data;
+  return (
+    <QueryState pending={pre.isPending} error={pre.error}>
+      {d &&
+        (d.existing ? (
+          <Callout tone="info">
+            There's already an experiment for this idea:{" "}
+            <Link to="/journal/$expId" params={{ expId: d.existing.id }} className="text-accent hover:underline" onClick={onClose}>
+              {d.existing.title}
+            </Link>
+            .
+          </Callout>
+        ) : (
+          <>
+            <p className="quote-line m-0">{d.item.text}</p>
+            <ExperimentForm onClose={onClose} itemId={itemId} title={d.title} hypothesis={d.hypothesis} papers={d.papers} opensIdea={d.item.status === "open"} />
+          </>
+        ))}
+    </QueryState>
+  );
+}
+
+function ExperimentForm({
+  onClose,
+  itemId,
+  title: t0 = "",
+  hypothesis: h0 = "",
+  papers: p0 = [],
+  opensIdea,
+}: {
+  onClose: () => void;
+  itemId?: string;
+  title?: string;
+  hypothesis?: string;
+  papers?: PaperBrief[];
+  opensIdea?: boolean;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const [title, setTitle] = useState(t0);
+  const [hypothesis, setHypothesis] = useState(h0);
+  const [papers, setPapers] = useState<PaperBrief[]>(p0);
+  const [on, setOn] = useState<Set<number>>(new Set(p0.map((p) => p.id)));
+  const [finding, setFinding] = useState(false);
+  const create = useMutation({
+    mutationFn: () => journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_id: itemId }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["journal"] });
+      void qc.invalidateQueries({ queryKey: ["bank"] });
+      onClose();
+      toast(opensIdea ? "Experiment created · the idea is now exploring" : "Experiment created");
+      void navigate({ to: "/journal/$expId", params: { expId: r.id } });
+    },
+  });
+  const toggle = (id: number) => setOn((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
+  return (
+    <div className="flex flex-col gap-4" data-testid="start-experiment">
+      <Field label="Title" htmlFor="exp-title">
+        <input id="exp-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="e.g. Binned vs. continuous actions on fine placement" autoFocus={!t0} />
+      </Field>
+      <Field label="Hypothesis or question" htmlFor="exp-hyp" hint="What you expect, so the result can prove you wrong.">
+        <textarea id="exp-hyp" rows={3} value={hypothesis} onChange={(e) => setHypothesis(e.target.value)} maxLength={4000} />
+      </Field>
+      <div className="flex flex-col gap-1">
+        <span className="text-[12.5px] font-medium">Papers</span>
+        {papers.length > 0 && (
+          <ul aria-label="Papers" className="m-0 flex list-none flex-col gap-1 rounded-[var(--radius-control)] border border-line p-2">
+            {papers.map((p) => (
+              <li key={p.id}>
+                <label className="flex items-start gap-2 text-[13px]">
+                  <input type="checkbox" className="mt-[3px]" checked={on.has(p.id)} onChange={() => toggle(p.id)} />
+                  <span>
+                    <span className="font-paper">{shortTitle(p.title)}</span> <span className="text-muted">{p.year ?? ""}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
+        {finding ? (
+          <PaperSearch
+            exclude={papers.map((p) => p.id)}
+            onPick={(id, t) => {
+              setPapers((xs) => [...xs, { id, title: t, year: null }]);
+              setOn((s) => new Set([...s, id]));
+              setFinding(false);
+            }}
+          />
+        ) : (
+          <Button size="sm" variant="ghost" className="self-start" onClick={() => setFinding(true)}>
+            + Add a paper
+          </Button>
+        )}
+      </div>
+      <Callout tone="info">
+        A folder is made for it with <code>main.py</code> and <code>requirements.txt</code>, under <code>~/.paperpath/experiments/</code>.
+        {opensIdea && (
+          <>
+            {" "}
+            The idea moves from <b>open</b> to <b>exploring</b>.
+          </>
+        )}
+      </Callout>
+      <Toolbar end>
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={() => create.mutate()} disabled={!title.trim() || create.isPending} data-testid="create-experiment">
+          {create.isPending ? "Creating…" : "Create experiment"}
+        </Button>
+      </Toolbar>
+      <ErrorText error={create.error} />
+    </div>
+  );
+}

@@ -1,0 +1,267 @@
+"""Experiments and the research journal (docs/phases/M9a.md §9.2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from paperpath.api.deps import RT
+from paperpath.runners import envs
+from paperpath.services import experiments as svc
+from paperpath.services import impl
+
+router = APIRouter(tags=["journal"])
+
+
+class _Err:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
+        if isinstance(e, svc.ExperimentError):
+            raise HTTPException(e.status, str(e)) from None
+        if isinstance(e, impl.ImplError):
+            raise HTTPException(e.status, str(e)) from None
+
+
+def _home(rt: Any) -> Path:
+    return Path(rt.settings.home)
+
+
+def _changed(rt: Any, eid: str | None = None) -> None:
+    rt.bus.publish("journal.changed", experiment_id=eid)
+
+
+# ---- experiments ---------------------------------------------------------------------------------------
+class NewExperiment(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    hypothesis: str = Field(default="", max_length=4000)
+    paper_ids: list[int] = Field(default_factory=list, max_length=20)
+    item_id: str | None = Field(default=None, max_length=40)
+
+
+@router.get("/experiments")
+async def list_experiments(rt: RT) -> dict[str, Any]:
+    with rt.db.read() as c:
+        return {"experiments": svc.listing(c)}
+
+
+@router.get("/experiments/from-item/{item_id}")
+async def from_item(item_id: str, rt: RT) -> dict[str, Any]:
+    """What "Start experiment" fills in from an idea: a title, the text as hypothesis, its papers."""
+    with rt.db.read() as c:
+        it = c.execute(
+            "SELECT id, kind, text, status FROM research_items WHERE id = ?", (item_id,)
+        ).fetchone()
+        if it is None:
+            raise HTTPException(404, "That idea doesn't exist.")
+        papers = [
+            {"id": p[0], "title": p[1], "year": p[2]}
+            for p in c.execute(
+                "SELECT p.id, p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id "
+                "WHERE x.item_id = ? UNION SELECT p.id, p.title, p.year FROM research_items i JOIN papers p "
+                "ON p.id = i.source_paper_id WHERE i.id = ? ORDER BY 3, 2",
+                (item_id, item_id),
+            )
+        ]
+        existing = c.execute(
+            "SELECT e.id, e.title FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
+            "WHERE x.item_id = ? AND e.deleted_at IS NULL ORDER BY e.created_at DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+    return {
+        "item": {"id": it[0], "kind": it[1], "text": it[2], "status": it[3]},
+        "title": svc.short_title(it[2]),
+        "hypothesis": it[2],
+        "papers": papers,
+        "existing": {"id": existing[0], "title": existing[1]} if existing else None,
+    }
+
+
+@router.post("/experiments")
+async def create(body: NewExperiment, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            eid = svc.create(c, _home(rt), title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
+                             item_id=body.item_id)  # fmt: skip
+    _changed(rt, eid)
+    if body.item_id:
+        rt.bus.publish("passes.changed", item_id=body.item_id)
+    return {"id": eid}
+
+
+@router.get("/experiments/{eid}")
+async def get(eid: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        reqs, dropped = svc.requirements(_home(rt), eid)
+        h = envs.env_hash(reqs)
+        async with rt.db.write() as c:
+            svc.get(c, _home(rt), eid)
+            impl.ensure_env_row(c, h, reqs)  # so the review-and-install dialog has something to show
+    with _Err(), rt.db.read() as c:
+        e = svc.get(c, _home(rt), eid)
+        e["runs"] = svc.runs(c, eid)
+        e["env"] = {"hash": h, "packages": reqs, "dropped": dropped, "state": impl.env_state(c, _home(rt), h)}
+    e["files"] = svc.files(_home(rt), eid)
+    return e
+
+
+class ExperimentPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    hypothesis: str | None = Field(default=None, max_length=4000)
+    status: Literal["planned", "running", "done", "dropped"] | None = None
+    command: str | None = Field(default=None, max_length=500)
+    timeout_s: int | None = None
+    runner_id: str | None = Field(default=None, max_length=40)
+
+
+@router.patch("/experiments/{eid}")
+async def patch(eid: str, body: ExperimentPatch, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.update(c, eid, body.model_dump(exclude_unset=True))
+    _changed(rt, eid)
+    return {"ok": True}
+
+
+@router.delete("/experiments/{eid}")
+async def remove(eid: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            moved = svc.remove(c, _home(rt), eid)
+    _changed(rt, eid)
+    return {"moved_to": moved}
+
+
+class PaperLink(BaseModel):
+    paper_id: int
+    on: bool = True
+
+
+@router.post("/experiments/{eid}/papers")
+async def link(eid: str, body: PaperLink, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.link_paper(c, eid, body.paper_id, body.on)
+    _changed(rt, eid)
+    return {"ok": True}
+
+
+@router.post("/experiments/{eid}/open")
+async def open_folder(eid: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+        svc.open_folder(_home(rt), eid)
+    return {"ok": True}
+
+
+@router.get("/experiments/{eid}/export")
+async def export(eid: str, rt: RT) -> Response:
+    """The experiment as Markdown: hypothesis, papers, runs with their log tails, and notes."""
+    from paperpath.services.export import slug
+
+    with _Err(), rt.db.read() as c:
+        md = svc.export_md(c, _home(rt), eid)
+        title = svc.get(c, _home(rt), eid)["title"]
+    return Response(
+        md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{slug(title)}.md"'},
+    )
+
+
+# files
+@router.get("/experiments/{eid}/file")
+async def read_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+        return {"path": path, "text": svc.read_file(_home(rt), eid, path)}
+
+
+class FileIn(BaseModel):
+    path: str = Field(min_length=1, max_length=200)
+    text: str = Field(max_length=svc.MAX_FILE)
+
+
+@router.put("/experiments/{eid}/file")
+async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+        svc.write_file(_home(rt), eid, body.path, body.text)
+    return {"ok": True}
+
+
+@router.delete("/experiments/{eid}/file")
+async def delete_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+        svc.delete_file(_home(rt), eid, path)
+    return {"ok": True}
+
+
+# runs
+@router.post("/experiments/{eid}/run")
+async def run(eid: str, rt: RT) -> dict[str, Any]:
+    mgr: impl.Manager = rt.parts["impl"]
+    with _Err():
+        rid = await mgr.start_experiment_run(eid)
+    _changed(rt, eid)
+    return {"run_id": rid}
+
+
+# ---- the journal ---------------------------------------------------------------------------------------
+class NoteIn(BaseModel):
+    body: str = Field(min_length=1, max_length=50_000)
+    experiment_id: str | None = Field(default=None, max_length=40)
+    paper_id: int | None = None
+
+
+@router.get("/journal")
+async def journal(
+    rt: RT,
+    experiment_id: str | None = None,
+    kind: str | None = None,
+    paper_id: int | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        return {
+            "entries": svc.entries(
+                c, _home(rt), experiment_id=experiment_id, kind=kind, paper_id=paper_id, limit=limit
+            )
+        }
+
+
+@router.post("/journal")
+async def add_note(body: NoteIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            jid = svc.add_note(c, body.body, experiment_id=body.experiment_id, paper_id=body.paper_id)
+    _changed(rt, body.experiment_id)
+    return {"id": jid}
+
+
+class EntryPatch(BaseModel):
+    body: str = Field(max_length=50_000)
+
+
+@router.patch("/journal/{jid}")
+async def edit(jid: str, body: EntryPatch, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.edit_entry(c, jid, body.body)
+    _changed(rt)
+    return {"ok": True}
+
+
+@router.delete("/journal/{jid}")
+async def delete(jid: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.delete_entry(c, jid)
+    _changed(rt)
+    return {"ok": True}

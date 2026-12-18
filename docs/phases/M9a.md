@@ -157,6 +157,13 @@ the user approves first (§9.8).
   cap; SSH run on the fake host; stop; removal (soft, folder moved aside, refused while running); Clean up
   keeps experiment envs; the export contains the entries; dropped requirement lines reported.
 
+- **Changed during the build** (2026-12-18):
+  - The runner choice on an experiment is a plain select of Local and SSH runners, not the generalised
+    `RunnerPicker`: with RunPod out of M9a-2 there is nothing to confirm. Generalising the picker and
+    its paid confirmation per owner moves to M9a-3, where Modal needs it.
+  - The export is served with a file name (`Content-Disposition`) and saved through the shared
+    `download()`; the same fix repaired M7's notes export, which had been 403.
+
 ## 9.3 M9a-3: Modal
 - **A runner row** `id='modal', kind='modal'` like RunPod (Fable 6); settings in Preferences → Compute:
   token id and secret (two keyring entries, write-only; "Save and test" calls `hello()` and names the

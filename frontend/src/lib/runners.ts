@@ -76,13 +76,15 @@ export interface SshIn {
 }
 export interface RunItem {
   id: string;
-  kind: "tests" | "train";
+  kind: "tests" | "train" | "command";
   status: string;
-  level: number;
+  /** Exercise runs: the level; experiment runs (M9a): null, with `experiment` set. */
+  level: number | null;
   level_title: string | null;
   paper_title: string | null;
-  node_id: string;
-  path_id: string;
+  node_id: string | null;
+  path_id: string | null;
+  experiment: { id: string; title: string } | null;
   runner: string | null;
   runner_kind: RunnerKind | null;
   created_at: string;
@@ -109,7 +111,7 @@ export const runners = {
   choose: (levelId: string, runnerId: string | null) =>
     put<{ id: string; kind: RunnerKind; name: string; host: string | null }>(`/impl/levels/${enc(levelId)}/runner`, { runner_id: runnerId }),
   estimate: (levelId: string, b: Partial<RunpodConfirm> = {}) => post<RunpodEstimate>(`/impl/levels/${enc(levelId)}/runpod-estimate`, b),
-  runs: () => get<{ runs: RunItem[]; month_spent: number }>("/runs"),
+  runs: () => get<{ runs: RunItem[]; month_spent: number; spent: Record<string, number> }>("/runs"),
 };
 
 export function useRunners() {
