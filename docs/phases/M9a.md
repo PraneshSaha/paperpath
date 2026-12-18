@@ -78,16 +78,17 @@ the user approves first (§9.8).
 - **Call sites moved to the owner** (Fable 5): `remote_runs.py:747` and `api/runners.py:157` become LEFT
   JOINs; `impl.py:874`, `:916` key by owner; `remote_runs.py:689` → `finish`; `RUN_COLS` (`impl.py:544`);
   `frontend/src/routes/runs/Runs.tsx:53` links by owner.
-- **Validation** (`run_pytest`, `val-` ids, `impl.py:606`) goes through `LocalBackend` too (one function
-  per step).
+- **Local** keeps its pipe in `Manager._run`; `LocalBackend` only declares `detached = False, paid = False`.
+  Validation (`run_pytest`, `val-` ids) and exercise test runs share `run_pytest` and the `PYTEST` command
+  (one function per step).
 - **Cost to when billing stopped** (Fable 16): cost = rate × (min(now, deadline, provider end time,
   start + the wrapper's reported seconds + setup) − start), in the driver, for RunPod now and Modal later.
   Test: "PaperPath closed for longer than the deadline" charges at most the deadline.
-- **`impl_runs` rebuild** (Fable 4, 13), in `0011_runs_owner.sql`:
-  - `workspace_id` nullable, new `experiment_id`, **no CHECK** (enforced in code), no FK yet (the
-    `experiments` table comes in M9a-2's migration, which adds `REFERENCES experiments(id) ON DELETE SET
-    NULL` via a second rebuild-free path: experiments are soft-deleted, so the FK never fires; the column is
-    added here as a plain TEXT and the index `ix_impl_runs_experiment_id` created).
+- **`impl_runs` rebuild** (Fable 4, 13), in `0011_runs_owner.sql`: `workspace_id` becomes nullable, **no
+  CHECK** (an owner is enforced in code). `experiment_id` is added by M9a-2's migration with
+  `ALTER TABLE … ADD COLUMN experiment_id REFERENCES experiments(id) ON DELETE SET NULL` (SQLite allows an
+  FK column added with a NULL default), so there's no second rebuild; experiments are soft-deleted, so the
+  FK never fires.
   - Explicit column lists, `INSERT … SELECT … ORDER BY rowid`, all four existing indexes recreated
     (including the partial `ix_impl_runs_live`), inside the migration transaction; nothing references
     `impl_runs` today, so the DROP is safe.

@@ -26,6 +26,7 @@ from paperpath.agents.deps import ExerciseCtx, ImplDeps, Input, PaperCtx, PathCt
 from paperpath.jobs import queue
 from paperpath.runners import datasets as ds
 from paperpath.runners import envs, proc, workspace
+from paperpath.runners.base import Owner, RunSpec
 from paperpath.services import streak
 
 LEVEL_NAMES = {1: "components", 2: "assemble", 3: "train on a subset"}
@@ -561,6 +562,36 @@ def run_row(c: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     return d
 
 
+PYTEST = ["-m", "pytest", "-p", "_pp_report", "-p", "no:cacheprovider", "-q", "--color=no", "-rN", "tests"]
+
+
+def level_spec(c: sqlite3.Connection, home: Path, level_id: str, kind: str, rid: str) -> RunSpec:
+    """An exercise level's run, independent of where it runs (docs/phases/M9a.md §9.1)."""
+    lv = _ctx(c, level_id)
+    dataset = dataset_spec(c, home, lv)
+    if lv["level"] == 3 and dataset is None:
+        raise ImplError("Pick a dataset subset first (the Dataset button).")
+    files = {
+        rel: workspace.read_file(lv["ws_dir"], rel)
+        for rel in workspace.list_files(lv["ws_dir"])
+        if not rel.startswith("tests/")
+    }
+    tests = _j(lv["tests_json"], {}) if kind == "tests" else {}
+    env = {"PP_REPORT": "{run}/report.json", "TB_LOGDIR": "{run}/tb", "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg"}  # fmt: skip
+    if dataset:
+        env["PP_DATASET"] = "{run}/dataset.json"
+    pk = c.execute("SELECT packages_json FROM impl_envs WHERE hash = ?", (lv["env_hash"],)).fetchone()
+    reqs = _j(pk[0] if pk else None, []) or _j(lv["requirements_json"], [])
+    return RunSpec(
+        run_id=rid, owner=Owner.level(level_id, lv["workspace_id"]), kind=kind,
+        materialise=lambda d: workspace.make_run_dir(d, user_files=files, tests=tests),
+        cmd=["{python}", *PYTEST] if kind == "tests" else ["{python}", "train.py"], env=env,
+        env_hash=lv["env_hash"], requirements=reqs, timeout_s=float(min(MAX_TIMEOUT, lv["timeout_s"] or TIMEOUTS[lv["level"]])),
+        dataset=dataset, entry="train.py" if kind == "train" else None,
+    )  # fmt: skip
+
+
 def tb_root(home: Path, ws_id: str) -> Path:
     workspace.workspace_dir(home, ws_id)  # validates the id
     return home / "runs" / "tb" / ws_id
@@ -591,19 +622,7 @@ async def run_pytest(
     if dataset:
         (rdir / "dataset.json").write_text(json.dumps(dataset))
         extra["PP_DATASET"] = str(rdir / "dataset.json")
-    cmd = [
-        str(python),
-        "-m",
-        "pytest",
-        "-p",
-        "_pp_report",
-        "-p",
-        "no:cacheprovider",
-        "-q",
-        "--color=no",
-        "-rN",
-        "tests",
-    ]
+    cmd = [str(python), *PYTEST]
     if run_id is None:
         async with db.write() as c:
             c.execute(
@@ -872,19 +891,32 @@ class Manager:
 
     # ---- your runs
     def busy(self, ws_id: str, c: sqlite3.Connection | None = None) -> bool:
+        return self.owner_busy(Owner.level("", ws_id), c)
+
+    def owner_busy(self, owner: Owner, c: sqlite3.Connection | None = None) -> bool:
         """A run task is alive and its row hasn't ended (the task outlives the row by a moment)."""
-        t = self.tasks.get(f"ws:{ws_id}")
+        t = self.tasks.get(owner.busy_key)
         if t is None or t.done():
             return False
         if c is None:
             return True
+        col, val = (
+            ("workspace_id", owner.workspace_id) if owner.kind == "level" else ("experiment_id", owner.id)
+        )
         return (
             c.execute(
-                "SELECT 1 FROM impl_runs WHERE workspace_id = ? AND status IN ('queued','provisioning','running') LIMIT 1",
-                (ws_id,),
+                f"SELECT 1 FROM impl_runs WHERE {col} = ? AND status IN ('queued','provisioning','running') LIMIT 1",
+                (val,),
             ).fetchone()
             is not None
         )
+
+    async def owner_finished(
+        self, owner: Owner, kind: str | None, r: proc.ProcResult | None, rep: dict[str, Any] | None
+    ) -> None:
+        """The owner's hook when any run ends: a level's passing tests earn its points."""
+        if owner.kind == "level" and kind == "tests" and r is not None:
+            await self.award_if_passed(owner.id, r, rep)
 
     async def start_run(self, level_id: str, kind: str, confirm: dict[str, Any] | None = None) -> str:
         from paperpath.services import remote_runs
@@ -902,8 +934,9 @@ class Manager:
             if kind == "train" and lv["level"] != 3:
                 raise ImplError("Only level 3 trains.", 409)
             runner = remote_runs.runner_for(c, lv["workspace_id"])
-            if runner["kind"] == "runpod" and not confirm:
-                raise ImplError("A RunPod run needs your confirmation of its cost first.", 409)
+            be = self.remote.backend(runner["kind"])
+            if be.paid and not confirm:
+                raise ImplError(f"A {runner['name']} run needs your confirmation of its cost first.", 409)
             rid = _id("run")
             c.execute(
                 "INSERT INTO impl_runs(id, workspace_id, runner_id, level, status, log_path, tb_logdir, created_at, level_id, kind) "
@@ -912,12 +945,14 @@ class Manager:
                  str(tb_root(self.home, lv["workspace_id"]) / rid) if kind == "train" else None, _now(), level_id, kind),
             )  # fmt: skip
             c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), lv["env_hash"]))
-        if runner["kind"] == "local":
-            self.tasks[f"ws:{lv['workspace_id']}"] = asyncio.create_task(self._run(rid, level_id, kind))
+        owner = Owner.level(level_id, lv["workspace_id"])
+        if not be.detached:
+            self.tasks[owner.busy_key] = asyncio.create_task(self._run(rid, level_id, kind))
         else:
             self.remote.stops[rid] = asyncio.Event()
-            self.tasks[f"ws:{lv['workspace_id']}"] = asyncio.create_task(
-                self.remote.run(rid, level_id, kind, runner, confirm)
+            build = lambda c: level_spec(c, self.home, level_id, kind, rid)  # noqa: E731
+            self.tasks[owner.busy_key] = asyncio.create_task(
+                self.remote.run(rid, owner, runner, confirm, build)
             )
         self.rt.bus.publish("impl.changed", level_id=level_id, run_id=rid, status="queued")
         return rid
@@ -949,7 +984,7 @@ class Manager:
                                           mgr=self, run_id=rid, on_line=on_line)  # fmt: skip
                 assert r is not None
                 status = await finish_run(db, rid, r, rep)
-                await self.award_if_passed(level_id, r, rep)
+                await self.owner_finished(Owner.level(level_id, lv["workspace_id"]), kind, r, rep)
             else:
                 status = await self._train(rid, lv, files, spec, timeout, on_line)
         except Exception as e:

@@ -12,11 +12,12 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from paperpath.runners import envs, proc, remote, runpod, workspace
+from paperpath.runners import base, envs, proc, remote, runpod
 from paperpath.services import impl, secrets
 
 log = logging.getLogger(__name__)
@@ -239,26 +240,33 @@ def save_runpod(c: sqlite3.Connection, body: dict[str, Any]) -> None:
         c.execute(
             "UPDATE runners SET config_json = ?, is_archived = 0 WHERE id = ?", (json.dumps(cfg), RUNPOD_ID)
         )
-    if cfg["monthly_cap"]:
-        c.execute(
-            "INSERT INTO spend_ledger(month, runpod_usd, cap_usd) VALUES (?, 0, ?) ON CONFLICT(month) DO UPDATE SET cap_usd = excluded.cap_usd",
-            (runpod.month_key(), cfg["monthly_cap"]),
-        )
 
 
-def month_spent(c: sqlite3.Connection) -> float:
-    r = c.execute("SELECT runpod_usd FROM spend_ledger WHERE month = ?", (runpod.month_key(),)).fetchone()
+PROVIDERS = (
+    RUNPOD_ID,
+)  # paid providers; each is a runner row whose id is the provider (Modal joins in M9a-3)
+
+
+def month_spent(c: sqlite3.Connection, provider: str = RUNPOD_ID) -> float:
+    """Billed this month plus what live runs on this provider have cost so far. Caps live in runner config."""
+    r = c.execute(
+        "SELECT usd FROM spend WHERE month = ? AND provider = ?", (runpod.month_key(), provider)
+    ).fetchone()
     live = c.execute(
         "SELECT COALESCE(SUM(cost_actual), 0) FROM impl_runs WHERE status IN ('provisioning','running') AND runner_id = ?",
-        (RUNPOD_ID,),
+        (provider,),
     ).fetchone()[0]
     return round((r[0] if r else 0.0) + float(live or 0), 4)
 
 
-def add_spend(c: sqlite3.Connection, usd: float) -> None:
+def spent_by_provider(c: sqlite3.Connection) -> dict[str, float]:
+    return {p: month_spent(c, p) for p in PROVIDERS}
+
+
+def add_spend(c: sqlite3.Connection, provider: str, usd: float) -> None:
     c.execute(
-        "INSERT INTO spend_ledger(month, runpod_usd) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET runpod_usd = runpod_usd + excluded.runpod_usd",
-        (runpod.month_key(), round(usd, 4)),
+        "INSERT INTO spend(month, provider, usd) VALUES (?, ?, ?) ON CONFLICT(month, provider) DO UPDATE SET usd = usd + excluded.usd",
+        (runpod.month_key(), provider, round(usd, 4)),
     )
 
 
@@ -334,160 +342,117 @@ async def _set_ref(db: Any, rid: str, ref: dict[str, Any], **cols: Any) -> None:
         )
 
 
-def _pytest_cmd(py: str) -> list[str]:
-    return [
-        py,
-        "-m",
-        "pytest",
-        "-p",
-        "_pp_report",
-        "-p",
-        "no:cacheprovider",
-        "-q",
-        "--color=no",
-        "-rN",
-        "tests",
-    ]
+def _ts(s: str | None) -> datetime | None:
+    return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
 
 
-class Remote:
-    """Remote runs for impl.Manager (one instance, in Manager.remote)."""
+def run_cost(price_per_hr: float, started_at: str, ref: dict[str, Any], now: datetime | None = None) -> float:
+    """Cost to when billing stopped (base.billed_until), never to "now" for a machine that's long gone."""
+    start = _ts(started_at)
+    assert start is not None
+    end = base.billed_until(
+        now or datetime.now(UTC), deadline=_ts(ref.get("deadline")), command_started=_ts(ref.get("command_started")),
+        ran_s=ref.get("ran_s"), grace_s=float(runpod.GRACE_S),
+    )  # fmt: skip
+    return runpod.cost_of(price_per_hr, start, max(start, end))
 
-    def __init__(self, mgr: impl.Manager) -> None:
-        self.mgr = mgr
-        self.stops: dict[str, asyncio.Event] = {}
 
-    @property
-    def rt(self) -> Any:
-        return self.mgr.rt
+class LocalBackend:
+    """This Mac: not detached (a pipe, killed when PaperPath closes, swept at boot); impl.Manager runs it."""
 
-    @property
-    def home(self) -> Path:
-        return self.mgr.home
+    kind = "local"
+    detached = False
+    paid = False
 
-    def line(self, rid: str, s: str) -> None:
-        p = self.home / "runs" / rid / "log.txt"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as f:
-            f.write(s + "\n")
-        self.mgr._line(rid, "run_id", s)
 
-    # -- start --------------------------------------------------------------------------------------
-    async def run(
-        self, rid: str, level_id: str, kind: str, runner: dict[str, Any], confirm: dict[str, Any] | None
-    ) -> str:
-        db, bus = self.rt.db, self.rt.bus
-        stop = self.stops.setdefault(rid, asyncio.Event())
-        ref: dict[str, Any] = {"kind": runner["kind"], "runner_id": runner["id"], "run_id": rid}
-        try:
-            with db.read() as c:
-                lv = impl._ctx(c, level_id)
-                spec = impl.dataset_spec(c, self.home, lv)
-            if lv["level"] == 3 and spec is None:
-                raise impl.ImplError("Pick a dataset subset first (the Dataset button).")
-            files = {
-                rel: workspace.read_file(lv["ws_dir"], rel)
-                for rel in workspace.list_files(lv["ws_dir"])
-                if not rel.startswith("tests/")
-            }
-            tests = impl._j(lv["tests_json"], {}) if kind == "tests" else {}
-            rdir = self.home / "runs" / rid
-            workspace.make_run_dir(rdir, user_files=files, tests=tests)
-            timeout = float(min(impl.MAX_TIMEOUT, lv["timeout_s"] or impl.TIMEOUTS[lv["level"]]))
+class SshBackend:
+    """A host over SSH: the wrapper runs detached there, the driver follows it by polling."""
 
-            if runner["kind"] == "ssh":
-                ref["target"] = runner["config"]
-                await _set_ref(db, rid, ref, status="running", started_at=_now())
-                bus.publish("impl.changed", level_id=level_id, run_id=rid, status="running")
-                t = _target(self.home, ref)
-                self.line(rid, f"Connecting to {t.dest}…")
-            else:
-                _pod, t = await self._provision(rid, level_id, ref, timeout, confirm or {}, stop)
-            if stop.is_set():
-                raise asyncio.CancelledError
-            await self._setup(rid, t, lv, ref)
-            h = lv["env_hash"]
-            py = f"{{run}}/../../envs/{h}/bin/python"
-            device = await remote.env_python_device(t, h, proc.DEVICE_PROBE)
-            self.line(rid, f"Device on {t.host}: {device}")
-            if spec:
-                (rdir / "dataset.json").write_text(
-                    json.dumps(await remote.push_dataset(t, spec, lambda s: self.line(rid, s)))
-                )
-            if kind == "train" and not (rdir / "train.py").exists():
-                raise impl.ImplError("There's no train.py in this workspace to run.")
-            cmd = _pytest_cmd(py) if kind == "tests" else [py, "train.py"]
-            env = {
-                "PATH": f"{{run}}/../../envs/{h}/bin:/usr/local/bin:/usr/bin:/bin", "VIRTUAL_ENV": f"{{run}}/../../envs/{h}",
-                "PP_REPORT": "{run}/report.json", "PAPERPATH_DEVICE": device, "TB_LOGDIR": "{run}/tb",
-                "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg",
-            }  # fmt: skip
-            if spec:
-                env["PP_DATASET"] = "{run}/dataset.json"
-            (rdir / "run.json").write_text(json.dumps(remote.run_json(cmd, env, timeout, None)))
-            await remote.push_run(t, rdir, rid)
-            if stop.is_set():
-                raise asyncio.CancelledError
-            await remote.start_run(t, rid, remote.qbase(t) + f"/envs/{h}/bin/python")
-            ref["started"] = True
-            async with db.write() as c:
-                c.execute(
-                    "UPDATE impl_runs SET remote_ref_json = ?, cmd_json = ? WHERE id = ?",
-                    (json.dumps(ref), json.dumps(cmd), rid),
-                )
-            self.line(rid, f"Running on {t.host}. You can close PaperPath: the run keeps going there.")
-            return await self.follow(rid)
-        except (asyncio.CancelledError, remote.RemoteError, runpod.RunPodError, impl.ImplError, OSError) as e:
-            if isinstance(e, asyncio.CancelledError) and self.mgr.closing and not stop.is_set():
-                raise  # PaperPath is closing: the run stays live and is reattached (or torn down) at the next start
-            cancelled = isinstance(e, asyncio.CancelledError) or stop.is_set()
-            msg = "Stopped." if cancelled else str(e)
-            self.line(rid, msg)
-            async with db.write() as c:
-                c.execute(
-                    "UPDATE impl_runs SET status = ?, result_json = ?, ended_at = ? WHERE id = ? AND status IN ('queued','provisioning','running')",
-                    (
-                        "cancelled" if cancelled else "failed",
-                        json.dumps({"error": msg[:1000], "tests": []}),
-                        _now(),
-                        rid,
-                    ),
-                )
-            if runner["kind"] == "runpod":
-                await self._teardown(rid)
-            return "cancelled" if cancelled else "failed"
-        finally:
-            self.stops.pop(rid, None)
+    kind = "ssh"
+    detached = True
+    paid = False
 
-    async def _setup(self, rid: str, t: remote.Target, lv: dict[str, Any], ref: dict[str, Any]) -> None:
-        log_ = lambda s: self.line(rid, s)  # noqa: E731
-        if ref["kind"] == "runpod":
-            await remote.touch_heartbeat(t)
-            await remote.ensure_uv(t, log_)
-        else:
-            info = await remote.probe(t)
-            if not info["ok"]:
-                raise remote.RemoteError(f"{t.host} isn't ready: " + "; ".join(info["problems"]) + ".")
-        h = lv["env_hash"]
+    def __init__(self, drv: Remote) -> None:
+        self.drv = drv
+
+    def target(self, ref: dict[str, Any]) -> remote.Target:
+        return _target(self.drv.home, ref)
+
+    async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
+                      confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
+        ref["target"] = runner["config"]
+        await _set_ref(self.drv.rt.db, rid, ref, status="running", started_at=_now())
+        self.drv.publish(spec.owner, rid, "running")
+        t = self.target(ref)
+        self.drv.line(rid, f"Connecting to {t.dest}…")
+        return t
+
+    async def ready(self, rid: str, t: remote.Target) -> None:
+        info = await remote.probe(t)
+        if not info["ok"]:
+            raise remote.RemoteError(f"{t.host} isn't ready: " + "; ".join(info["problems"]) + ".")
+
+    async def install(self, rid: str, t: remote.Target, spec: base.RunSpec) -> None:
+        await self.ready(rid, t)
+        h = spec.env_hash
         if not await remote.env_ready(t, h):
-            with self.rt.db.read() as c:
-                pk = c.execute("SELECT packages_json FROM impl_envs WHERE hash = ?", (h,)).fetchone()
-            reqs = _j(pk[0] if pk else None, []) or impl._j(lv["requirements_json"], [])
-            self.line(rid, f"Installing the environment on {t.host} ({', '.join(reqs)})…")
-            await remote.install_env(t, h, reqs, envs.PYTHON_VERSION, log_)
-            self.line(rid, "Environment ready.")
+            self.drv.line(rid, f"Installing the environment on {t.host} ({', '.join(spec.requirements)})…")
+            await remote.install_env(
+                t, h, spec.requirements, envs.PYTHON_VERSION, lambda s: self.drv.line(rid, s)
+            )
+            self.drv.line(rid, "Environment ready.")
 
-    # -- RunPod: create the pod and wait for SSH ------------------------------------------------------
-    async def _provision(
-        self,
-        rid: str,
-        level_id: str,
-        ref: dict[str, Any],
-        timeout: float,
-        confirm: dict[str, Any],
-        stop: asyncio.Event,
-    ) -> tuple[str, remote.Target]:
-        db, bus = self.rt.db, self.rt.bus
+    def python(self, spec: base.RunSpec) -> str:
+        return f"{{run}}/../../envs/{spec.env_hash}/bin/python"
+
+    async def env(self, t: remote.Target, spec: base.RunSpec) -> dict[str, str]:
+        h = spec.env_hash
+        device = await remote.env_python_device(t, h, proc.DEVICE_PROBE)
+        self.drv.line(spec.run_id, f"Device on {t.host}: {device}")
+        return {"PATH": f"{{run}}/../../envs/{h}/bin:/usr/local/bin:/usr/bin:/bin", "VIRTUAL_ENV": f"{{run}}/../../envs/{h}",
+                "PAPERPATH_DEVICE": device}  # fmt: skip
+
+    async def push_dataset(self, t: remote.Target, rid: str, spec: dict[str, Any]) -> dict[str, Any]:
+        return await remote.push_dataset(t, spec, lambda s: self.drv.line(rid, s))
+
+    async def push(self, t: remote.Target, rdir: Path, rid: str) -> None:
+        await remote.push_run(t, rdir, rid)
+
+    async def start(self, t: remote.Target, rid: str, spec: base.RunSpec) -> None:
+        await remote.start_run(t, rid, remote.qbase(t) + f"/envs/{spec.env_hash}/bin/python")
+
+    async def heartbeat(self, t: remote.Target) -> None:
+        return None
+
+    async def poll(self, t: remote.Target, rid: str, offset: int) -> remote.Poll:
+        return await remote.poll(t, rid, offset)
+
+    async def signal_stop(self, t: remote.Target, rid: str) -> None:
+        await remote.stop_run(t, rid)
+
+    async def pull(self, t: remote.Target, rid: str, rel: str, dst: Path) -> bool:
+        return await remote.pull(t, rid, rel, dst)
+
+    def past_deadline(self, ref: dict[str, Any]) -> bool:
+        return False
+
+    async def release(self, rid: str) -> None:
+        return None
+
+    async def orphans(self) -> dict[str, Any]:
+        return {"checked": False, "terminated": []}
+
+
+class RunpodBackend(SshBackend):
+    """A RunPod pod: created after your confirmation, reached over SSH, terminated at the end."""
+
+    kind = "runpod"
+    paid = True
+
+    async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
+                      confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
+        db = self.drv.rt.db
+        level_id = spec.owner.id  # RunPod estimates are per level until M9a-2 generalises them
         est = await estimate(db, level_id, confirm)
         if not est["ok"]:
             raise impl.ImplError(est["reason"])
@@ -506,11 +471,11 @@ class Remote:
         # (1) the name is saved before anything exists on RunPod
         await _set_ref(db, rid, ref, status="provisioning", started_at=_now(), price_per_hr=est["price_per_hr"],
                        cost_estimate=est["total"], budget_cap=est["budget"], deadman_deadline=deadline.isoformat(), cost_actual=0)  # fmt: skip
-        bus.publish("impl.changed", level_id=level_id, run_id=rid, status="provisioning")
-        self.line(rid, f"Starting a {est['gpu_name']} pod on RunPod ({est['cloud'].lower()} cloud, ${est['price_per_hr']:.2f}/hr, "
-                       f"at most {est['max_minutes']} min, at most ${est['total']:.2f}).")  # fmt: skip
+        self.drv.publish(spec.owner, rid, "provisioning")
+        self.drv.line(rid, f"Starting a {est['gpu_name']} pod on RunPod ({est['cloud'].lower()} cloud, ${est['price_per_hr']:.2f}/hr, "
+                           f"at most {est['max_minutes']} min, at most ${est['total']:.2f}).")  # fmt: skip
         env = {
-            "PUBLIC_KEY": runpod.public_key(self.home), "PP_DEADMAN": runpod.DEADMAN,
+            "PUBLIC_KEY": runpod.public_key(self.drv.home), "PP_DEADMAN": runpod.DEADMAN,
             "PP_DEADLINE": str(deadline.timestamp()), "PP_IDLE_S": str(runpod.IDLE_S), "PP_GRACE_S": str(runpod.GRACE_S),
         }  # fmt: skip
         async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
@@ -519,7 +484,7 @@ class Remote:
             pod_id = str(pod["id"])
             ref["pod_id"] = pod_id
             await _set_ref(db, rid, ref)
-            self.line(rid, f"Pod {pod_id} created; waiting for it to boot…")
+            self.drv.line(rid, f"Pod {pod_id} created; waiting for it to boot…")
             for _ in range(240):
                 if stop.is_set():
                     raise asyncio.CancelledError
@@ -536,8 +501,8 @@ class Remote:
         host, port, user = ssh
         ref["target"] = {"host": host, "port": port, "user": user, "remote_dir": runpod.remote_dir(pod_id)}
         await _set_ref(db, rid, ref, status="running")
-        bus.publish("impl.changed", level_id=level_id, run_id=rid, status="running")
-        t = _target(self.home, ref)
+        self.drv.publish(spec.owner, rid, "running")
+        t = self.target(ref)
         for i in range(60):  # sshd inside the pod may come up a little after RUNNING
             try:
                 await remote.touch_heartbeat(t)
@@ -546,157 +511,23 @@ class Remote:
                 if i == 59:
                     raise
                 await asyncio.sleep(3)
-        self.line(rid, f"Connected to the pod ({host}:{port}).")
-        return pod_id, t
+        self.drv.line(rid, f"Connected to the pod ({host}:{port}).")
+        return t
 
-    # -- follow (also after a restart) ---------------------------------------------------------------
-    async def follow(self, rid: str) -> str:
-        db = self.rt.db
-        with db.read() as c:
-            run = impl.run_row(c, rid)
-            ref = _j(
-                c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()[0], {}
-            )
-            price = c.execute(
-                "SELECT price_per_hr, started_at FROM impl_runs WHERE id = ?", (rid,)
-            ).fetchone()
-        stop = self.stops.setdefault(rid, asyncio.Event())
-        t = _target(self.home, ref)
-        rdir = self.home / "runs" / rid
-        rdir.mkdir(parents=True, exist_ok=True)
-        logp = rdir / "log.txt"
-        offset = int(ref.get("offset", 0))
-        partial = ""
-        last_tb = 0.0
-        stop_sent = False
-        lost_since: float | None = None
-        loop = asyncio.get_running_loop()
-        while True:
-            if stop.is_set() and not stop_sent:
-                with contextlib.suppress(remote.RemoteError):
-                    await remote.stop_run(t, rid)
-                    stop_sent = True
-                    self.line(rid, "Stopping…")
-            try:
-                if ref["kind"] == "runpod":
-                    await remote.touch_heartbeat(t)
-                p = await remote.poll(t, rid, offset)
-                if lost_since is not None:
-                    self.line(rid, "Reconnected.")
-                    lost_since = None
-            except remote.RemoteError as e:
-                if lost_since is None:
-                    lost_since = loop.time()
-                    self.line(rid, f"Lost the connection ({e}). The run keeps going there; retrying…")
-                if stop.is_set() and loop.time() - lost_since > 30:
-                    return await self._end(rid, run, t, ref, {"returncode": None, "cancelled": True, "seconds": 0},
-                                           note=f"Couldn't reach {t.host} to stop the run.")  # fmt: skip
-                if ref["kind"] == "runpod" and self._past_deadline(ref):
-                    return await self._end(rid, run, t, ref, {"returncode": None, "timed_out": True, "seconds": 0},
-                                           note="The pod reached its deadline.")  # fmt: skip
-                await asyncio.sleep(min(30.0, 3 + (loop.time() - lost_since) / 4))
-                continue
-            if p.text:
-                with logp.open("a", encoding="utf-8") as f:
-                    f.write(p.text)
-                chunk = partial + p.text
-                lines = chunk.split("\n")
-                partial = lines.pop()
-                for ln in lines:
-                    self.mgr._line(rid, "run_id", ln)
-            offset = p.size
-            if run["kind"] == "train" and loop.time() - last_tb > TB_SYNC_S:
-                last_tb = loop.time()
-                await self._pull_tb(t, rid, run)
-            if ref["kind"] == "runpod" and price and price[0]:
-                cost = runpod.cost_of(
-                    float(price[0]),
-                    datetime.fromisoformat(price[1].replace("Z", "+00:00")),
-                    datetime.now(UTC),
-                )
-                async with db.write() as c:
-                    c.execute("UPDATE impl_runs SET cost_actual = ? WHERE id = ?", (cost, rid))
-                if cost >= float(ref.get("budget") or 1e9) and not stop.is_set():
-                    self.line(rid, f"This run reached its ${ref['budget']:.2f} budget: stopping it.")
-                    stop.set()
-            if p.state is not None:
-                if partial:
-                    self.mgr._line(rid, "run_id", partial)
-                return await self._end(rid, run, t, ref, p.state)
-            if not p.alive and p.state is None and offset > 0:
-                # the wrapper is gone without a state file (host rebooted?)
-                await asyncio.sleep(3)
-                p2 = await remote.poll(t, rid, offset)
-                if p2.state is None and not p2.alive:
-                    return await self._end(rid, run, t, ref, {"returncode": None, "seconds": 0},
-                                           note=f"The run stopped on {t.host} without finishing (was the host restarted?).")  # fmt: skip
-            async with db.write() as c:
-                ref["offset"] = offset
-                c.execute("UPDATE impl_runs SET remote_ref_json = ? WHERE id = ?", (json.dumps(ref), rid))
-            if stop.is_set():
-                await asyncio.sleep(POLL_S)
-            else:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), POLL_S)
+    async def ready(self, rid: str, t: remote.Target) -> None:
+        await remote.touch_heartbeat(t)
+        await remote.ensure_uv(t, lambda s: self.drv.line(rid, s))
 
-    def _past_deadline(self, ref: dict[str, Any]) -> bool:
-        d = ref.get("deadline")
-        return isinstance(d, str) and datetime.now(UTC) > datetime.fromisoformat(d)
+    async def heartbeat(self, t: remote.Target) -> None:
+        await remote.touch_heartbeat(t)
 
-    async def _pull_tb(self, t: remote.Target, rid: str, run: dict[str, Any]) -> None:
-        if not run.get("tb_logdir"):
-            return
-        dst = Path(run["tb_logdir"])
-        dst.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(remote.RemoteError):
-            await remote.pull(t, rid, "tb/", dst)
+    def past_deadline(self, ref: dict[str, Any]) -> bool:
+        d = _ts(ref.get("deadline"))
+        return d is not None and datetime.now(UTC) > d
 
-    async def _end(
-        self,
-        rid: str,
-        run: dict[str, Any],
-        t: remote.Target,
-        ref: dict[str, Any],
-        state: dict[str, Any],
-        note: str | None = None,
-    ) -> str:
-        db, bus = self.rt.db, self.rt.bus
-        rep = None
-        if state.get("returncode") is not None or state.get("cancelled") or state.get("timed_out"):
-            with contextlib.suppress(remote.RemoteError, OSError, ValueError):
-                if await remote.pull(t, rid, "report.json", self.home / "runs" / rid / "report.json"):
-                    rep = json.loads((self.home / "runs" / rid / "report.json").read_text())
-            await self._pull_tb(t, rid, run)
-        if state.get("missing"):
-            note = note or f"The run's folder is gone from {t.host}."
-        if note:
-            self.line(rid, note)
-        rc = state.get("returncode")
-        r = proc.ProcResult(
-            returncode=rc if isinstance(rc, int) else -1,
-            timed_out=bool(state.get("timed_out")),
-            cancelled=bool(state.get("cancelled"))
-            or (self.stops.get(rid) is not None and self.stops[rid].is_set()),
-            seconds=float(state.get("seconds") or 0),
-        )
-        status = await impl.finish_run(db, rid, r, rep)
-        if note and status == "failed":
-            async with db.write() as c:
-                c.execute(
-                    "UPDATE impl_runs SET result_json = json_set(result_json, '$.error', ?) WHERE id = ?",
-                    (note, rid),
-                )
-        if run["kind"] == "tests":
-            await self.mgr.award_if_passed(run["level_id"], r, rep)
-        if ref["kind"] == "runpod":
-            await self._teardown(rid)
-        self.mgr._flush_now()
-        bus.publish("impl.changed", level_id=run["level_id"], run_id=rid, status=status)
-        return status
-
-    async def _teardown(self, rid: str) -> None:
-        """(3) Terminate the pod; record what it cost."""
-        db = self.rt.db
+    async def release(self, rid: str) -> None:
+        """(3) Terminate the pod; record what it cost (to when billing stopped)."""
+        db = self.drv.rt.db
         with db.read() as c:
             row = c.execute(
                 "SELECT remote_ref_json, price_per_hr, started_at FROM impl_runs WHERE id = ?", (rid,)
@@ -709,71 +540,31 @@ class Remote:
                     async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
                         await cl.terminate(pod_id)
                     ref["terminated"] = _now()
-                    self.line(rid, f"Pod {pod_id} terminated.")
+                    self.drv.line(rid, f"Pod {pod_id} terminated.")
                     break
                 except runpod.RunPodError as e:
                     if i == 2:
-                        self.line(rid, f"Couldn't terminate pod {pod_id} ({e}). It stops itself by {ref.get('deadline')}, "
-                                       "and PaperPath retries at its next start.")  # fmt: skip
+                        self.drv.line(rid, f"Couldn't terminate pod {pod_id} ({e}). It stops itself by {ref.get('deadline')}, "
+                                           "and PaperPath retries at its next start.")  # fmt: skip
                     await asyncio.sleep(2)
-        cost = 0.0
-        if row[1] and row[2]:
-            cost = runpod.cost_of(
-                float(row[1]), datetime.fromisoformat(row[2].replace("Z", "+00:00")), datetime.now(UTC)
-            )
+        cost = run_cost(float(row[1]), row[2], ref) if row[1] and row[2] else 0.0
         async with db.write() as c:
             prev = c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()
             billed = _j(prev[0], {}).get("billed")
             if not billed and pod_id:
-                add_spend(c, cost)
+                add_spend(c, RUNPOD_ID, cost)
                 ref["billed"] = cost
             c.execute(
                 "UPDATE impl_runs SET remote_ref_json = ?, cost_actual = ? WHERE id = ?",
                 (json.dumps(ref), cost, rid),
             )
 
-    # -- stop, reattach, orphans ------------------------------------------------------------------------
-    def stop(self, rid: str) -> bool:
-        ev = self.stops.get(rid)
-        if ev is None:
-            return False
-        ev.set()
-        return True
-
-    async def reattach(self) -> int:
-        """At start: follow remote runs that were going; tear down pods caught mid-provisioning."""
-        with self.rt.db.read() as c:
-            rows = c.execute(
-                "SELECT r.id, r.status, r.remote_ref_json, w.id FROM impl_runs r JOIN impl_workspaces w ON w.id = r.workspace_id "
-                "WHERE r.status IN ('queued','provisioning','running') AND r.runner_id != 'local'"
-            ).fetchall()
-        n = 0
-        for rid, _status, refj, ws in rows:
-            ref = _j(refj, {})
-            if ref.get("started") and ref.get("target"):
-                self.mgr.tasks[f"ws:{ws}"] = asyncio.create_task(self._reattached(rid))
-                n += 1
-            else:
-                async with self.rt.db.write() as c:
-                    c.execute("UPDATE impl_runs SET status = 'failed', ended_at = ?, result_json = ? WHERE id = ?",
-                              (_now(), json.dumps({"error": "Interrupted while it was being set up.", "tests": []}), rid))  # fmt: skip
-                if ref.get("kind") == "runpod":
-                    await self._teardown(rid)
-        return n
-
-    async def _reattached(self, rid: str) -> None:
-        self.line(rid, "Reattached after PaperPath restarted.")
-        try:
-            await self.follow(rid)
-        except Exception:
-            log.warning("reattach %s failed", rid, exc_info=True)
-
-    async def sweep_orphans(self) -> dict[str, Any]:
+    async def orphans(self) -> dict[str, Any]:
         """(4) Terminate `paperpath-*` pods that no live run owns. Recorded on the RunPod runner for the notice."""
         key = secrets.get_secret(SECRET_RUNPOD)
         if not key:
             return {"checked": False, "terminated": []}
-        with self.rt.db.read() as c:
+        with self.drv.rt.db.read() as c:
             live = {
                 _j(r[0], {}).get("name")
                 for r in c.execute("SELECT remote_ref_json FROM impl_runs WHERE runner_id = ? AND status IN ('queued','provisioning','running')", (RUNPOD_ID,))
@@ -792,12 +583,289 @@ class Remote:
         except runpod.RunPodError as e:
             return {"checked": False, "error": str(e), "terminated": done}
         res = {"checked": True, "terminated": done, "at": _now()}
-        async with self.rt.db.write() as c:
+        async with self.drv.rt.db.write() as c:
             r = c.execute("SELECT config_json FROM runners WHERE id = ?", (RUNPOD_ID,)).fetchone()
             if r:
                 cfg = _j(r[0], {})
                 cfg["last_sweep"] = res
                 _save_config(c, RUNPOD_ID, cfg)
-        if done:
-            self.rt.bus.publish("compute.changed", orphans=len(done))
+        return res
+
+
+Backend = SshBackend  # the detached interface; LocalBackend only answers detached/paid
+
+
+class Remote:
+    """The driver for detached runs (one instance, in Manager.remote): acquire → install → push → start →
+    follow → pull → finish → release, for any backend and any owner. Every way a run ends goes through
+    `finish`, so the owner's hook (award points; from M9a-2, the journal) always runs."""
+
+    def __init__(self, mgr: impl.Manager) -> None:
+        self.mgr = mgr
+        self.stops: dict[str, asyncio.Event] = {}
+        self.backends: dict[str, Any] = {
+            "local": LocalBackend(),
+            "ssh": SshBackend(self),
+            "runpod": RunpodBackend(self),
+        }
+
+    @property
+    def rt(self) -> Any:
+        return self.mgr.rt
+
+    @property
+    def home(self) -> Path:
+        return self.mgr.home
+
+    def backend(self, kind: str) -> Any:
+        b = self.backends.get(kind)
+        if b is None:
+            raise RunnerError(f"Runs on {kind} aren't supported.", 409)
+        return b
+
+    def line(self, rid: str, s: str) -> None:
+        p = self.home / "runs" / rid / "log.txt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(s + "\n")
+        self.mgr._line(rid, "run_id", s)
+
+    def publish(self, owner: base.Owner, rid: str, status: str) -> None:
+        self.rt.bus.publish("impl.changed", **owner.fields, run_id=rid, status=status)
+
+    # -- start --------------------------------------------------------------------------------------
+    async def run(self, rid: str, owner: base.Owner, runner: dict[str, Any], confirm: dict[str, Any] | None,
+                  build: Callable[[sqlite3.Connection], base.RunSpec]) -> str:  # fmt: skip
+        db = self.rt.db
+        be = self.backend(runner["kind"])
+        stop = self.stops.setdefault(rid, asyncio.Event())
+        ref: dict[str, Any] = {"kind": runner["kind"], "runner_id": runner["id"], "run_id": rid}
+        try:
+            with db.read() as c:
+                spec = build(c)
+            rdir = self.home / "runs" / rid
+            spec.materialise(rdir)
+            t = await be.acquire(rid, spec, runner, ref, confirm or {}, stop)
+            if stop.is_set():
+                raise asyncio.CancelledError
+            await be.install(rid, t, spec)
+            env = {**spec.env, **await be.env(t, spec)}
+            if spec.dataset:
+                (rdir / "dataset.json").write_text(json.dumps(await be.push_dataset(t, rid, spec.dataset)))
+            if spec.entry and not (rdir / spec.entry).exists():
+                raise impl.ImplError(f"There's no {spec.entry} in this workspace to run.")
+            cmd, _ = spec.resolve(be.python(spec))
+            (rdir / "run.json").write_text(json.dumps(remote.run_json(cmd, env, spec.timeout_s, None)))
+            await be.push(t, rdir, rid)
+            if stop.is_set():
+                raise asyncio.CancelledError
+            await be.start(t, rid, spec)
+            ref["started"] = True
+            ref["command_started"] = _now()
+            async with db.write() as c:
+                c.execute(
+                    "UPDATE impl_runs SET remote_ref_json = ?, cmd_json = ? WHERE id = ?",
+                    (json.dumps(ref), json.dumps(cmd), rid),
+                )
+            self.line(rid, f"Running on {t.host}. You can close PaperPath: the run keeps going there.")
+            return await self.follow(rid)
+        except (asyncio.CancelledError, remote.RemoteError, runpod.RunPodError, impl.ImplError, OSError) as e:
+            if isinstance(e, asyncio.CancelledError) and self.mgr.closing and not stop.is_set():
+                raise  # PaperPath is closing: the run stays live and is reattached (or torn down) at the next start
+            cancelled = isinstance(e, asyncio.CancelledError) or stop.is_set()
+            return await self.finish(
+                rid, owner, None, None, error="Stopped." if cancelled else str(e), cancelled=cancelled
+            )
+        finally:
+            self.stops.pop(rid, None)
+
+    # -- follow (also after a restart) ---------------------------------------------------------------
+    async def follow(self, rid: str) -> str:
+        db = self.rt.db
+        with db.read() as c:
+            run = impl.run_row(c, rid)
+            ref = _j(
+                c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()[0], {}
+            )
+        be = self.backend(ref["kind"])
+        owner = base.Owner.of_run(run)
+        stop = self.stops.setdefault(rid, asyncio.Event())
+        t = be.target(ref)
+        rdir = self.home / "runs" / rid
+        rdir.mkdir(parents=True, exist_ok=True)
+        logp = rdir / "log.txt"
+        offset = int(ref.get("offset", 0))
+        partial = ""
+        last_tb = 0.0
+        stop_sent = False
+        lost_since: float | None = None
+        loop = asyncio.get_running_loop()
+        while True:
+            if stop.is_set() and not stop_sent:
+                with contextlib.suppress(remote.RemoteError):
+                    await be.signal_stop(t, rid)
+                    stop_sent = True
+                    self.line(rid, "Stopping…")
+            try:
+                await be.heartbeat(t)
+                p = await be.poll(t, rid, offset)
+                if lost_since is not None:
+                    self.line(rid, "Reconnected.")
+                    lost_since = None
+            except remote.RemoteError as e:
+                if lost_since is None:
+                    lost_since = loop.time()
+                    self.line(rid, f"Lost the connection ({e}). The run keeps going there; retrying…")
+                if stop.is_set() and loop.time() - lost_since > 30:
+                    return await self._end(rid, run, owner, be, t, ref, {"returncode": None, "cancelled": True, "seconds": 0},
+                                           note=f"Couldn't reach {t.host} to stop the run.")  # fmt: skip
+                if be.past_deadline(ref):
+                    return await self._end(rid, run, owner, be, t, ref, {"returncode": None, "timed_out": True, "seconds": 0},
+                                           note="The pod reached its deadline.")  # fmt: skip
+                await asyncio.sleep(min(30.0, 3 + (loop.time() - lost_since) / 4))
+                continue
+            if p.text:
+                with logp.open("a", encoding="utf-8") as f:
+                    f.write(p.text)
+                chunk = partial + p.text
+                lines = chunk.split("\n")
+                partial = lines.pop()
+                for ln in lines:
+                    self.mgr._line(rid, "run_id", ln)
+            offset = p.size
+            if run["kind"] == "train" and loop.time() - last_tb > TB_SYNC_S:
+                last_tb = loop.time()
+                await self._pull_tb(be, t, rid, run)
+            if be.paid and run.get("price_per_hr") and run.get("started_at"):
+                cost = run_cost(float(run["price_per_hr"]), run["started_at"], ref)
+                async with db.write() as c:
+                    c.execute("UPDATE impl_runs SET cost_actual = ? WHERE id = ?", (cost, rid))
+                if cost >= float(ref.get("budget") or 1e9) and not stop.is_set():
+                    self.line(rid, f"This run reached its ${ref['budget']:.2f} budget: stopping it.")
+                    stop.set()
+            if p.state is not None:
+                if partial:
+                    self.mgr._line(rid, "run_id", partial)
+                return await self._end(rid, run, owner, be, t, ref, p.state)
+            if not p.alive and p.state is None and offset > 0:
+                # the wrapper is gone without a state file (host rebooted?)
+                await asyncio.sleep(3)
+                p2 = await be.poll(t, rid, offset)
+                if p2.state is None and not p2.alive:
+                    return await self._end(rid, run, owner, be, t, ref, {"returncode": None, "seconds": 0},
+                                           note=f"The run stopped on {t.host} without finishing (was the host restarted?).")  # fmt: skip
+            async with db.write() as c:
+                ref["offset"] = offset
+                c.execute("UPDATE impl_runs SET remote_ref_json = ? WHERE id = ?", (json.dumps(ref), rid))
+            if stop.is_set():
+                await asyncio.sleep(POLL_S)
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), POLL_S)
+
+    async def _pull_tb(self, be: Any, t: remote.Target, rid: str, run: dict[str, Any]) -> None:
+        if not run.get("tb_logdir"):
+            return
+        dst = Path(run["tb_logdir"])
+        dst.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(remote.RemoteError):
+            await be.pull(t, rid, "tb/", dst)
+
+    async def _end(self, rid: str, run: dict[str, Any], owner: base.Owner, be: Any, t: remote.Target, ref: dict[str, Any],
+                   state: dict[str, Any], note: str | None = None) -> str:  # fmt: skip
+        rep = None
+        if state.get("returncode") is not None or state.get("cancelled") or state.get("timed_out"):
+            with contextlib.suppress(remote.RemoteError, OSError, ValueError):
+                if await be.pull(t, rid, "report.json", self.home / "runs" / rid / "report.json"):
+                    rep = json.loads((self.home / "runs" / rid / "report.json").read_text())
+            await self._pull_tb(be, t, rid, run)
+        if state.get("missing"):
+            note = note or f"The run's folder is gone from {t.host}."
+        if note:
+            self.line(rid, note)
+        if state.get("seconds"):  # how long the command ran: billing stopped soon after (run_cost)
+            ref["ran_s"] = float(state["seconds"])
+            await _set_ref(self.rt.db, rid, ref)
+        rc = state.get("returncode")
+        r = proc.ProcResult(
+            returncode=rc if isinstance(rc, int) else -1,
+            timed_out=bool(state.get("timed_out")),
+            cancelled=bool(state.get("cancelled"))
+            or (self.stops.get(rid) is not None and self.stops[rid].is_set()),
+            seconds=float(state.get("seconds") or 0),
+        )
+        return await self.finish(rid, owner, r, rep, error=note, kind=run["kind"])
+
+    async def finish(self, rid: str, owner: base.Owner, r: proc.ProcResult | None, rep: dict[str, Any] | None, *,
+                     error: str | None = None, cancelled: bool = False, kind: str | None = None) -> str:  # fmt: skip
+        """Every end of a detached run: success, failure while setting up, stop, interruption, reattach."""
+        db = self.rt.db
+        if r is None:
+            status = "cancelled" if cancelled else "failed"
+            if error:
+                self.line(rid, error)
+            async with db.write() as c:
+                c.execute(
+                    "UPDATE impl_runs SET status = ?, result_json = ?, ended_at = ? WHERE id = ? AND status IN ('queued','provisioning','running')",
+                    (status, json.dumps({"error": (error or "")[:1000], "tests": []}), _now(), rid),
+                )
+        else:
+            status = await impl.finish_run(db, rid, r, rep)
+            if error and status == "failed":
+                async with db.write() as c:
+                    c.execute(
+                        "UPDATE impl_runs SET result_json = json_set(result_json, '$.error', ?) WHERE id = ?",
+                        (error, rid),
+                    )
+        with db.read() as c:
+            row = c.execute("SELECT runner_id, kind FROM impl_runs WHERE id = ?", (rid,)).fetchone()
+            rkind = c.execute("SELECT kind FROM runners WHERE id = ?", (row[0],)).fetchone() if row else None
+        await self.mgr.owner_finished(owner, kind or (row[1] if row else None), r, rep)
+        if rkind:
+            await self.backend(rkind[0]).release(rid)
+        self.mgr._flush_now()
+        self.publish(owner, rid, status)
+        return status
+
+    # -- stop, reattach, orphans ------------------------------------------------------------------------
+    def stop(self, rid: str) -> bool:
+        ev = self.stops.get(rid)
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+    async def reattach(self) -> int:
+        """At start: follow remote runs that were going; finish (and release) runs caught mid-setup."""
+        with self.rt.db.read() as c:
+            rows = c.execute(
+                "SELECT r.id FROM impl_runs r LEFT JOIN runners rn ON rn.id = r.runner_id "
+                "WHERE r.status IN ('queued','provisioning','running') AND coalesce(rn.kind, '') != 'local'"
+            ).fetchall()
+            runs = [(impl.run_row(c, r[0]), _j(c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (r[0],)).fetchone()[0], {}))
+                    for r in rows]  # fmt: skip
+        n = 0
+        for run, ref in runs:
+            owner = base.Owner.of_run(run)
+            if ref.get("started") and ref.get("target"):
+                self.mgr.tasks[owner.busy_key] = asyncio.create_task(self._reattached(run["id"]))
+                n += 1
+            else:
+                await self.finish(
+                    run["id"], owner, None, None, error="Interrupted while it was being set up."
+                )
+        return n
+
+    async def _reattached(self, rid: str) -> None:
+        self.line(rid, "Reattached after PaperPath restarted.")
+        try:
+            await self.follow(rid)
+        except Exception:
+            log.warning("reattach %s failed", rid, exc_info=True)
+
+    async def sweep_orphans(self) -> dict[str, Any]:
+        """Leftover paid machines no live run owns (RunPod today; Modal in M9a-3)."""
+        res: dict[str, Any] = await self.backends["runpod"].orphans()
+        if res.get("terminated"):
+            self.rt.bus.publish("compute.changed", orphans=len(res["terminated"]))
         return res

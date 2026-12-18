@@ -630,7 +630,7 @@ class Runners(SQLModel, table=True):
 class ImplRuns(SQLModel, table=True):
     __tablename__ = "impl_runs"
     id: str = Field(primary_key=True)
-    workspace_id: str
+    workspace_id: str | None = Field(default=None)
     runner_id: str
     level: int | None = Field(default=None)
     status: str
@@ -651,11 +651,11 @@ class ImplRuns(SQLModel, table=True):
     price_per_hr: float | None = Field(default=None)
 
 
-class SpendLedger(SQLModel, table=True):
-    __tablename__ = "spend_ledger"
+class Spend(SQLModel, table=True):
+    __tablename__ = "spend"
     month: str = Field(primary_key=True)
-    runpod_usd: float
-    cap_usd: float | None = Field(default=None)
+    provider: str = Field(primary_key=True)
+    usd: float
 
 # --- 07_habit ----------------------------------------------------------------------------------
 

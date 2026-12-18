@@ -155,8 +155,8 @@ async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
     with rt.db.read() as c:
         rows = c.execute(
             "SELECT r.id, l.level, l.title, p.title, n.id, n.path_id, rn.name, rn.kind FROM impl_runs r "
-            "JOIN impl_levels l ON l.id = r.level_id JOIN impl_exercises e ON e.id = l.exercise_id "
-            "JOIN path_nodes n ON n.id = e.path_node_id LEFT JOIN papers p ON p.id = n.paper_id "
+            "LEFT JOIN impl_levels l ON l.id = r.level_id LEFT JOIN impl_exercises e ON e.id = l.exercise_id "
+            "LEFT JOIN path_nodes n ON n.id = e.path_node_id LEFT JOIN papers p ON p.id = n.paper_id "
             "LEFT JOIN runners rn ON rn.id = r.runner_id WHERE r.kind IN ('tests','train') "
             "ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
             (limit,),
@@ -172,5 +172,6 @@ async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
                 "seconds": res.get("seconds"), "passed": res.get("passed"), "total": res.get("total"),
                 "cost_actual": run["cost_actual"], "cost_estimate": run["cost_estimate"], "remote": run["remote"],
             })  # fmt: skip
-        spent = remote_runs.month_spent(c)
-    return {"runs": out, "month_spent": spent}
+        spent = remote_runs.spent_by_provider(c)
+    # month_spent (RunPod) stays for the current page; `spent` is per provider (docs/phases/M9a.md §9.1)
+    return {"runs": out, "month_spent": spent["runpod"], "spent": spent}

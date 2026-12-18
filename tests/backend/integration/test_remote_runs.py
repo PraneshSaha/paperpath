@@ -221,6 +221,7 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     assert all(p["status"] == "TERMINATED" for p in calls["pods"])
     runs = client.get("/api/runs").json()
     assert runs["month_spent"] > 0 and runs["runs"][0]["runner_kind"] == "runpod"
+    assert runs["spent"] == {"runpod": runs["month_spent"]}  # per provider (M9a-1)
 
     # the monthly cap refuses a run that could cross it
     client.put("/api/runners/runpod", json={"monthly_cap": 0.05})

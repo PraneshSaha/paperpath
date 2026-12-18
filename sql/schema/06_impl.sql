@@ -47,15 +47,18 @@ CREATE TABLE impl_levels (
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE impl_runs (
-  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES impl_workspaces(id) ON DELETE CASCADE,
+CREATE TABLE "impl_runs" (
+  id TEXT PRIMARY KEY, workspace_id TEXT REFERENCES impl_workspaces(id) ON DELETE CASCADE,
   runner_id TEXT NOT NULL REFERENCES runners(id) ON DELETE RESTRICT,   -- runners with runs are archived, not deleted
-  level INTEGER, status TEXT NOT NULL,     -- queued|provisioning|running|succeeded|failed|cancelled
+  level INTEGER, status TEXT NOT NULL,     -- queued|provisioning|running|succeeded|failed|cancelled|timed_out
   cmd_json TEXT, log_path TEXT, tb_logdir TEXT, result_json TEXT,
   cost_estimate REAL, cost_actual REAL, budget_cap REAL,
-  remote_ref_json TEXT,                    -- pod id + name tag, written BEFORE provisioning (orphan sweep)
-  deadman_deadline TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT
-, level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE, kind TEXT, price_per_hr REAL);
+  remote_ref_json TEXT,                    -- where it runs; a paid machine's handle is written BEFORE it exists
+  deadman_deadline TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+  level_id TEXT REFERENCES impl_levels(id) ON DELETE CASCADE,
+  kind TEXT,                               -- tests | train | validate (experiments: command, M9a-2)
+  price_per_hr REAL
+);
 
 CREATE TABLE impl_workspaces (            -- user code lives ON DISK only (workspaces/<id>/)
   id TEXT PRIMARY KEY, exercise_id TEXT NOT NULL REFERENCES impl_exercises(id) ON DELETE CASCADE,
@@ -67,7 +70,12 @@ CREATE TABLE runners (                    -- kind: local | ssh | runpod; secrets
   is_default INTEGER NOT NULL DEFAULT 0, is_archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );
 
-CREATE TABLE spend_ledger (month TEXT PRIMARY KEY, runpod_usd REAL NOT NULL DEFAULT 0, cap_usd REAL);
+CREATE TABLE spend (
+  month TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  usd REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (month, provider)
+);
 
 CREATE INDEX ix_dataset_subsets_dataset_id ON dataset_subsets(dataset_id);
 
