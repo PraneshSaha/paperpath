@@ -281,6 +281,145 @@ the user approves first (§9.8).
 2. M9a-2: journal backend + tests → screens → headed scenario → commit.
 3. M9a-3: Modal backend + fake + tests → screens → headed scenario → commit → the user runs the smoke
    script.
+4. M9a-4 (§9.10): plan → Fable review → interactive mock → backend + tests → screens → scenario → commit
+   → the user runs the two smoke scripts.
+
+## 9.10 M9a-4: choose the machine (GPU and CPU) per experiment; cheaper Modal; RunPod for experiments
+Asked by the user on 2026-12-18, after M9a-3: "when starting an experiment we should be able to select the
+gpu as needed", "also include cpu options". Facts checked live that day (RunPod with the user's key; Modal's
+pricing page and docs).
+
+### 9.10.1 What's wrong today
+- An experiment has only a runner. Its GPU comes from the provider default in Compute; the confirmation
+  can change the GPU for one run but forgets it. There's no CPU or memory choice anywhere.
+- Modal: every sandbox *reserves* 2 cores and 8 GiB, and Modal bills max(request, use) at the sandbox
+  (non-preemptible, 3x) rate, now confirmed. That adds ~$0.47/hr to every run: a T4 shows as $1.01/hr
+  against its $0.54. Modal's sandbox minimum is 0.125 core and 128 MiB.
+- RunPod runs exercises only; experiments can't use it. RunPod also offers CPU-only pods.
+
+### 9.10.2 The machine
+- **One `Machine` value**, saved per experiment (migration 0013: `experiments.machine_json`, NULL means
+  "the provider's defaults from Compute"):
+  - Modal: `{gpu: "" | "T4" | … , cpu: cores, memory_gib}`.
+    - GPUs: CPU only, T4, L4, A10, L40S, A100 40 GB, A100 80 GB, RTX PRO 6000, H100, H200, B200, B300.
+      Count is 1.
+    - CPU cores: 0.5, 1, 2, 4, 8, 16. Memory: 1, 2, 4, 8, 16, 32, 64 GiB.
+    - Default: 2 cores, 8 GiB.
+  - RunPod: `{kind: "gpu", gpu_id, count 1–8, cloud}` or `{kind: "cpu", cpu_id, vcpu}`.
+    - CPU pods take a type from `GET /v2/catalog/cpus` and a vCPU count, a power of two from 2 to 32.
+      Memory follows the type (2, 4 or 8 GB per vCPU). Price is `securePerVcpu` × vCPUs.
+    - Secure cloud only: the catalogue gives no community price.
+- **Where you choose it:**
+  - One shared `MachinePicker` component.
+  - In the Start experiment drawer, a new "Where it runs" section: runner, plus the picker for a paid
+    runner.
+  - On the experiment's Run card: a one-line summary and a Change button, which opens the same picker.
+  - In the paid confirmation drawer, preset from the experiment. A change there is saved to the
+    experiment ("used for the next runs too"), so there is one source of truth.
+  - Exercises keep the provider defaults, with the same picker in the confirmation, not saved per level.
+- **Compute:** Modal gains default CPU cores and memory. Each provider card shows its GPU and CPU options
+  with prices.
+
+### 9.10.3 Modal: reserve little, cap at the choice
+- `Sandbox.create(cpu=(request, cores), memory=(request, memory_gib*1024))`: the request is small (CPU only:
+  ⅛ core, 1 GiB; GPU runs: at least 1 core and half the memory, §9.10.7 item 7) and the limit is the choice. Modal bills max(request, use), so what you pay follows what the run uses.
+- The estimate still bills the **limits** for the whole run (the worst case), so "At most" never
+  understates.
+- The rate line splits the two parts: "T4 $0.54/hr + CPU and memory up to $0.47/hr (2 cores, 8 GiB)".
+- GPU sandboxes' CPU and memory are also priced at the sandbox 3x rate. Modal's docs say GPU sandboxes can
+  be preempted, so the real rate may be lower; 3x errs high.
+- Tests: the create call's request is below its limit; the estimate equals the limits × time; the split
+  adds up.
+
+### 9.10.4 RunPod for experiments
+- The same pod lifecycle as exercises: `stopAt`, `terminateOnExit`, the dead-man switch, the install-id
+  name and the sweep.
+  - GPU pods: as today.
+  - CPU pods: `cpu: {id, vcpuCount}` instead of `gpu`. `disk` stays within vCPUs ×
+    `maxContainerDiskGbPerVcpu`.
+- The CPU catalogue's price unit isn't stated. It's taken as per vCPU per hour, as the pod's `cost` is.
+  The live smoke check (§9.10.6) reads the created pod's `cost` and fails if it differs from the estimate.
+- The estimate is recomputed on the server from the experiment's machine. The confirmation carries the
+  machine, and the run is refused if the machine or the total changed.
+
+### 9.10.5 Not changed
+Level 3 datasets stay on RunPod GPU pods only. Local and SSH have no machine choice. There are no
+multi-GPU Modal runs.
+
+### 9.10.6 Tests and acceptance
+- Unit:
+  - machine validation: Modal's sets, GPU ids from the tables, RunPod vCPU a power of two within the
+    type's min and max, Secure only for CPU pods;
+  - the estimate from the machine (Modal split; RunPod GPU × count; CPU per vCPU);
+  - Modal create keyword values;
+  - a RunPod CPU pod body has `cpu`, no `gpu`, and its disk within the cap.
+- Integration (fakes):
+  - an experiment on Modal with a chosen machine, which the create call receives;
+  - an experiment on RunPod, as a GPU pod and as a CPU pod (the fake RunPod gains `/catalog/cpus` and
+    CPU pods);
+  - the machine changed after the confirmation → refused;
+  - NULL machine → Compute defaults;
+  - the chosen machine persists across reloads.
+- Headed scenario section: pick a machine in Start experiment; change it on the Run card; the
+  confirmation shows the split; run on both fakes.
+- Live checks, run by the user:
+  - `modal_smoke.py` gains a check that a sandbox with request < limit runs.
+  - A new `scripts/runpod_smoke.py` starts one CPU pod (2 vCPUs, about $0.06/hr) for a minute: create,
+    run, stop, terminate, and `cost` against the estimate.
+
+### 9.10.7 Fable review (13 findings, all taken)
+1. **The monthly cap ignores the committed cost of live runs.** This is pre-existing, in M6 and M9a-3.
+   - Today `month_spent` adds live runs' cost so far, and the cap is checked later, in `acquire`.
+   - Fix: count `max(cost_estimate, cost_actual)` for queued, provisioning and running runs.
+   - Check the cap inside the write transaction that inserts the run.
+   - Test: two starts in quick succession can't pass the cap together.
+   - Done first, as its own commit.
+2. **The budget silently shortened a run.** `plan_run` caps the hours at budget ÷ price, while the drawer
+   showed the full time limit.
+   - Fix: when the budget buys less than limit + setup, the drawer says "stops after N min: your per-run
+     limit".
+   - Start is allowed, but the shortened time is the one shown and confirmed.
+   - Test it.
+3. **The confirmation must match the machine exactly.** The total alone isn't enough: a cheaper machine
+   changed in another tab would pass.
+   - `start_*_run` resolves the machine, with NULL becoming concrete defaults, inside its write
+     transaction.
+   - It requires equality with `confirm.machine` and stores the resolved machine on the run.
+4. **Run-time code reads only the run's snapshot.**
+   - `remote_ref_json` carries the full machine; `start`, reattach, `release`, `RemoteStatus` and journal
+     entries all use it.
+   - Change is disabled while a run is live ("used from the next run").
+   - Test: edit mid-run, restart, reattach.
+5. **The machine is stored per provider**, as `{"modal": {…}, "runpod": {…}}`.
+   - Switching the runner shows that provider's saved machine, or its defaults, labelled as defaults.
+   - It is validated against the current runner when estimating.
+6. **RunPod's real price is checked at run time.**
+   - After create, the pod's hourly cost is compared with the estimate. If it's higher, the pod is
+     terminated and the run refused.
+   - The field name is confirmed live first; the fake's `cost` is a guess.
+7. **The Modal request for GPU runs is at least 1 core and half the chosen memory**, so the loader isn't
+   starved while the GPU bills.
+   - CPU-only runs keep the tiny request (⅛ core, 1 GiB).
+   - Exit 137 → "ran out of memory: choose more memory".
+   - The smoke check allocates above the request.
+8. **CPU pods use a CPU image** (python3 and sshd) **and a disk within the type's cap.**
+   - `runpod_smoke.py` also proves SSH, and that `stopAt` and the dead-man end a CPU pod.
+9. **One estimate path, not forks.**
+   - `estimate_for(owner, provider, machine)` with a per-provider rate function, used by both the drawer
+     and `acquire`; the old RunPod-only estimate route is retired.
+   - One `EXPERIMENT_KINDS` list.
+   - No hard-coded "2 cores, 8 GiB" anywhere.
+   - `plan_run` messages say "machine", not "GPU".
+10. **Every Modal GPU id is checked offline** through the installed SDK's GPU parsing. Combinations Modal
+    refuses are rejected at validation, not at start.
+11. **Modal costs are labelled "at most $X"**, the worst case kept for the cap, with the usage-page link.
+    PaperPath can't see Modal's actual bill per run.
+12. **Estimates never write.** A machine changed in the confirmation is saved only when you press Start;
+    Cancel leaves the experiment as it was. Exercises never save. Test both.
+13. **Fakes and tests:**
+    - FakeModal takes cpu/memory and rejects a request above its limit or below the minimums.
+    - Fake RunPod requires exactly one of gpu/cpu, a power-of-two vCPU count, and gains `/catalog/cpus`.
+    - Test: experiments whose runner is the default RunPod still demand confirmation.
 
 ## §R Review log
 **2026-12-18, Fable** (read-only, against the code). 39 findings; all taken:
