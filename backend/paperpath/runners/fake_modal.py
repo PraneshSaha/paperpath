@@ -144,6 +144,13 @@ class FakeModal:
             raise ModalError(message(NotFoundError()))
         install = s.tags.get("paperpath", "")
         subprocess.run([a.replace(VOL, str(self._vol(install))) for a in argv], timeout=30, check=False)
+        # like Modal: a command that ends the main process ends the sandbox, and the exec stream attached to
+        # it is cut, which the SDK raises as a connection error (found by the live smoke run, M9a-3)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            if s.proc.poll() is not None:
+                raise ModalError(message(ConnectionError("stream terminated")))
+            time.sleep(0.05)
 
     def terminate(self, sandbox_id: str) -> None:
         CALLS.append({"op": "terminate", "id": sandbox_id})

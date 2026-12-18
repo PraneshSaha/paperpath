@@ -923,8 +923,7 @@ class ModalBackend:
         self.stop_at.setdefault(rid, time.monotonic())
         sid = await self._sid(t)
         if sid:
-            await self.call(self.cl().exec, sid,
-                            ["sh", "-c", f"kill -TERM $(cat {modal_client.VOL}/runs/{remote.check_run(rid)}/wrapper.pid)"])  # fmt: skip
+            await self.call(modal_client.signal, self.cl(), sid, modal_client.stop_argv(rid))
 
     async def pull(self, t: ModalHandle, rid: str, rel: str, dst: Path, max_mb: int | None = None) -> bool:
         """(7) From the Volume: one file, or a folder (files over max_mb stay there and are listed)."""

@@ -13,12 +13,16 @@ how its errors read.
 from __future__ import annotations
 
 import contextlib
+import logging
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from paperpath.runners import envs, remote
+
+log = logging.getLogger(__name__)
 
 APP = "paperpath"
 VOL = "/pp/vol"  # where the install's Volume is mounted in a sandbox
@@ -104,7 +108,30 @@ def mapped() -> Iterator[None]:
     except ModalError:
         raise
     except Exception as e:  # SDK errors only reach the learner as sentences (Fable 38)
+        log.info("Modal SDK error: %s", type(e).__name__)  # the class, never the text, for diagnosis
         raise ModalError(message(e)) from None
+
+
+def stop_argv(rid: str) -> list[str]:
+    """SIGTERM to a run's wrapper (its pid file is on the Volume): the wrapper stops the command, writes
+    state.json and exits, which ends the sandbox."""
+    return ["sh", "-c", f"kill -TERM $(cat {VOL}/runs/{remote.check_run(rid)}/wrapper.pid)"]
+
+
+def signal(cl: Adapter, sandbox_id: str, argv: list[str], wait_s: float = 20.0) -> None:
+    """Run a command that may end the sandbox, like Stop's SIGTERM to the wrapper (the main process). Modal
+    cuts the exec stream when the sandbox ends under it and the SDK raises that as a connection error: if
+    the sandbox then ends within wait_s, the signal was delivered. Found by the live smoke run (M9a-3)."""
+    try:
+        cl.exec(sandbox_id, argv)
+    except ModalError:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < wait_s:
+            with contextlib.suppress(ModalError):
+                if cl.poll(sandbox_id) is not None:
+                    return
+            time.sleep(0.5)
+        raise
 
 
 @dataclass

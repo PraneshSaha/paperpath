@@ -210,6 +210,11 @@ def test_modal_experiment_outputs_stop_reattach_and_deadline(client, world, fake
     res = _wait_end(client, rid, 60)
     assert res["status"] == "cancelled" and time.time() - t0 < 30, (res["status"], res["log"][-8:])
     assert not _alive()
+    # the kill ends the sandbox under the exec stream (Modal then raises a connection error): that counts as
+    # delivered, said once, never re-sent (found by the live smoke run)
+    assert "Stopping…" in res["log"] and sum(c["op"] == "exec" for c in fake_modal.CALLS) == 1, res["log"][
+        -6:
+    ]
 
     mgr = _rt(client).parts["impl"]
     portal = client.portal if hasattr(client, "portal") else None

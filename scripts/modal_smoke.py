@@ -122,6 +122,10 @@ def wait_state(cl: ModalClient, install: str, rid: str, limit: float) -> dict | 
 
 
 def main() -> int:
+    import logging  # SDK error class names (never their text) show up here, for diagnosis
+
+    logging.basicConfig(level=logging.WARNING, format="  (%(message)s)")
+    logging.getLogger("paperpath.runners.modal_client").setLevel(logging.INFO)
     tid, sec = token()
     install = secrets.token_hex(6)  # throwaway: never your PaperPath's install id
     other = secrets.token_hex(6)
@@ -173,7 +177,7 @@ def main() -> int:
             str([x.id for x in found]),
         )
         t0 = time.time()
-        fresh.exec(sid2, ["sh", "-c", f"kill -TERM $(cat {VOL}/runs/{rid2}/wrapper.pid)"])
+        modal_client.signal(fresh, sid2, modal_client.stop_argv(rid2))  # what Stop in PaperPath does
         st2 = wait_state(fresh, install, rid2, 45)
         check("stop: SIGTERM → state 'cancelled' within 30 s", bool(st2) and st2.get("cancelled") and time.time() - t0 < 45,
               f"{json.dumps(st2)} after {time.time() - t0:.0f} s")  # fmt: skip
