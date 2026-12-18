@@ -245,7 +245,8 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
           <div className="flex gap-2">
             {opts.length ? (
               <select id="rp-gpu" value={v.gpu_id} onChange={(e) => setDraft({ ...draft, gpu_id: e.target.value })} className="min-w-0 flex-1">
-                {opts.map((g) => (
+                {/* only GPUs this cloud offers (the drawer lists the same), plus the one already chosen */}
+                {opts.filter((g) => (v.cloud === "SECURE" ? g.secure : g.community) != null || g.id === v.gpu_id).map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name} · {g.memory ?? "?"} GB · {money(v.cloud === "SECURE" ? g.secure : g.community)}/h
                   </option>

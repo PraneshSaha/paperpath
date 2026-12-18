@@ -40,6 +40,12 @@ GPUS: list[dict[str, Any]] = [
         "memory": 24,
         "price": {"secure": 0.69, "community": 0.34},
     },
+    {  # like the live catalogue: a cloud that doesn't offer a GPU reports a price of 0
+        "id": "NVIDIA GeForce RTX 3070",
+        "name": "RTX 3070",
+        "memory": 8,
+        "price": {"secure": 0, "community": 0.13},
+    },
     {
         "id": "NVIDIA A100 80GB PCIe",
         "name": "A100 80GB",

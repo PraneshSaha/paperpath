@@ -195,6 +195,9 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     ).json()
     assert s["has_key"] and "rp_fake_test_key" not in json.dumps(s)
     assert client.post("/api/runners/runpod/test").json()["ok"]
+    # a GPU a cloud doesn't offer (price 0 in the live catalogue) is never priced at $0 for it
+    g3070 = next(g for g in client.get("/api/runners/runpod/gpus").json()["gpus"] if g["name"] == "RTX 3070")
+    assert g3070["secure"] is None and g3070["community"] == 0.13
 
     lid = _ready_level(client, world)
     client.put(f"/api/impl/levels/{lid}/runner", json={"runner_id": "runpod"})

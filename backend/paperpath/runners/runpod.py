@@ -275,7 +275,8 @@ class Client:
             price = g.get("price") or {}
             out.append({
                 "id": g.get("id"), "name": g.get("name") or g.get("id"), "memory": g.get("memory"),
-                "secure": price.get("secure"), "community": price.get("community"),
+                # the live catalogue reports 0 for a cloud that doesn't offer the GPU: not offered, not free
+                "secure": price.get("secure") or None, "community": price.get("community") or None,
                 "max_secure": (g.get("maxCount") or {}).get("secure"),
                 "max_community": (g.get("maxCount") or {}).get("community"),
                 "availability": g.get("availability"),
