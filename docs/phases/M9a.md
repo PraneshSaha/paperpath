@@ -1,0 +1,275 @@
+# M9a: runner interface, research journal, Modal
+
+Part of the M7–M10 plan (docs/phases/M7.md). The user's requests this phase answers:
+- "Support Modal as a compute resource."
+- "Per-paper experiments folders (one can span several papers) … and result notes: a running research
+  journal that cuts across papers, to look back on." Notebooks are M9b; agents are M10.
+
+Process: reviewed by Fable before any code (§R, all findings taken); every screen is an interactive mock
+the user approves first (§9.8).
+
+**Split** (Fable 34): three parts, each committed and tested before the next.
+- **M9a-1**: the runner interface, the per-provider ledger, the cost fix, the `impl_runs` rebuild. No new UI.
+- **M9a-2**: experiments and the journal, on Local and SSH. The user-visible value; needs no Modal, and
+  proves the owner-neutral interface before Modal is built on it.
+- **M9a-3**: Modal, for exercises and experiments, gated by a live smoke test the user runs.
+
+## 9.0 What exists today (read from the code)
+- **Dispatch**: `impl.Manager.start_run` (`services/impl.py:889`; the local/remote branch at `:915`, the
+  RunPod-only confirmation gate at `:905`). Local runs in `Manager._run` through a pipe
+  (`runners/proc.py:95`), is killed at shutdown (`impl.py:1028`) and swept at boot (`impl.py:1040`).
+  Remote runs go to `remote_runs.Remote.run` (`services/remote_runs.py:375`), which branches on
+  `ssh` / `runpod` in `run`, `_setup`, `follow`, `_end`, `_teardown`, `reattach`; RunPod is also
+  hard-coded at `:66`, `:136`, `:177`, `:456`, `:581`, `:594`, `:611`, `:691`.
+- **Tied to exercises**: runs read an exercise level (`impl._ctx`, tests, dataset spec, env hash), write
+  `impl_runs` (`workspace_id` NOT NULL), key tasks and `busy()` by workspace (`impl.py:874`, `:916`), award
+  points in `_end` (`remote_runs.py:689`); `reattach` (`:747`) and `/runs` (`api/runners.py:157`)
+  inner-join through workspaces, levels and path nodes; the Runs page links every row to a path node.
+- **Detached remote runs**: a wrapper (`runners/remote.py:30-95`) runs the command, writes `log.txt`,
+  `state.json`, `report.json`; it keeps going when PaperPath closes and is reattached at the next start;
+  RunPod adds the dead-man (`runpod.py:40-100`), teardown, and `sweep_orphans` by pod name.
+- **Money**: `spend_ledger(month, runpod_usd, cap_usd)`; the enforced cap is `runners.config_json.
+  monthly_cap` (`cap_usd` is written, never read). `_teardown` charges price × (now − start)
+  (`remote_runs.py:719`): a run reattached days after its pod died is charged for the days.
+- **Modal SDK facts** (from the `modal==1.6.4` wheel source, the latest stable on PyPI 2026-12-18):
+  - `Client.from_credentials(token_id, token_secret)`; `Client.hello()` verifies a token.
+  - `Sandbox.create(*cmd, app=, name=, tags=, image=, gpu=, cpu=, memory=, timeout=, idle_timeout=,
+    volumes=, workdir=, client=)`; `timeout` default 300 s, at most 24 h. Tags are set atomically at
+    creation. `Sandbox.list(app_id=, tags=, client=)` filters by tags; `Sandbox.from_id`;
+    `Sandbox.from_name` needs a deployed app (not used). `sb.poll()`, `sb.terminate()`, `sb.exec()`.
+  - When a sandbox's main process exits, the sandbox ends and its filesystem with it.
+  - Volumes: `Volume.from_name(..., create_if_missing=True)`, `batch_upload` (before any sandbox),
+    `listdir`, `read_file` (after the sandbox has ended); writes inside a sandbox are committed every few
+    seconds and at termination.
+  - `Image.debian_slim(...).pip_install(...)`, `Image.add_local_dir`; builds are cached by content.
+  - No pricing API: per-second rates are a dated table (§9.6).
+
+## 9.1 M9a-1: the runner interface (refactor; no behaviour change)
+- **`runners/base.py`**:
+  - `Owner`: `level(level_id, workspace_id)` or `experiment(experiment_id)`. Hooks per owner:
+    `busy_key` (`level:<ws>` / `exp:<id>`), `on_finish(run, status)` (level → award points;
+    experiment → link the run to its journal, M9a-2), and the event to publish.
+  - `RunSpec`: run id, owner, the run directory's source (a snapshot function, §9.2), the command with
+    `{python}` and `{run}` placeholders (Fable 9), env, requirements (hash + packages), timeout, an
+    optional dataset spec, whether the pytest plugin is injected.
+  - `Backend`, one per kind (`local`, `ssh`, `runpod`, later `modal`):
+    - `detached: bool` (local: no; ssh, runpod, modal: yes). Closing PaperPath leaves detached runs live;
+      local runs are killed and swept at boot, as today (Fable 8).
+    - `estimate(spec, choice) -> Estimate | None`; None means free. **The confirmation gate becomes
+      "estimate is not None and no confirmed total ≥ the recomputed one"** (Fable 6); tested per backend.
+    - `prepare(spec, log)`: anything before a remote machine exists (Modal: the image build, §9.4).
+    - `acquire(run, spec, est, log) -> Session`; `install(session, spec, log)` (env on the target);
+      `push(session, run_dir)`; `start(session)`. A backend may push before acquire (Modal); the driver
+      calls the steps in the order the backend declares (Fable 2).
+    - `python(session)`, `device(session)` (Fable 9).
+    - `poll(session) -> Poll` (state, new log lines, provider end time if known); `sync(session)`
+      (TensorBoard every 30 s, Fable 10); `pull(session, run_dir, cap)`; `stop(session)` (signal, wait for
+      state, then pull; terminate only as the fallback, Fable 18); `release(session)`.
+    - `reattach(ref) -> Session | None`; `orphans(is_live) -> list[ref]`, where `is_live` is a function, so
+      M9b sessions can own machines without a run (Fable 32).
+    - Acquire/release without `start` is allowed (M9b notebook sessions).
+  - **One driver, `Runs`**: prepare → acquire → install → push → start → follow (poll, sync, deadline,
+    live cost) → pull → `finish(run, status)` → release. **Every exit goes through `finish`**: success,
+    failure during setup, stop, boot-time interruption, reattach failure (Fable 11). `finish` calls the
+    owner's hook.
+- **Compatibility** (Fable 7): `Manager.remote` stays as a facade (`reattach`, `sweep_orphans`, `stop`),
+  as do `Manager.closing` and the `ws:<id>` task key for levels. Existing tests pass unchanged except
+  the lines named here, if any turn out to be needed: `tests/backend/integration/test_remote_runs.py:132-138`.
+- **Call sites moved to the owner** (Fable 5): `remote_runs.py:747` and `api/runners.py:157` become LEFT
+  JOINs; `impl.py:874`, `:916` key by owner; `remote_runs.py:689` → `finish`; `RUN_COLS` (`impl.py:544`);
+  `frontend/src/routes/runs/Runs.tsx:53` links by owner.
+- **Validation** (`run_pytest`, `val-` ids, `impl.py:606`) goes through `LocalBackend` too (one function
+  per step).
+- **Cost to when billing stopped** (Fable 16): cost = rate × (min(now, deadline, provider end time,
+  start + the wrapper's reported seconds + setup) − start), in the driver, for RunPod now and Modal later.
+  Test: "PaperPath closed for longer than the deadline" charges at most the deadline.
+- **`impl_runs` rebuild** (Fable 4, 13), in `0011_runs_owner.sql`:
+  - `workspace_id` nullable, new `experiment_id`, **no CHECK** (enforced in code), no FK yet (the
+    `experiments` table comes in M9a-2's migration, which adds `REFERENCES experiments(id) ON DELETE SET
+    NULL` via a second rebuild-free path: experiments are soft-deleted, so the FK never fires; the column is
+    added here as a plain TEXT and the index `ix_impl_runs_experiment_id` created).
+  - Explicit column lists, `INSERT … SELECT … ORDER BY rowid`, all four existing indexes recreated
+    (including the partial `ix_impl_runs_live`), inside the migration transaction; nothing references
+    `impl_runs` today, so the DROP is safe.
+  - Also: `tests/perf/generate.py:624`, `tests/perf/registry.py:336`, the `kind` comment, the `runners`
+    comment (`sql/schema/06_impl.sql:65`).
+- **Ledger per provider** (Fable 14, 15): `spend(month, provider, usd, PRIMARY KEY (month, provider))`,
+  copied from `runpod_usd`; `cap_usd` dropped (caps stay in runner config). `month_spent(c, provider)` and
+  `add_spend(c, provider, usd)`; the live sum filters by the provider's runner. Readers updated:
+  `remote_runs.py:205, 244, 250-260, 288`, `api/runners.py:170`, `Runs.tsx:29`, `schema_dump.py:66`,
+  `models.py`, `test_remote_runs.py:223`. `/runs` returns `spent: {provider: usd}` and keeps `month_spent`
+  (RunPod) for the existing test.
+- **Tests**: the existing local, SSH, RunPod and reattach suites; a driver test for both modes (detached
+  and not); the confirmation gate per backend; the cost-cap test above; the migration keeps every row,
+  order and index.
+
+## 9.2 M9a-2: experiments and the journal (Local and SSH)
+- **Terms** (Fable 32): a bank item of kind `experiment` is an **experiment idea**; a row in
+  `experiments` is an **experiment**.
+- **Tables** (`0012_journal.sql`, domain `09_journal`):
+  - `experiments(id, title, hypothesis, status, command, timeout_s, runner_id → runners ON DELETE SET
+    NULL, created_at, updated_at, deleted_at)`. No CHECK on `status` (`planned | running | done |
+    dropped` in code). The folder is derived from the id (validated like `workspace_dir`), not stored
+    (Fable 24).
+  - `experiment_papers(experiment_id, paper_id)`, `experiment_items(experiment_id, item_id)`.
+  - `journal_entries(id, experiment_id NULL, paper_id NULL, kind, body_md, run_id NULL → impl_runs ON
+    DELETE SET NULL, created_at, updated_at)`; indexes `(experiment_id, created_at)`, `(created_at)`; no
+    CHECK on `kind` (M10 adds agent entries). A `run` entry stores only `run_id` and the learner's note;
+    runner, time, cost, status and the log tail are read live from `impl_runs` and the run log (Fable 31).
+  - Every FK with a leading index and an ON DELETE clause.
+- **The folder**: `~/.paperpath/experiments/<id>/`, made with `main.py` and `requirements.txt`.
+  - The editor opens text files (`.py .txt .md .json .yaml .toml .cfg .sh .csv`, ≤ 1 MB; `.ipynb` added in
+    M9b). Other files are listed, not opened.
+  - **Snapshot for a run** (Fable 12): the tree minus `runs/`, `outputs/`, dot-directories and
+    `__pycache__`, at most 50 MB in total (refused with a sentence otherwise), into the run directory; no
+    pytest plugin. The snapshot (code, `requirements.txt`, command) is kept under `runs/<run id>/code/`,
+    so a result can always show what produced it (Fable 29).
+  - **Outputs**: files the run writes to `outputs/` come back into `runs/<run id>/outputs/`, at most
+    200 MB; larger files are listed as left on the runner. Pull order: report → outputs → TensorBoard.
+  - "Open folder": a server-side `open <dir>` on the path derived from the validated id; macOS only;
+    never a client-supplied path (Fable 33).
+  - Removing an experiment soft-deletes it, refuses while a run is live, and moves the folder aside
+    (`<dir>.trash-<stamp>`); the message shows that path (§9.7).
+- **Environment** (Fable 21, 26): `requirements.txt` goes through `envs.normalise` and the existing
+  allowlist review (`EnvConfirm`); lines it drops (`-…`, URLs, paths) are shown in the UI, not silently
+  lost; `pytest` is always added. A run on a remote runner doesn't need the env installed locally first.
+  Experiments' env hashes count as in use for Clean up (`impl.py:1283`, `:1297`, `:1309`).
+- **Not in M9a** (stated): secrets in runs (runs get the scrubbed env; no `HF_TOKEN`); datasets for
+  experiments (remote disks are ephemeral, so a run downloads its own data each time); TensorBoard for
+  experiments; RunPod for experiments (until the outputs and grace rule is settled for pods).
+- **Runner per experiment**: the shared runner menu and confirmation are generalised from
+  `RunnerPicker` / `RunpodConfirmDrawer` (now level-bound) to take an owner; estimate and choice
+  endpoints per owner (Fable 25).
+- **When a run ends**, `finish` adds a `run` entry to the experiment's journal; the learner writes what it
+  shows under it.
+- **Where experiments start**: Questions → **Start experiment** (now enabled; title, hypothesis and papers
+  from the idea; the idea moves open → exploring only); the Journal page → **New experiment**. (Pass 4's
+  entry point waits, Fable 35.)
+- **The Journal page** (`/journal`, nav after Questions): a timeline across experiments, grouped by day;
+  filters by experiment and kind (note / run); a free note can carry a paper; experiments listed with
+  status, papers and the last entry.
+- **The experiment page** (`/journal/$id`): header (title, status, papers, the idea it came from; Open
+  folder, Export Markdown), files and editor, Run (command, runner, time limit), runs, its entries and a
+  composer. Export is per experiment.
+- **Tests**: from an idea (links, status rule); the folder; the snapshot (exclusions, size cap); a local
+  run → a `run` entry whose cost and status are read live; outputs under `runs/<id>/outputs/` and the
+  cap; SSH run on the fake host; stop; removal (soft, folder moved aside, refused while running); Clean up
+  keeps experiment envs; the export contains the entries; dropped requirement lines reported.
+
+## 9.3 M9a-3: Modal
+- **A runner row** `id='modal', kind='modal'` like RunPod (Fable 6); settings in Preferences → Compute:
+  token id and secret (two keyring entries, write-only; "Save and test" calls `hello()` and names the
+  workspace), default GPU (CPU only, T4, L4, A10, L40S, A100-40GB, A100-80GB, H100; count 1 only, Fable
+  35), per-run budget, monthly cap.
+- **One client** (Fable 20): an adapter built from `Client.from_credentials`; every SDK call passes
+  `client=`; an offline test asserts it. `modal` is imported lazily, so the app starts without it.
+- **Install id** (Fable 22): a random id in settings; every sandbox is tagged
+  `{"paperpath": <install id>, "run": <run id>}` at creation and lives in the app `paperpath`.
+- **The run** (`ModalBackend`):
+  1. `prepare`: build the image (`debian_slim` + the run's packages, cached by env hash) as a visible
+     step: status `provisioning`, build output in the run log, before any sandbox exists (Fable 21).
+  2. `push` (before acquire): upload the run directory to the install's Volume
+     (`paperpath-<install id>`) at `runs/<run id>/` (Fable 1, 2).
+  3. `acquire`: `Sandbox.create("python", "/pp/wrapper.py", …, volumes={"/pp/vol": volume}, tags=…,
+     timeout=<deadline>, gpu=…, cpu=(2, 2), memory=(8192, 8192))`. Tags are the handle saved before
+     anything exists: teardown, reattach and the sweep find the sandbox by tag, never only by a stored id
+     (Fable 3). The sandbox id is saved too, once known.
+  4. The wrapper is the main process, working in `/pp/vol/runs/<run id>/`: its log, state, report and
+     outputs are on the Volume, so they survive the sandbox ending, and a closed laptop (Fable 1).
+     - `os.setsid()` in `try/except OSError` (Fable 17).
+     - The wrapper's own timeout is the sandbox timeout minus 2 minutes; if the sandbox ends with no
+       `state.json`, the run is `timed_out` (Fable 17).
+     - The exit code comes from `state.json`, not `poll()` (Fable 1).
+  5. `poll`: the log by offset from the Volume (a few seconds behind); `sb.poll()` for the end.
+  6. `stop`: `sb.exec("kill", "-TERM", <wrapper pid>)`, wait up to 30 s for `state.json`, pull, then
+     `terminate()` (Fable 18).
+  7. `pull`: from the Volume after the end (report → outputs (cap) → TensorBoard), then the run's folder on
+     the Volume is removed.
+  8. `release`: `terminate()` (a no-op if ended).
+- **No `idle_timeout`** for runs: with PaperPath closed nothing is "active", and a healthy run could be
+  killed. The hard `timeout` is the guarantee (records the decision M7's outline left open; Fable 21).
+- **Orphans** (Fable 22): `Sandbox.list(app_id, tags={"paperpath": <install id>})` minus live runs and
+  sessions; terminated, logged. Sandboxes tagged with another install id are listed in Compute, never
+  touched. RunPod gets the same install-id rule (pod names `paperpath-<install>-<run>`; old-style names
+  still recognised).
+- **Exercises on Modal**: tests and training for levels 1–2. Level 3 (datasets) is not offered on Modal in
+  M9a: the menu says why (Fable 27).
+- **Errors**: Modal SDK exceptions are mapped to sentences, like RunPod's, never echoed raw; the token is
+  covered by the logging-redaction test (Fable 38).
+- **Tests**:
+  - `FakeModal` implements the adapter with the real behaviours that matter (Fable 23): the main process
+    is a session leader; the sandbox's files are gone after it exits (only the Volume survives); a timeout
+    kill leaves no state; create blocks for a moment.
+  - Cases: a run end to end; refused over budget, over the cap, and without a confirmation; a changed
+    estimate at start; stop (signal, state, pull, terminate); PaperPath closed mid-run → reattach → finish;
+    closed past the deadline → `timed_out`, charged at most the deadline; the sweep (ours terminated,
+    another install's untouched); outputs over the cap.
+  - An offline test that imports `modal` and checks with `inspect.signature` every method and keyword the
+    adapter uses.
+  - **Acceptance gate**: a live smoke script the user runs with their own token (`scripts/modal_smoke.py`,
+    CPU only, cents): it creates, runs, reattaches, stops and sweeps, and prints pass/fail for each rule in
+    §9.7. Claude never runs it. M9a-3 isn't called done until it passes.
+
+## 9.4 Not changed
+- `envs.env_hash` stays a cache key (it includes the Mac's platform); it is not presented as describing
+  the remote environment (Fable 37).
+
+## 9.5 Data and migrations
+- M9a-1 `0011_runs_owner.sql`: the `impl_runs` rebuild; `spend` replaces `spend_ledger`.
+- M9a-2 `0012_journal.sql`: `experiments`, `experiment_papers`, `experiment_items`, `journal_entries`.
+- M9a-3: no tables (the Modal runner row is inserted on first save, like RunPod's).
+- After each: `db dump-schema`, `db gen-models`, `test_schema_guards`.
+
+## 9.6 Prices
+- One dated constant, `MODAL_RATES = {"as_of": "2026-12-18", …}`: per-second GPU rates from Modal's pricing
+  page, and the sandbox CPU and memory rates. The estimate uses the cpu/memory **limit** (request =
+  limit), since usage above the request is billed (Fable 19).
+- The drawer says "estimated from Modal's published rates of 18 Dec 2026", links to Modal's usage page,
+  and says what happens if PaperPath is closed (the run continues; the result is collected next time).
+- A test fails once `as_of` is older than 120 days, so the table is checked.
+
+## 9.7 Safety and money rules (stated and tested)
+- Nothing paid starts without a confirmation that showed at least the total the server recomputes.
+- Every Modal sandbox has a `timeout` at or below the run's deadline; every pod has the dead-man.
+- A run is never charged past its deadline or past when it ended.
+- A Modal token or RunPod key goes only to its own API; never logged, never returned.
+- The sweep touches only this install's sandboxes and pods.
+- Nothing is deleted recursively: removed experiments are moved aside.
+
+## 9.8 Screens to mock before coding (all three parts; one mock)
+1. Preferences → Compute: the Modal card; spending per provider.
+2. The paid-run confirmation, one drawer for RunPod and Modal (rate, longest run, at most, per-run limit,
+   this month, what happens if PaperPath is closed).
+3. Questions → Start experiment.
+4. The experiment page (files, Run, runs, entries).
+5. The Journal page.
+6. The Runs page: experiment and exercise runs, provider per run, spending per provider.
+
+## 9.9 Order of work
+1. M9a-1: refactor → existing tests green → ledger + cost fix + rebuild → commit.
+2. M9a-2: journal backend + tests → screens → headed scenario → commit.
+3. M9a-3: Modal backend + fake + tests → screens → headed scenario → commit → the user runs the smoke
+   script.
+
+## §R Review log
+**2026-12-18, Fable** (read-only, against the code). 39 findings; all taken:
+- Blockers: Modal files vanish when the main process exits → run dir on a Volume (1); push can't follow a
+  create that starts the command → push to the Volume first, the interface allows any order (2); a
+  sandbox id isn't known before creation → tags at creation are the handle (3); `ON DELETE SET NULL` vs
+  the CHECK → soft-delete, no CHECK (4); experiment runs fell out of reattach, `/runs`, busy, awards →
+  owner hooks and LEFT JOINs listed (5); the RunPod-only confirmation gate → per backend (6); tests pin
+  `Manager.remote`, `.closing`, `ws:` → kept as a facade (7).
+- Seams: local is not detached (8); `{python}` per backend (9); `sync` for TensorBoard (10); one `finish`
+  for every exit (11); experiments get their own snapshot (12).
+- Migration and ledger: rebuild specifics (13); no `spend_caps` (14); every reader listed (15); cost to
+  when billing stopped, also fixing RunPod (16).
+- Modal: `setsid` and timeout margin (17); stop pulls before terminate (18); estimate on limits, dated
+  rates (19); one client, no ambient credentials (20); image build as its own step; dropped requirement
+  lines shown; no idle timeout (21); sweep by install id (22); fake fidelity, signature test, live gate (23).
+- Gaps: experiment columns, derived folder (24); shared runner menu and drawer (25); envs for experiments
+  (26); datasets not on Modal in M9a (27); no secrets in M9a (28); output cap, code snapshot (29); no
+  TensorBoard for experiments (30); run entries read live (31); M9b/M10 room (32); Open folder, two keyring
+  entries, lazy import, trash path (33).
+- Scope: split into M9a-1/2/3 (34); cut `spend_caps`, multi-GPU on Modal, whole-journal export, the pass-4
+  entry, RunPod for experiments (35).
+- Nits: line numbers (36); env hash (37); redaction test (38); stale comments and copy (39).
