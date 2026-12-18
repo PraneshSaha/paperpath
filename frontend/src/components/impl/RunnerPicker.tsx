@@ -1,19 +1,40 @@
-/** Where an exercise runs (docs/phases/M6.md §1.1–1.3): the runner menu, the one-time upload notice for a
- * remote runner, the RunPod cost confirmation, and a remote run's status line. */
+/** Where an exercise runs (docs/phases/M6.md §1.1–1.3, M9a.md §9.3): the runner menu, the one-time upload
+ * notice for a remote runner, the paid-run confirmation (one drawer for RunPod and Modal, for exercises and
+ * experiments), and a remote run's status line. */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Server } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Level, Run, RunpodConfirm } from "../../lib/impl";
-import { minutes, money, runnerLabel, runners, useRunners, type Runner, type RunpodEstimate } from "../../lib/runners";
+import type { Level, PaidConfirm, Run } from "../../lib/impl";
+import {
+  isPaid,
+  minutes,
+  money,
+  PROVIDER_NAME,
+  runnerLabel,
+  runners,
+  useRunners,
+  type Gpu,
+  type ModalGpu,
+  type Owner,
+  type PaidEstimate,
+  type Provider,
+  type Runner,
+} from "../../lib/runners";
 import { Button } from "../ui/button";
 import { Callout } from "../ui/callout";
 import { Drawer } from "../ui/drawer";
 import { ErrorText, Field } from "../ui/field";
-import { MenuItem } from "../ui/menu";
-import { Menu } from "../ui/menu";
+import { Menu, MenuItem } from "../ui/menu";
 import { Toolbar } from "../ui/toolbar";
 import { useToast } from "../toast";
+
+/** Runners you can pick: archived ones never; a paid one once its key or token is saved. */
+export function usableRunners(list: Runner[] | undefined): Runner[] {
+  return (list ?? []).filter((r) => !r.is_archived && (!isPaid(r.kind) || r.has_key));
+}
+
+export const LEVEL3_MODAL = "Level 3 trains on a dataset, which doesn't go to Modal yet";
 
 export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }) {
   const qc = useQueryClient();
@@ -29,13 +50,13 @@ export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }
     },
     onError: (e) => toast(e instanceof Error ? e.message : String(e)),
   });
-  const list = (rq.data?.runners ?? []).filter((r) => r.kind !== "runpod" || rq.data?.runpod.has_key);
+  const list = usableRunners(rq.data?.runners);
   const pick = (r: Runner) => (r.kind === "local" ? choose.mutate(r.id) : setPending(r));
   return (
     <>
       <Menu
         label="Runner"
-        width={280}
+        width={300}
         trigger={
           <>
             <Server size={13} aria-hidden />
@@ -47,18 +68,35 @@ export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }
       >
         {(close) => (
           <>
-            {list.map((r) => (
-              <MenuItem
-                key={r.id}
-                onSelect={() => {
-                  close();
-                  if (r.id !== lv.runner.id) pick(r);
-                }}
-                hint={r.id === lv.runner.id ? "current" : r.is_default ? "default" : r.kind === "ssh" ? r.config.host : r.kind === "runpod" ? "pay per run" : undefined}
-              >
-                {runnerLabel(r)}
-              </MenuItem>
-            ))}
+            {list.map((r) => {
+              const blocked = r.kind === "modal" && lv.level === 3;
+              return (
+                <MenuItem
+                  key={r.id}
+                  disabled={blocked}
+                  title={blocked ? `${LEVEL3_MODAL}.` : undefined}
+                  onSelect={() => {
+                    close();
+                    if (r.id !== lv.runner.id) pick(r);
+                  }}
+                  hint={
+                    blocked
+                      ? "not for level 3"
+                      : r.id === lv.runner.id
+                        ? "current"
+                        : r.is_default
+                          ? "default"
+                          : r.kind === "ssh"
+                            ? r.config.host
+                            : isPaid(r.kind)
+                              ? "pay per run"
+                              : undefined
+                  }
+                >
+                  {runnerLabel(r)}
+                </MenuItem>
+              );
+            })}
             <div className="mt-1 border-t border-line pt-1.5 text-[12px] text-muted">
               <Link to="/preferences/compute" className="text-accent hover:underline">
                 Manage runners
@@ -84,15 +122,18 @@ export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }
           }
         >
           <div className="flex flex-col gap-3 text-[13.5px]" data-testid="runner-notice">
-            <p>Each run uploads to {pending.kind === "ssh" ? <code>{pending.config.host}</code> : "a rented RunPod machine"}:</p>
+            <p>
+              Each run uploads to{" "}
+              {pending.kind === "ssh" ? <code>{pending.config.host}</code> : pending.kind === "modal" ? "a Modal sandbox in your Modal account" : "a rented RunPod machine"}:
+            </p>
             <ul className="list-disc pl-5">
               <li>this exercise's files and its hidden tests,</li>
-              <li>the Python packages it needs (installed there once per environment),</li>
+              <li>the Python packages it needs ({pending.kind === "modal" ? "built into an image Modal keeps" : "installed there once per environment"}),</li>
               {lv.level === 3 && <li>the dataset subset you picked.</li>}
             </ul>
             <p className="text-muted">Nothing else: no API keys, notes or papers. Results, logs and TensorBoard files come back here.</p>
-            {pending.kind === "runpod" && (
-              <Callout tone="warn">Each RunPod run costs money. You'll see the price and the most it can cost before it starts.</Callout>
+            {isPaid(pending.kind) && (
+              <Callout tone="warn">Each {PROVIDER_NAME[pending.kind]} run costs money. You'll see the price and the most it can cost before it starts.</Callout>
             )}
             <ErrorText error={choose.error} />
           </div>
@@ -102,84 +143,125 @@ export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }
   );
 }
 
-/** The RunPod confirmation: live price, the longest the budget allows, the most it can cost, this month. */
-export function RunpodConfirmDrawer({ lv, kind, onClose, onConfirm, busy }: { lv: Level; kind: "tests" | "train"; onClose: () => void; onConfirm: (c: RunpodConfirm) => void; busy: boolean }) {
-  const [opt, setOpt] = useState<Partial<RunpodConfirm>>({});
-  const est = useMutation({ mutationFn: (b: Partial<RunpodConfirm>) => runners.estimate(lv.id, b) });
+const rate = (g: Gpu | ModalGpu, cloud: string | null): number | null => ("rate_hr" in g ? g.rate_hr : cloud === "COMMUNITY" ? g.community : g.secure);
+const longDate = (iso?: string) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "");
+
+/** The paid-run confirmation (docs/phases/M9a.md §9.8.2): one drawer for RunPod and Modal, for an exercise
+ * level or an experiment. Shows the rate, the longest run, the most it can cost, the per-run limit, this
+ * month, and what happens if PaperPath is closed. The server recomputes the total when the run starts. */
+export function PaidConfirmDrawer({
+  owner,
+  provider,
+  title,
+  onClose,
+  onConfirm,
+  busy,
+}: {
+  owner: Owner;
+  provider: Provider;
+  title: string;
+  onClose: () => void;
+  onConfirm: (c: PaidConfirm) => void;
+  busy: boolean;
+}) {
+  const [opt, setOpt] = useState<Partial<PaidConfirm>>({});
+  const est = useMutation({ mutationFn: (b: Partial<PaidConfirm>) => runners.estimate(owner, provider, b) });
   const { mutate } = est;
   useEffect(() => {
     mutate(opt);
   }, [mutate, opt]);
-  const e: RunpodEstimate | undefined = est.data;
-  const gpu = e?.gpus.find((g) => g.id === e.gpu_id);
+  const e: PaidEstimate | undefined = est.data;
+  const modal = provider === "modal";
+  const gpuName = e?.gpus.find((g) => g.id === e.gpu_id)?.name ?? e?.gpu_name;
   return (
     <Drawer
       open
       onOpenChange={(v) => !v && onClose()}
-      title={kind === "train" ? "Train on RunPod?" : "Run the tests on RunPod?"}
-      description="A pod is rented for this run and terminated when it ends."
+      title={title}
+      description={modal ? "A Modal sandbox runs it, billed per second, with a hard time limit Modal enforces." : "A pod is rented for this run and terminated when it ends."}
       footer={
         <Toolbar>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             variant="primary"
             disabled={!e || !e.ok || busy || est.isPending}
             onClick={() => e && onConfirm({ gpu_id: e.gpu_id, count: e.count, cloud: e.cloud, budget: e.budget, total: e.total })}
-            data-testid="runpod-confirm"
+            data-testid="paid-confirm"
           >
-            {e ? `Start · up to ${money(e.total)}` : "Start"}
-          </Button>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {e ? `Start · at most ${money(e.total)}` : "Start"}
           </Button>
         </Toolbar>
       }
     >
-      <div className="flex flex-col gap-3" data-testid="runpod-estimate">
-        {est.isPending && !e && <p className="text-[13px] text-muted">Getting RunPod's current prices…</p>}
+      <div className="flex flex-col gap-3" data-testid="paid-estimate">
+        {est.isPending && !e && <p className="text-[13px] text-muted">{modal ? "Working out the cost…" : "Getting RunPod's current prices…"}</p>}
         <ErrorText error={est.error} />
         {e && (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="GPU" htmlFor="rc-gpu">
-                <select id="rc-gpu" value={e.gpu_id} onChange={(x) => setOpt({ ...opt, gpu_id: x.target.value })}>
+              <Field label="GPU" htmlFor="pc-gpu">
+                <select id="pc-gpu" value={e.gpu_id} onChange={(x) => setOpt({ ...opt, gpu_id: x.target.value })} data-testid="pc-gpu">
                   {e.gpus
-                    .filter((g) => (e.cloud === "SECURE" ? g.secure : g.community))
+                    .filter((g) => rate(g, e.cloud) != null)
                     .map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.name} · {money(e.cloud === "SECURE" ? g.secure : g.community)}/h
+                        {g.name} · {money(rate(g, e.cloud))}/h
                       </option>
                     ))}
                 </select>
               </Field>
-              <Field label="Budget for this run (USD)" htmlFor="rc-budget">
-                <input id="rc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="rc-budget" />
-              </Field>
+              {!modal && (
+                <Field label="Budget for this run (USD)" htmlFor="pc-budget">
+                  <input id="pc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="pc-budget" />
+                </Field>
+              )}
             </div>
-            <dl className="kv" data-testid="runpod-numbers">
-              <dt>Price</dt>
+            <dl className="kv" data-testid="paid-numbers">
+              <dt>Rate</dt>
               <dd>
-                {money(e.price_per_hr)} per hour · {e.count} × {gpu?.name ?? e.gpu_name} · {e.cloud === "SECURE" ? "secure" : "community"} cloud
+                {modal && e.rate_s != null ? `$${e.rate_s.toFixed(5)}/s · ` : ""}
+                {money(e.price_per_hr)} per hour ·{" "}
+                {modal ? `${gpuName === "CPU only" ? "CPU only" : gpuName}, 2 CPU cores, 8 GiB` : `${e.count} × ${gpuName} · ${e.cloud === "SECURE" ? "secure" : "community"} cloud`}
               </dd>
               <dt>Longest run</dt>
-              <dd>{minutes(e.max_minutes)}, including about 15 min to start the pod and install packages</dd>
-              <dt>Most it can cost</dt>
               <dd>
-                <strong data-testid="runpod-total">{money(e.total)}</strong> — the pod is stopped and terminated before it costs more
+                {modal
+                  ? `${minutes(e.run_minutes ?? e.max_minutes)}, the time limit; Modal stops the sandbox ${minutes(Math.max(0, e.max_minutes - (e.run_minutes ?? e.max_minutes)))} after it at the latest`
+                  : `${minutes(e.max_minutes)}, including about 15 min to start the pod and install packages`}
               </dd>
+              <dt>At most</dt>
+              <dd>
+                <strong data-testid="paid-total">{money(e.total)}</strong>
+                {modal ? " (you pay only for the seconds it runs)" : " — the pod is stopped and terminated before it costs more"}
+              </dd>
+              <dt>Per-run limit</dt>
+              <dd>{money(e.budget)}</dd>
               <dt>This month</dt>
               <dd>
-                {money(e.month_spent)} spent of a {money(e.monthly_cap)} cap
+                {money(e.month_spent)} of {money(e.monthly_cap)} on {PROVIDER_NAME[provider]}
+              </dd>
+              <dt>If you close PaperPath</dt>
+              <dd>
+                {modal
+                  ? "The run carries on; its result is collected next time you open PaperPath. You're charged at most to its time limit."
+                  : "The pod shuts itself down after 15 minutes without PaperPath checking on it, and never later than its deadline."}
               </dd>
             </dl>
-            {!e.ok && e.reason && (
+            {!e.ok && e.reason ? (
               <Callout tone="bad" title="Can't start this run">
                 {e.reason}
               </Callout>
-            )}
-            <p className="text-[12.5px] text-muted">
-              If PaperPath stops checking on the pod (a crash, a closed laptop), the pod shuts itself down after 15 minutes, and never later than
-              the deadline above.
-            </p>
+            ) : modal ? (
+              <Callout tone="info">
+                Estimated from Modal's published rates of {longDate(e.rates_as_of)}; your actual bill is on{" "}
+                <a href="https://modal.com/settings/usage" target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                  Modal's usage page
+                </a>
+                .
+              </Callout>
+            ) : null}
           </>
         )}
       </div>
@@ -187,7 +269,7 @@ export function RunpodConfirmDrawer({ lv, kind, onClose, onConfirm, busy }: { lv
   );
 }
 
-/** "On gpu-box" / "RunPod · RTX A4000 · $0.12 so far · stops by 14:20" */
+/** "on gpu-box" / "RunPod · RTX A4000 · $0.12 so far · stops by 14:20" / "Modal · A10 · $0.02 so far" */
 export function RemoteStatus({ run }: { run: Run | null }) {
   const [, tick] = useState(0);
   const live = run?.status === "running" || run?.status === "provisioning";
@@ -201,12 +283,14 @@ export function RemoteStatus({ run }: { run: Run | null }) {
   if (r.kind === "ssh") return <span className="text-[12px] text-muted" data-testid="remote-status">on {r.host}</span>;
   const cost = run.cost_actual ?? null;
   const deadline = run.deadman_deadline ? new Date(run.deadman_deadline) : null;
+  const ended = r.kind === "modal" ? (r.terminated ? " · sandbox ended" : " · ending the sandbox…") : r.pod_id ? (r.terminated ? " · pod terminated" : " · terminating the pod…") : "";
   return (
     <span className="text-[12px] tabular-nums text-muted" data-testid="remote-status">
-      RunPod{r.gpu ? ` · ${r.gpu}` : ""}
+      {PROVIDER_NAME[r.kind]}
+      {r.gpu ? ` · ${r.gpu}` : ""}
       {cost != null ? ` · ${money(cost)}${live ? " so far" : ""}` : run.cost_estimate != null ? ` · up to ${money(run.cost_estimate)}` : ""}
       {live && deadline ? ` · stops by ${deadline.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
-      {!live && r.pod_id ? (r.terminated ? " · pod terminated" : " · terminating the pod…") : ""}
+      {!live ? ended : ""}
     </span>
   );
 }

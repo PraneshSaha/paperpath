@@ -56,13 +56,19 @@ def test_run_cost_after_closing_past_the_deadline_is_capped():
     capped = remote_runs.run_cost(2.0, _iso(T0), ref, now=T0 + timedelta(days=3))
     assert capped == runpod.cost_of(2.0, T0, T0 + timedelta(hours=1))
     assert capped < runpod.cost_of(2.0, T0, T0 + timedelta(days=3))
+    # a sandbox ends with its command: billed at most the ref's grace past it, not a pod's 10 minutes
+    ran = {"command_started": _iso(T0), "ran_s": 60, "grace_s": 60}
+    assert remote_runs.run_cost(3.6, _iso(T0), ran, now=T0 + timedelta(hours=1)) == runpod.cost_of(
+        3.6, T0, T0 + timedelta(seconds=120)
+    )
     # a clock that says "before it started" never yields a negative cost
     assert remote_runs.run_cost(2.0, _iso(T0), {}, now=T0 - timedelta(minutes=1)) >= 0
 
 
 def test_paid_backends_and_detached_ones():
     drv = remote_runs.Remote(SimpleNamespace(rt=None, home=None))  # type: ignore[arg-type]
-    assert [k for k, b in drv.backends.items() if b.paid] == ["runpod"]
-    assert {k for k, b in drv.backends.items() if b.detached} == {"ssh", "runpod"}
+    paid = [k for k, b in drv.backends.items() if b.paid]
+    assert paid == ["runpod", "modal"] and set(paid) == set(remote_runs.PROVIDERS)  # each has a spend row
+    assert {k for k, b in drv.backends.items() if b.detached} == {"ssh", "runpod", "modal"}
     with pytest.raises(remote_runs.RunnerError):
         drv.backend("nowhere")

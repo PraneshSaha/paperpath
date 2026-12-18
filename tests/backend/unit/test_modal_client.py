@@ -1,0 +1,168 @@
+"""M9a-3 (docs/phases/M9a.md §9.3): the Modal adapter, offline.
+
+- Every SDK method and keyword the adapter uses exists in the installed `modal` (inspect.signature).
+- Every SDK entry point gets the adapter's own client, never the ambient one from ~/.modal.toml.
+- The rates table is dated and gets re-checked; estimates use the sandbox's CPU and memory limits.
+- SDK errors reach the learner as sentences, never raw.
+"""
+
+from __future__ import annotations
+
+import inspect
+import sys
+import types
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from paperpath.runners import base, modal_client, runpod
+from paperpath.runners.modal_client import USES, ModalClient, ModalError, message
+
+
+def test_every_sdk_method_and_keyword_the_adapter_uses_exists():
+    import modal
+
+    for name, kws in USES.items():
+        cls, meth = name.split(".")
+        f = getattr(getattr(modal, cls), meth)
+        params = inspect.signature(f).parameters
+        for kw in kws:
+            assert kw in params, f"modal.{name} has no {kw!r} (installed modal {modal.__version__})"
+
+
+class _Rec:
+    """A stand-in `modal` module that records how each entry point was called."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        rec = self
+
+        class Obj:
+            object_id = "sb-1"
+            app_id = "ap-1"
+            name = "ws"
+
+            def __getattr__(self, n):
+                def f(*a, **kw):
+                    rec.calls.append((n, kw))
+                    if n in ("read_file",):
+                        return iter([b"x"])
+                    if n == "listdir":
+                        return []
+                    if n == "get_tags":
+                        return {}
+                    if n in ("poll",):
+                        return None
+                    if n == "batch_upload":
+                        return _CM()
+                    return Obj()
+
+                return f
+
+        class _CM:
+            def __enter__(self):
+                return Obj()
+
+            def __exit__(self, *a):
+                return False
+
+        def entry(qual):
+            def f(*a, **kw):
+                rec.calls.append((qual, kw))
+                if qual == "Sandbox.list":
+                    return iter([Obj()])
+                return Obj()
+
+            return f
+
+        self.client = Obj()
+        self.mod = types.SimpleNamespace(
+            Client=types.SimpleNamespace(from_credentials=lambda i, s: self.client),
+            App=types.SimpleNamespace(lookup=entry("App.lookup")),
+            Volume=types.SimpleNamespace(from_name=entry("Volume.from_name")),
+            Image=types.SimpleNamespace(debian_slim=entry("Image.debian_slim")),
+            Workspace=types.SimpleNamespace(from_context=entry("Workspace.from_context")),
+            Sandbox=types.SimpleNamespace(
+                create=entry("Sandbox.create"), list=entry("Sandbox.list"), from_id=entry("Sandbox.from_id")
+            ),
+        )
+
+
+def test_every_sdk_entry_point_gets_the_adapters_client(monkeypatch, tmp_path):
+    r = _Rec()
+    monkeypatch.setitem(sys.modules, "modal", r.mod)
+    a = ModalClient("ak-xxxxxxxx", "as-xxxxxxxx")
+    (tmp_path / "f.txt").write_text("x")
+    a.hello()
+    img = a.build_image(["numpy"])
+    a.upload("abc", tmp_path, "runs/run-0123456789ab")
+    a.create(
+        install="abc",
+        image=img,
+        args=["python"],
+        workdir="/pp/vol",
+        tags={"paperpath": "abc"},
+        timeout=60,
+        gpu=None,
+    )
+    a.find({"paperpath": "abc"})
+    a.poll("sb-1")
+    a.exec("sb-1", ["true"])
+    a.terminate("sb-1")
+    a.read("abc", "runs/x/log.txt")
+    a.listdir("abc", "runs/x/outputs")
+    entries = [(n, kw) for n, kw in r.calls if n in ("App.lookup", "Volume.from_name", "Sandbox.create",
+                                                      "Sandbox.list", "Sandbox.from_id", "Workspace.from_context")]  # fmt: skip
+    assert {n for n, _ in entries} == {"App.lookup", "Volume.from_name", "Sandbox.create", "Sandbox.list",
+                                       "Sandbox.from_id", "Workspace.from_context"}  # fmt: skip
+    assert all(kw.get("client") is r.client for _, kw in entries), [
+        n for n, kw in entries if kw.get("client") is not r.client
+    ]
+    create = next(kw for n, kw in r.calls if n == "Sandbox.create")
+    assert create["timeout"] == 60 and create["cpu"] == (
+        modal_client.CPU,
+        modal_client.CPU,
+    )  # request = limit
+    assert (
+        create["memory"] == (modal_client.MEMORY_MIB, modal_client.MEMORY_MIB)
+        and "idle_timeout" not in create
+    )
+    assert next(kw for n, kw in r.calls if n == "App.lookup")["create_if_missing"]
+
+
+def test_rates_are_dated_and_recent_and_estimates_bill_the_limits():
+    as_of = date.fromisoformat(modal_client.MODAL_RATES["as_of"])
+    assert (date.today() - as_of).days <= 120, "Modal's rates are over 120 days old: check modal.com/pricing"
+    r = modal_client.MODAL_RATES
+    assert modal_client.rate_per_s("") == pytest.approx(2 * r["cpu_core_s"] + 8 * r["mem_gib_s"])
+    assert modal_client.rate_per_s("A10") > modal_client.rate_per_s("T4") > modal_client.rate_per_s("")
+    with pytest.raises(ValueError):
+        modal_client.rate_per_s("A10G-fake")
+    # the money rule is shared with RunPod: a small margin, never past the budget
+    _price, max_h, total, why = runpod.plan_run(price_per_gpu=modal_client.rate_per_s("H100") * 3600, count=1,
+                                               run_timeout_s=3600, budget=1.0, month_spent=0, monthly_cap=50,
+                                               setup_s=modal_client.MARGIN_S)  # fmt: skip
+    assert total <= 1.0 and max_h < (3600 + modal_client.MARGIN_S) / 3600 and why is None
+
+
+def test_sdk_errors_read_as_sentences():
+    def err(name):
+        return type(name, (Exception,), {})("grpc: raw internal text 0xdeadbeef")
+
+    for name, want in [("AuthError", "token"), ("ResourceExhaustedError", "out of that GPU"),
+                       ("NotFoundError", "couldn't find"), ("ConnectionError", "reach Modal"),
+                       ("InvalidError", "refused"), ("Weird", "Modal returned an error")]:  # fmt: skip
+        m = message(err(name))
+        assert want in m and "0xdeadbeef" not in m
+    with pytest.raises(ModalError) as e, modal_client.mapped():
+        raise err("AuthError")
+    assert "token" in str(e.value) and "deadbeef" not in str(e.value)
+
+
+def test_install_id_is_stable_and_only_this_installs_pods_are_ours(tmp_path: Path):
+    a = base.install_id(tmp_path)
+    assert a == base.install_id(tmp_path) and len(a) == 12
+    name = runpod.pod_name("run-0123456789ab", a)
+    assert runpod.is_ours(name, a) and runpod.is_ours("paperpath-run-0123456789ab", a)  # old names still ours
+    assert not runpod.is_ours(runpod.pod_name("run-0123456789ab", "f" * 12), a)  # another install's: never

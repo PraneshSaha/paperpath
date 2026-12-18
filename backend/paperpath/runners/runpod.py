@@ -34,7 +34,7 @@ DEFAULT_MONTHLY_CAP = 20.0
 IDLE_S = 15 * 60
 GRACE_S = 10 * 60
 SETUP_S = 15 * 60  # pull, boot, env install before the run's own time limit starts
-_RUN_NAME = re.compile(r"^paperpath-(run|val)-[0-9a-f]{12}$")
+_RUN_NAME = re.compile(r"^paperpath-(?:([0-9a-f]{12})-)?(run|val)-[0-9a-f]{12}$")  # install id since M9a-3
 
 # The pod's main process. Its exit terminates the pod (terminateOnExit).
 DEADMAN = r"""
@@ -118,15 +118,21 @@ def remote_dir(pod_id: str) -> str:
     return "pp"
 
 
-def pod_name(run_id: str) -> str:
-    n = NAME_PREFIX + run_id
+def pod_name(run_id: str, install: str | None = None) -> str:
+    """`paperpath-<install id>-<run id>` (M9a-3); without an install id, the old `paperpath-<run id>`."""
+    n = NAME_PREFIX + (f"{install}-" if install else "") + run_id
     if not _RUN_NAME.fullmatch(n):
         raise RunPodError("Bad run id.")
     return n
 
 
-def is_ours(name: str | None) -> bool:
-    return bool(name and _RUN_NAME.fullmatch(name))
+def is_ours(name: str | None, install: str | None = None) -> bool:
+    """A PaperPath pod of this install, or an old-style one (named before install ids). Another install's
+    pods are never ours."""
+    m = _RUN_NAME.fullmatch(name or "")
+    if m is None:
+        return False
+    return m.group(1) is None or install is None or m.group(1) == install
 
 
 @dataclass
@@ -152,23 +158,25 @@ def plan_run(
     budget: float,
     month_spent: float,
     monthly_cap: float,
+    setup_s: float = SETUP_S,
 ) -> tuple[float, float, float, str | None]:
-    """→ (price/hr, max hours, worst-case total, refusal reason or None)."""
+    """→ (price/hr, max hours, worst-case total, refusal reason or None). `setup_s`: billed time before the
+    run's own limit starts (a pod's boot and install; a Modal sandbox's margin)."""
     price = round(price_per_gpu * count, 4)
     if price <= 0:
         return price, 0, 0, "This GPU has no price for that cloud."
-    want_h = (run_timeout_s + SETUP_S) / 3600
+    want_h = (run_timeout_s + setup_s) / 3600
     max_h = min(want_h, budget / price)
     total = round(price * max_h, 2)
     if budget <= 0:
         return price, 0, 0, "Set a budget above $0 for this run."
-    if max_h * 3600 < SETUP_S + 60:
+    if max_h * 3600 < setup_s + 60:
         return (
             price,
             max_h,
             total,
             (
-                f"${budget:.2f} buys {max_h * 60:.0f} minutes of this GPU: not enough to set up and run. Raise the budget or pick a cheaper GPU."
+                f"${budget:.2f} buys {max_h * 60:.0f} minutes of this machine: not enough to set up and run. Raise the budget or pick a cheaper GPU."
             ),
         )
     if month_spent + total > monthly_cap + 1e-9:

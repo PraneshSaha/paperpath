@@ -138,9 +138,10 @@ W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep
     return [!qa("[data-testid=dim-row]").some(x=>/Proposal source/.test(x.innerText)) && kept==='"$n0"'+1 && Object.values(d.answers).some(v=>/Selective search/.test(v)), kept+" dimensions · answer kept"];'
   js 'const t=q("[data-testid=dim-row] textarea"); setVal(t,"Two stages: proposals, then a CNN per box."); t.blur(); return "ok";' >/dev/null; sleep 2
   js 'setVal(qa("[data-testid=wide-p5] textarea")[4],"Swap the proposals for a learned head and compare speed."); qa("[data-testid=wide-p5] textarea")[4].blur(); return "ok";' >/dev/null; sleep 2
-  check W5 "the critique saves, and Export Markdown links the notes file" '
-    const d=(await api("/papers/'"$PID"'/passes")).body; const a=qa("[data-testid=wide-p5] a").find(x=>/Export Markdown/.test(x.innerText));
-    return [/learned head/.test(d.answers["p5.next"]||"") && !!a && /notes\.md$/.test(a.getAttribute("href")) && d.strip[4]==="started", d.strip.join(",")];'
+  check W5 "the critique saves, and Export Markdown saves the notes file (the shared download, M9a-2)" '
+    const d=(await api("/papers/'"$PID"'/passes")).body; q("[data-testid=notes-export]").click();
+    const saved=await waitFor(()=>/Saved .*\.notes\.md/.test(norm(qa("[role=status]").map(e=>e.innerText).join(" "))), 8000);
+    return [/learned head/.test(d.answers["p5.next"]||"") && !!saved && d.strip[4]==="started", d.strip.join(",")];'
   go "/paths/$(PATHID)"; sleep 2; js 'btnByText("Dimensions").click(); return "ok";' >/dev/null; sleep 2
   check W6 "the path's comparison now shows the learner's answers in their cells" '
     await waitFor(()=>q("[data-testid=comparison] tbody")); const b=txt("[data-testid=comparison] tbody");

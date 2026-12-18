@@ -214,8 +214,8 @@ def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
             k = c.execute("SELECT kind, is_archived FROM runners WHERE id = ?", (rid,)).fetchone()
             if k is None or k[1]:
                 raise ExperimentError("That runner doesn't exist.", 404)
-            if k[0] not in ("local", "ssh"):
-                raise ExperimentError("Experiments run on this Mac or an SSH host for now.", 409)
+            if k[0] not in ("local", "ssh", "modal"):
+                raise ExperimentError("Experiments run on this Mac, an SSH host or Modal for now.", 409)
         sets["runner_id"] = rid
     if sets:
         sets["updated_at"] = _now()

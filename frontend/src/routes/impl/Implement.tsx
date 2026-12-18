@@ -9,7 +9,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { DatasetPicker } from "../../components/impl/DatasetPicker";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
-import { RemoteStatus, RunnerPicker, RunpodConfirmDrawer } from "../../components/impl/RunnerPicker";
+import { PaidConfirmDrawer, RemoteStatus, RunnerPicker } from "../../components/impl/RunnerPicker";
+import { isPaid, PROVIDER_NAME } from "../../lib/runners";
 import { PaperSteps } from "../../components/path/PaperSteps";
 import { BusyPill, Pill } from "../../components/ui/pill";
 import { Button } from "../../components/ui/button";
@@ -31,7 +32,7 @@ import {
   type ImplNode,
   type Level,
   type Run,
-  type RunpodConfirm,
+  type PaidConfirm,
   type TestResult,
 } from "../../lib/impl";
 import { cn } from "../../lib/utils";
@@ -282,7 +283,7 @@ function Workspace({ lv }: { lv: Level }) {
   }, [runId, running, lv.last_run?.id, lv.last_run?.status]);
 
   const start = useMutation({
-    mutationFn: async ({ kind, confirm }: { kind: "tests" | "train"; confirm?: RunpodConfirm }) => {
+    mutationFn: async ({ kind, confirm }: { kind: "tests" | "train"; confirm?: PaidConfirm }) => {
       await save.flushAll();
       return impl.run(lv.id, kind, confirm);
     },
@@ -296,8 +297,9 @@ function Workspace({ lv }: { lv: Level }) {
     onError: (e) => toast(e instanceof Error ? e.message : String(e)),
   });
   const stop = useMutation({ mutationFn: () => impl.stop(runId!) });
-  // a RunPod run always goes through the cost confirmation first
-  const go = (kind: "tests" | "train") => (lv.runner.kind === "runpod" ? setConfirmKind(kind) : start.mutate({ kind }));
+  // a paid run (RunPod, Modal) always goes through the cost confirmation first
+  const paid = isPaid(lv.runner.kind) ? lv.runner.kind : null;
+  const go = (kind: "tests" | "train") => (paid ? setConfirmKind(kind) : start.mutate({ kind }));
   const reset = useMutation({
     mutationFn: (p: string) => impl.reset(lv.id, p),
     onSuccess: (r) => {
@@ -357,8 +359,15 @@ function Workspace({ lv }: { lv: Level }) {
           </>
         )}
       </div>
-      {confirmKind && (
-        <RunpodConfirmDrawer lv={lv} kind={confirmKind} busy={start.isPending} onClose={() => setConfirmKind(null)} onConfirm={(c) => start.mutate({ kind: confirmKind, confirm: c })} />
+      {confirmKind && paid && (
+        <PaidConfirmDrawer
+          owner={{ kind: "level", id: lv.id }}
+          provider={paid}
+          title={`${confirmKind === "train" ? "Train" : "Run the tests"} on ${PROVIDER_NAME[paid]}?`}
+          busy={start.isPending}
+          onClose={() => setConfirmKind(null)}
+          onConfirm={(c) => start.mutate({ kind: confirmKind, confirm: c })}
+        />
       )}
       <div className="impl">
         <Spec lv={lv} />
@@ -469,7 +478,7 @@ function Spec({ lv }: { lv: Level }) {
         Points: {lv.points}
         {lv.passed ? ` · earned ${lv.points_awarded}` : lv.solution_seen ? " · half (solution shown)" : ""}
         <br />
-        Runs {lv.runner.kind === "local" ? "on your machine" : lv.runner.kind === "runpod" ? "on a rented RunPod machine" : `on ${lv.runner.name}`} in a fresh folder with no API
+        Runs {lv.runner.kind === "local" ? "on your machine" : lv.runner.kind === "runpod" ? "on a rented RunPod machine" : lv.runner.kind === "modal" ? "in a Modal sandbox" : `on ${lv.runner.name}`} in a fresh folder with no API
         keys in its environment. It isn't a security sandbox: read code before you run it.
       </div>
     </div>

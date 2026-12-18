@@ -20,7 +20,7 @@ from tests.backend.integration.test_impl_api import install, level, settle, solu
 from tests.backend.integration.test_library_reader import wait_idle
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 
-from paperpath.runners import envs, runpod
+from paperpath.runners import base, envs, runpod
 
 pytestmark = pytest.mark.skipif(
     envs.uv_binary() is None or not sshd.available(), reason="needs uv, /usr/sbin/sshd and rsync"
@@ -215,13 +215,16 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     assert res["remote"]["kind"] == "runpod" and res["remote"]["terminated"], res["remote"]
     calls = httpx.get(fr["url"] + "/__calls").json()
     create = next(c for c in calls["calls"] if c["method"] == "POST" and c["path"] == "/v2/pods")["body"]
-    assert create["name"] == runpod.pod_name(res["id"])
+    rt = client.app.app.state.runtime if hasattr(client.app, "app") else client.app.state.runtime
+    assert create["name"] == runpod.pod_name(
+        res["id"], base.install_id(rt.settings.home)
+    )  # M9a-3: install id
     assert create["restarts"] == {"policy": "NEVER", "terminateOnExit": True} and create["stopAt"]
     assert "mounts" not in create and set(create["env_keys"]) >= {"PUBLIC_KEY", "PP_DEADMAN", "PP_DEADLINE"}
     assert all(p["status"] == "TERMINATED" for p in calls["pods"])
     runs = client.get("/api/runs").json()
     assert runs["month_spent"] > 0 and runs["runs"][0]["runner_kind"] == "runpod"
-    assert runs["spent"] == {"runpod": runs["month_spent"]}  # per provider (M9a-1)
+    assert runs["spent"]["runpod"] == runs["month_spent"] and runs["spent"]["modal"] == 0  # per provider
 
     # the monthly cap refuses a run that could cross it
     client.put("/api/runners/runpod", json={"monthly_cap": 0.05})

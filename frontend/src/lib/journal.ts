@@ -1,6 +1,6 @@
 /** Experiments and the research journal (docs/phases/M9a.md §9.2): API and types. */
 import { api, del, download, get, patch, post, put } from "./api";
-import type { EnvState } from "./impl";
+import type { EnvState, PaidConfirm } from "./impl";
 
 const enc = encodeURIComponent;
 
@@ -121,7 +121,8 @@ export const journal = {
   readFile: (id: string, path: string) => get<{ path: string; text: string }>(`/experiments/${enc(id)}/file${qs({ path })}`),
   writeFile: (id: string, path: string, text: string) => put<{ ok: boolean }>(`/experiments/${enc(id)}/file`, { path, text }),
   deleteFile: (id: string, path: string) => del(`/experiments/${enc(id)}/file${qs({ path })}`),
-  run: (id: string) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`),
+  /** `confirm`: what the paid-run drawer showed (Modal); nothing for this Mac or SSH */
+  run: (id: string, confirm?: PaidConfirm) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`, confirm ? { confirm } : {}),
   entries: (f: { experiment_id?: string; kind?: string; paper_id?: number } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
   addNote: (b: { body: string; experiment_id?: string; paper_id?: number }) => post<{ id: string }>("/journal", b),
   editEntry: (id: string, body: string) => patch<{ ok: boolean }>(`/journal/${enc(id)}`, { body }),

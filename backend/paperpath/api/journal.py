@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from paperpath.api.deps import RT
+from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
 from paperpath.services import experiments as svc
 from paperpath.services import impl
@@ -204,11 +205,18 @@ async def delete_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
 
 
 # runs
+class RunIn(BaseModel):
+    """A paid runner's confirmation (what the drawer showed); nothing for this Mac or SSH."""
+
+    confirm: PaidConfirm | None = None
+
+
 @router.post("/experiments/{eid}/run")
-async def run(eid: str, rt: RT) -> dict[str, Any]:
+async def run(eid: str, rt: RT, body: RunIn | None = None) -> dict[str, Any]:
     mgr: impl.Manager = rt.parts["impl"]
     with _Err():
-        rid = await mgr.start_experiment_run(eid)
+        confirm = body.confirm.model_dump(exclude_none=True) if body and body.confirm else None
+        rid = await mgr.start_experiment_run(eid, confirm)
     _changed(rt, eid)
     return {"run_id": rid}
 

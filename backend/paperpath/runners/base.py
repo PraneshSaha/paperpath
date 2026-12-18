@@ -88,3 +88,20 @@ def billed_until(
     if command_started is not None and ran_s is not None and ran_s > 0:
         end = min(end, command_started + timedelta(seconds=ran_s + grace_s))
     return end
+
+
+def install_id(home: Path) -> str:
+    """This PaperPath's id (made once, kept in the data folder): every Modal sandbox and RunPod pod it starts
+    carries it, so the orphan sweep only ever touches its own (docs/phases/M9a.md §9.3, Fable 22)."""
+    import re
+    import secrets
+
+    p = home / "install_id"
+    if p.is_file():
+        v = p.read_text().strip()
+        if re.fullmatch(r"[0-9a-f]{12}", v):
+            return v
+    v = secrets.token_hex(6)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(v + "\n")
+    return v

@@ -1,13 +1,14 @@
-/** Runners (docs/phases/M6.md §1.1–1.3): SSH hosts, RunPod settings, the runner an exercise uses, the
- * RunPod cost confirmation and the list of every run. The RunPod API key is write-only. */
+/** Runners (docs/phases/M6.md §1.1–1.3, M9a.md §9.3): SSH hosts, RunPod and Modal settings, the runner an
+ * exercise uses, the paid-run confirmation and the list of every run. API keys and tokens are write-only. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, get, patch, post, put } from "./api";
-import type { RunpodConfirm } from "./impl";
+import type { PaidConfirm } from "./impl";
 import { useSSE } from "./sse";
 
 const enc = encodeURIComponent;
 
-export type RunnerKind = "local" | "ssh" | "runpod";
+export type RunnerKind = "local" | "ssh" | "runpod" | "modal";
+export type Provider = "runpod" | "modal";
 export interface TestOutcome {
   ok: boolean;
   message: string;
@@ -28,8 +29,35 @@ export interface Runner {
     key_path?: string | null;
     remote_dir?: string;
     last_test?: TestOutcome | null;
-    last_sweep?: { checked: boolean; at?: string; terminated: { id: string; name: string; status?: string }[] } | null;
+    last_sweep?: Sweep | null;
   };
+}
+export interface Sweep {
+  checked: boolean;
+  at?: string;
+  error?: string;
+  terminated: { id: string; name: string; status?: string }[];
+  others?: { id: string; name: string }[];
+}
+export interface ModalGpu {
+  id: string;
+  name: string;
+  rate_hr: number;
+}
+export interface ModalSettings {
+  enabled: boolean;
+  has_token: boolean;
+  token_hint: string | null;
+  workspace: string | null;
+  gpu: string;
+  budget: number;
+  monthly_cap: number;
+  month: string;
+  month_spent: number;
+  gpus: ModalGpu[];
+  rates_as_of: string;
+  last_test: TestOutcome | null;
+  last_sweep: Sweep | null;
 }
 export interface Gpu {
   id: string;
@@ -51,11 +79,17 @@ export interface RunpodSettings {
   month: string;
   month_spent: number;
 }
-export interface RunpodEstimate {
+/** The paid-run confirmation's numbers (one shape for RunPod and Modal). */
+export interface PaidEstimate {
+  provider: Provider;
   gpu_id: string;
   gpu_name: string;
   count: number;
-  cloud: "SECURE" | "COMMUNITY";
+  cloud: "SECURE" | "COMMUNITY" | null;
+  /** Modal: per second; with rates_as_of and the run's own limit */
+  rate_s?: number;
+  rates_as_of?: string;
+  run_minutes?: number;
   price_per_hr: number;
   max_minutes: number;
   total: number;
@@ -64,7 +98,7 @@ export interface RunpodEstimate {
   monthly_cap: number;
   ok: boolean;
   reason: string | null;
-  gpus: Gpu[];
+  gpus: (Gpu | ModalGpu)[];
 }
 export interface SshIn {
   name?: string;
@@ -99,7 +133,7 @@ export interface RunItem {
 }
 
 export const runners = {
-  list: () => get<{ runners: Runner[]; runpod: RunpodSettings }>("/runners"),
+  list: () => get<{ runners: Runner[]; runpod: RunpodSettings; modal: ModalSettings }>("/runners"),
   addSsh: (b: SshIn) => post<Runner>("/runners/ssh", b),
   update: (id: string, b: Partial<SshIn>) => patch<Runner>(`/runners/${enc(id)}`, b),
   remove: (id: string) => api<{ result: "deleted" | "archived" }>(`/runners/${enc(id)}`, { method: "DELETE" }),
@@ -107,12 +141,22 @@ export const runners = {
   test: (id: string) => post<TestOutcome>(`/runners/${enc(id)}/test`),
   saveRunpod: (b: Partial<RunpodSettings> & { api_key?: string }) => put<RunpodSettings>("/runners/runpod", b),
   gpus: () => get<{ gpus: Gpu[] }>("/runners/runpod/gpus"),
-  sweep: () => post<{ checked: boolean; terminated: { id: string; name: string }[]; error?: string }>("/runners/runpod/sweep"),
+  saveModal: (b: { token_id?: string; token_secret?: string; gpu?: string; budget?: number; monthly_cap?: number }) => put<ModalSettings>("/runners/modal", b),
+  sweep: (provider: Provider = "runpod") => post<Sweep>(`/runners/${provider}/sweep`),
   choose: (levelId: string, runnerId: string | null) =>
     put<{ id: string; kind: RunnerKind; name: string; host: string | null }>(`/impl/levels/${enc(levelId)}/runner`, { runner_id: runnerId }),
-  estimate: (levelId: string, b: Partial<RunpodConfirm> = {}) => post<RunpodEstimate>(`/impl/levels/${enc(levelId)}/runpod-estimate`, b),
+  /** for a level or an experiment, on either paid provider */
+  estimate: (owner: Owner, provider: Provider, b: Partial<PaidConfirm> = {}) => post<PaidEstimate>("/runs/estimate", { owner, provider, ...b }),
   runs: () => get<{ runs: RunItem[]; month_spent: number; spent: Record<string, number> }>("/runs"),
 };
+
+export interface Owner {
+  kind: "level" | "experiment";
+  id: string;
+}
+
+export const PROVIDER_NAME: Record<Provider, string> = { runpod: "RunPod", modal: "Modal" };
+export const isPaid = (k: RunnerKind | null | undefined): k is Provider => k === "runpod" || k === "modal";
 
 export function useRunners() {
   const qc = useQueryClient();
@@ -122,7 +166,8 @@ export function useRunners() {
 }
 
 export function money(usd: number | null | undefined): string {
-  return usd == null ? "—" : `$${usd.toFixed(2)}`;
+  if (usd == null) return "—";
+  return usd > 0 && usd < 0.005 ? "<$0.01" : `$${usd.toFixed(2)}`; // a Modal run of seconds isn't free
 }
 
 /** "12 min" / "1 h 40 min" */
@@ -134,5 +179,5 @@ export function minutes(m: number): string {
 }
 
 export function runnerLabel(r: { kind: RunnerKind; name: string }): string {
-  return r.kind === "local" ? "Local" : r.kind === "runpod" ? "RunPod" : r.name;
+  return r.kind === "local" ? "Local" : isPaid(r.kind) ? PROVIDER_NAME[r.kind] : r.name;
 }

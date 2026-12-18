@@ -29,7 +29,8 @@ class _Err:
 @router.get("/runners")
 async def runners(rt: RT) -> dict[str, Any]:
     with rt.db.read() as c:
-        return {"runners": remote_runs.runner_list(c), "runpod": remote_runs.runpod_settings(c)}
+        return {"runners": remote_runs.runner_list(c), "runpod": remote_runs.runpod_settings(c),
+                "modal": remote_runs.modal_settings(c)}  # fmt: skip
 
 
 class SshIn(BaseModel):
@@ -104,6 +105,49 @@ async def save_runpod(body: RunpodIn, rt: RT) -> dict[str, Any]:
             return remote_runs.runpod_settings(c)
 
 
+class ModalIn(BaseModel):
+    token_id: str | None = Field(default=None, max_length=200)
+    token_secret: str | None = Field(default=None, max_length=200)
+    gpu: str | None = Field(default=None, max_length=20)
+    budget: float | None = None
+    monthly_cap: float | None = None
+
+
+@router.put("/runners/modal")
+async def save_modal(body: ModalIn, rt: RT) -> dict[str, Any]:
+    """The token is write-only (two keyring entries); only a masked hint of its ID comes back."""
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.save_modal(c, body.model_dump())
+            return remote_runs.modal_settings(c)
+
+
+class OwnerRef(BaseModel):
+    kind: str = Field(pattern="^(level|experiment)$")
+    id: str = Field(min_length=1, max_length=40)
+
+
+class PaidEstimateIn(BaseModel):
+    owner: OwnerRef
+    provider: str = Field(pattern="^(runpod|modal)$")
+    gpu_id: str | None = Field(default=None, max_length=120)
+    count: int | None = Field(default=None, ge=1, le=8)
+    cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
+    budget: float | None = Field(default=None, gt=0, le=500)
+
+
+@router.post("/runs/estimate")
+async def paid_estimate(body: PaidEstimateIn, rt: RT) -> dict[str, Any]:
+    """The paid-run confirmation's numbers, for a level or an experiment, on RunPod or Modal."""
+    from paperpath.runners.base import Owner
+
+    owner = Owner(body.owner.kind, body.owner.id)
+    with _Err():
+        return await remote_runs.estimate_for(
+            rt.db, owner, body.provider, body.model_dump(exclude_none=True, exclude={"owner", "provider"})
+        )
+
+
 @router.get("/runners/runpod/gpus")
 async def gpus(rt: RT) -> dict[str, Any]:
     from paperpath.runners import runpod
@@ -116,10 +160,12 @@ async def gpus(rt: RT) -> dict[str, Any]:
         raise HTTPException(409, str(e)) from None
 
 
-@router.post("/runners/runpod/sweep")
-async def sweep(rt: RT) -> dict[str, Any]:
+@router.post("/runners/{provider}/sweep")
+async def sweep(provider: str, rt: RT) -> dict[str, Any]:
+    if provider not in remote_runs.PROVIDERS:
+        raise HTTPException(404, "Only paid providers are swept.")
     mgr: impl.Manager = rt.parts["impl"]
-    return await mgr.remote.sweep_orphans()
+    return await mgr.remote.sweep_orphans(provider)
 
 
 class RunnerChoice(BaseModel):

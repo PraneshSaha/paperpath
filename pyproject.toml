@@ -30,6 +30,7 @@ dependencies = [
   "python-multipart>=0.0.34",
   "fastembed>=0.9.1",
   "fsrs>=6.3.4",
+  "modal==1.7.1",  # imported lazily (runners/modal_client.py): the app starts without touching it
 ]
 
 [project.optional-dependencies]

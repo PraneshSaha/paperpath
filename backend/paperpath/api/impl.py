@@ -114,26 +114,26 @@ async def reset_file(level_id: str, body: PathIn, rt: RT) -> dict[str, Any]:
     return {"path": body.path, "content": content}
 
 
-class RunpodConfirm(BaseModel):
-    """What the RunPod confirmation showed: the run starts only if it still holds."""
+class PaidConfirm(BaseModel):
+    """What a paid run's confirmation showed (RunPod or Modal): the run starts only if it still holds."""
 
-    gpu_id: str = Field(max_length=120)
-    count: int = Field(ge=1, le=8)
-    cloud: str = Field(pattern="^(SECURE|COMMUNITY)$")
+    gpu_id: str = Field(max_length=120)  # "" = Modal's CPU only
+    count: int = Field(default=1, ge=1, le=8)
+    cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")  # RunPod only
     budget: float = Field(gt=0, le=500)
     total: float = Field(ge=0)
 
 
 class RunIn(BaseModel):
     kind: str = Field(default="tests", pattern="^(tests|train)$")
-    confirm: RunpodConfirm | None = None
+    confirm: PaidConfirm | None = None
 
 
 @router.post("/impl/levels/{level_id}/run")
 async def run(level_id: str, body: RunIn, rt: RT) -> dict[str, Any]:
     with _Err():
         rid = await _mgr(rt).start_run(
-            level_id, body.kind, body.confirm.model_dump() if body.confirm else None
+            level_id, body.kind, body.confirm.model_dump(exclude_none=True) if body.confirm else None
         )
     return {"run_id": rid}
 

@@ -1,7 +1,8 @@
 #!/bin/zsh
-# M9a-2 acceptance scenarios (docs/phases/M9a.md §9.2), driven through a real, headed browser.
-# Usage: m9a.sh <section>   S Q X J R D N A
+# M9a-2/3 acceptance scenarios (docs/phases/M9a.md §9.2, §9.3), driven through a real, headed browser.
+# Usage: m9a.sh <section>   S Q X J R D N M A
 #   S setup · Q Questions → Start experiment · X the experiment page (files, env, run, entry, outputs)
+#   M Modal on FakeModal (PAPERPATH_MODAL_FAKE): Compute card, spending, the cost drawer, a run, the cap, the sweep
 #   J the Journal page · R the Runs page · D removing an experiment · N the M7 notes export (token fix)
 #   A alignment (1280 and 390 px)
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR (the scratch server's data folder).
@@ -12,6 +13,7 @@ HERE=${0:A:h}
 source "$HERE/lib.sh"
 SEC=${1:?section}
 : ${HOMEDIR:?}
+: ${WORKDIR_FAKE:=${PAPERPATH_MODAL_FAKE:-}}
 DB=$HOMEDIR/paperpath.db
 
 PRELUDE="$PRELUDE
@@ -121,6 +123,62 @@ X)  # the experiment page: files, the editor saving to disk, dropped requirement
   shot X11-done
   ;;
 
+M)  # Modal on FakeModal: settings, spending, an experiment run through the cost drawer, the cap, the sweep
+  go /preferences/compute; sleep 2
+  check M1 "Compute shows Spending this month (RunPod and Modal against their caps) and a Modal card, not set up" '
+    await waitFor(()=>q("[data-testid=modal-runner]")); const rows=qa("[data-testid=spend-row]").map(r=>norm(r.innerText));
+    return [rows.length===2 && /^RunPod/.test(rows[0]) && /^Modal/.test(rows[1]) && /not set up/.test(txt("[data-testid=modal-runner]")), rows.join(" | ")];'
+  js 'setVal(q("[data-testid=md-tid]"),"ak-fake-test"); setVal(q("[data-testid=md-sec]"),"as-fake-test"); setVal(q("[data-testid=md-budget]"),"2"); setVal(q("[data-testid=md-cap]"),"10"); return "ok";' >/dev/null; sleep 0.5
+  click '[data-testid=md-save]'
+  check M2 "Save and test: connected to the workspace; both token fields are cleared and the secret appears nowhere" '
+    await waitFor(()=>/connected/.test(txt("[data-testid=modal-runner]")), 20000); const c=txt("[data-testid=modal-runner]");
+    return [/fake-workspace/.test(c) && q("[data-testid=md-tid]").value==="" && q("[data-testid=md-sec]").value==="" && !document.body.innerHTML.includes("as-fake-test"), c.slice(0,90)];'
+  check M3 "the default GPU list shows each GPU with its hourly rate, and the rates' date" '
+    const o=qa("#md-gpu option").map(x=>x.textContent); return [o.length>=5 && o.every(x=>/\$\d/.test(x)) && o.some(x=>/CPU only/.test(x)) && /published prices of 20\d\d-/.test(txt("[data-testid=modal-runner]")), o.slice(0,3).join(" | ")];'
+  shot M3-modal-settings
+  E=$(apiSh POST /experiments '{"title":"Modal smoke on the fake","hypothesis":"The run comes back with its outputs.","paper_ids":[]}' | jid)
+  MAINJS=$(python3 -c 'import json,sys;print(json.dumps({"path":"main.py","text":sys.argv[1]}))' "$MAIN")
+  apiSh PUT /experiments/$E/file "$MAINJS" >/dev/null
+  apiSh PUT /experiments/$E/file '{"path":"requirements.txt","text":""}' >/dev/null
+  go "/journal/$E"; sleep 2.5
+  js 'setSel(q("[data-testid=exp-runner]"), "modal"); return "ok";' >/dev/null; sleep 1.5
+  check M4 "choosing Modal turns Run into Run… (see cost); nothing has run yet" '
+    await waitFor(()=>/see cost/.test(txt("[data-testid=exp-run]"))); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="modal").length;
+    return [n===0 && /confirm the cost/.test(txt("[data-testid=run-card]")), txt("[data-testid=exp-run]")+" · modal runs: "+n];'
+  click '[data-testid=exp-run]'
+  check M5 "the drawer shows the rate per second and hour, the longest run, the most it can cost, the limit, the month, what closing does, and the rates date" '
+    await waitFor(()=>q("[data-testid=paid-numbers]"), 15000); const t=txt("[data-testid=paid-estimate]");
+    return [/\$0\.\d{5}\/s/.test(t) && /per hour/.test(t) && /Longest run/.test(t) && /At most/.test(t) && /Per-run limit/.test(t) && /This month/.test(t) && /close PaperPath/.test(t) && /published rates of/.test(t) && !!q("a[href=\"https://modal.com/settings/usage\"]") && !q("[data-testid=paid-confirm]").disabled, t.slice(0,200)];'
+  shot M5-modal-confirm
+  click '[data-testid=paid-confirm]'
+  check M6 "Start: the console streams from the sandbox and the run succeeds; its journal entry says Modal with a cost" '
+    const ok=await waitFor(()=>q("[data-testid=experiment-journal] [data-kind=run]") && /succeeded/.test(txt("[data-testid=experiment-runs]")), 120000);
+    const e=q("[data-testid=experiment-journal] [data-kind=run]"); return [!!ok && /Modal/.test(e?.innerText) && /continuous/.test(e?.innerText) && /\$\d/.test(e?.innerText), norm(e?.innerText||txt("[data-testid=run-card]")).slice(0,140)];'
+  shot M6-modal-done
+  R=$(sql "select id from impl_runs where experiment_id='$E' order by created_at desc limit 1")
+  okout=$([ -f "$HOMEDIR/experiments/$E/runs/$R/outputs/continuous.json" ] && echo 1 || echo 0)
+  vol=$(ls -d $WORKDIR_FAKE/volumes/*/runs/$R 2>/dev/null | head -1)
+  shcheck M7 "the outputs came back into the experiment folder; the run's folder on the Volume was dropped" $([ $okout = 1 ] && [ -z "$vol" ] && echo 1 || echo 0) "runs/$R/outputs · volume folder ${vol:-gone}"
+  go /runs; sleep 2
+  check M8 "Runs: the Modal row shows its GPU and cost; Modal this month shows in the header" '
+    await waitFor(()=>q("[data-testid=run-row]")); const r=qa("[data-testid=run-row]").find(x=>/Modal/.test(x.innerText));
+    return [!!r && /\$\d/.test(r.innerText) && /Modal this month/.test(txt("header")), norm(r?.innerText).slice(0,120)+" · "+txt("header").slice(0,80)];'
+  apiSh PUT /runners/modal '{"monthly_cap": 0.5}' >/dev/null
+  go "/journal/$E"; sleep 2.5; click '[data-testid=exp-run]'
+  check M9 "a run that could take Modal over its monthly cap is refused in the drawer: Start disabled, the reason given" '
+    await waitFor(()=>/Can.t start/.test(txt("[data-testid=paid-estimate]")), 15000); const t=txt("[data-testid=paid-estimate]");
+    return [q("[data-testid=paid-confirm]").disabled && /month/.test(t), (t.match(/Can.t start this run.{0,160}/)||[t.slice(0,160)])[0]];'
+  shot M9-modal-cap
+  $AB press Escape >/dev/null 2>&1; sleep 0.5
+  apiSh PUT /runners/modal '{"monthly_cap": 10}' >/dev/null
+  go /preferences/compute; sleep 2; click '[data-testid=md-sweep]'; sleep 1
+  check M10 "Check for leftover sandboxes: none left behind by the run" '
+    await waitFor(()=>/leftover/i.test(toastTxt())); return [/No leftover PaperPath sandboxes/.test(toastTxt()), toastTxt()];'
+  check M11 "the spending table now shows the Modal run's cost against its cap" '
+    const r=qa("[data-testid=spend-row]").find(x=>/^Modal/.test(norm(x.innerText))); const m=r?.querySelector("[role=meter]");
+    return [!!r && /<\$0\.01|\$0\.\d\d/.test(r.innerText) && !/^Modal\s+\$0\.00/.test(norm(r.innerText)) && Number(m?.getAttribute("aria-valuenow"))>=0 && (await api("/runs")).body.spent.modal>0, norm(r?.innerText)+" · spent "+(await api("/runs")).body.spent.modal];'
+  ;;
+
 J)  # the Journal page: nav, timeline by day, filters, a free note about a paper, the experiments list
   go /; sleep 1.5
   js 'qa("nav a").find(a=>norm(a.innerText)==="Journal").click(); return "ok";' >/dev/null; sleep 2
@@ -185,7 +243,7 @@ A)  # alignment: no sideways scroll at 1280 and 390 px; screenshots for review
   E=$(apiSh POST /experiments '{"title":"Alignment check: a long experiment title that has to wrap on a phone","hypothesis":"Long text wraps.","paper_ids":[]}' | jid)
   for w in 1280 390; do
     $AB set viewport $w 900 >/dev/null 2>&1
-    for p in /journal "/journal/$E" /questions /runs; do
+    for p in /journal "/journal/$E" /questions /runs /preferences/compute; do
       go "$p"; sleep 2.5
       n=$(echo "$p" | tr '/' '_')
       check "A$w$n" "no horizontal scroll at ${w}px on $p, and nothing spills out of a card" 'await sleep(500);

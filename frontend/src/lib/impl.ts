@@ -68,15 +68,16 @@ export interface Run {
   cost_estimate?: number | null;
   price_per_hr?: number | null;
   deadman_deadline?: string | null;
-  remote?: { kind: "ssh" | "runpod"; host: string | null; pod_id: string | null; gpu: string | null; terminated: boolean } | null;
+  remote?: { kind: "ssh" | "runpod" | "modal"; host: string | null; pod_id: string | null; gpu: string | null; terminated: boolean } | null;
   result: { returncode?: number | null; seconds?: number; timed_out?: boolean; tests: TestResult[]; passed?: number; total?: number; error?: string } | null;
   created_at: string;
   log?: string[];
 }
-export interface RunpodConfirm {
+/** What a paid run's confirmation showed (RunPod or Modal); the server recomputes and refuses if it grew. */
+export interface PaidConfirm {
   gpu_id: string;
-  count: number;
-  cloud: "SECURE" | "COMMUNITY";
+  count?: number;
+  cloud?: "SECURE" | "COMMUNITY" | null;
   budget: number;
   total: number;
 }
@@ -126,7 +127,7 @@ export interface Level {
   hints: Hint[];
   hints_left: number;
   solution: ImplFile[] | null;
-  runner: { id: string; kind: "local" | "ssh" | "runpod"; name: string; host: string | null };
+  runner: { id: string; kind: "local" | "ssh" | "runpod" | "modal"; name: string; host: string | null };
   last_run: Run | null;
   running: boolean;
 }
@@ -161,7 +162,7 @@ export const impl = {
   retry: (id: string) => post<{ job_id: string }>(`/impl/levels/${enc(id)}/retry`),
   save: (id: string, path: string, content: string) => put<{ saved: string }>(`/impl/levels/${enc(id)}/files`, { path, content }),
   reset: (id: string, path: string) => post<{ path: string; content: string }>(`/impl/levels/${enc(id)}/files/reset`, { path }),
-  run: (id: string, kind: "tests" | "train", confirm?: RunpodConfirm) => post<{ run_id: string }>(`/impl/levels/${enc(id)}/run`, { kind, confirm }),
+  run: (id: string, kind: "tests" | "train", confirm?: PaidConfirm) => post<{ run_id: string }>(`/impl/levels/${enc(id)}/run`, { kind, confirm }),
   getRun: (runId: string) => get<Run>(`/impl/runs/${enc(runId)}`),
   stop: (runId: string) => post<{ stopped: boolean }>(`/impl/runs/${enc(runId)}/stop`),
   hint: (id: string) => post<{ n: number; text: string }>(`/impl/levels/${enc(id)}/hint`),

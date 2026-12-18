@@ -1,4 +1,5 @@
-/** Preferences → Compute: SSH hosts and RunPod (docs/phases/M6.md §1.1–1.3). */
+/** Preferences → Compute: SSH hosts, RunPod, Modal and spending per provider (docs/phases/M6.md §1.1–1.3,
+ * M9a.md §9.3). */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useToast } from "../../components/toast";
@@ -8,7 +9,7 @@ import { Card, CardHeader } from "../../components/ui/card";
 import { ErrorText, Field } from "../../components/ui/field";
 import { Pill } from "../../components/ui/pill";
 import { Toolbar } from "../../components/ui/toolbar";
-import { money, runners, type Runner, type RunpodSettings, type SshIn } from "../../lib/runners";
+import { money, runners, type ModalSettings, type Runner, type RunpodSettings, type SshIn } from "../../lib/runners";
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -284,6 +285,154 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
         </Button>
         {swept?.at && <span className="text-[12px] text-muted">Last checked {new Date(swept.at).toLocaleString()}</span>}
       </Toolbar>
+    </Card>
+  );
+}
+
+/** Spending this month, per paid provider, against its cap (a paid run never starts if it could cross it). */
+export function Spending({ runpod, modal }: { runpod: RunpodSettings; modal: ModalSettings }) {
+  const rows = [
+    { name: "RunPod", spent: runpod.month_spent, cap: runpod.monthly_cap },
+    { name: "Modal", spent: modal.month_spent, cap: modal.monthly_cap },
+  ];
+  const month = new Date(runpod.month + "-01T00:00:00").toLocaleDateString([], { month: "long", year: "numeric" });
+  return (
+    <Card role="region" aria-labelledby="spend-h" data-testid="spending">
+      <CardHeader title={<span id="spend-h">Spending this month</span>} actions={<span className="text-[12.5px] text-muted">{month}</span>} />
+      <div className="overflow-x-auto">
+        <table className="runs-table w-full text-[13px]">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th className="text-right">Spent</th>
+              <th className="text-right">Monthly cap</th>
+              <th className="w-[40%]">Used</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const pct = Math.min(100, r.cap ? (r.spent / r.cap) * 100 : 0);
+              return (
+                <tr key={r.name} data-testid="spend-row">
+                  <td>{r.name}</td>
+                  <td className="text-right tabular-nums">{money(r.spent)}</td>
+                  <td className="text-right tabular-nums">{money(r.cap)}</td>
+                  <td>
+                    <div className="h-1.5 w-full min-w-[80px] overflow-hidden rounded-full bg-surface-2" role="meter" aria-label={`${r.name} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+                      <div className={pct >= 100 ? "h-full bg-bad" : "h-full bg-accent"} style={{ width: `${pct}%` }} />
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-[12.5px] text-muted">A paid run never starts if it could take a provider over its cap.</p>
+    </Card>
+  );
+}
+
+/** Modal: the token (two write-only parts), Save and test, default GPU, per-run limit, monthly cap, and the
+ * sweep for leftover sandboxes (only this install's are ended). */
+export function ModalRunner({ s }: { s: ModalSettings }) {
+  const refresh = useRefresh();
+  const toast = useToast((x) => x.show);
+  const [tid, setTid] = useState("");
+  const [sec, setSec] = useState("");
+  const [draft, setDraft] = useState<Partial<ModalSettings>>({});
+  const v = { ...s, ...draft };
+  const save = useMutation({
+    mutationFn: async () => {
+      const out = await runners.saveModal({
+        ...(draft.gpu !== undefined ? { gpu: draft.gpu } : {}),
+        ...(draft.budget !== undefined ? { budget: draft.budget } : {}),
+        ...(draft.monthly_cap !== undefined ? { monthly_cap: draft.monthly_cap } : {}),
+        ...(tid.trim() || sec.trim() ? { token_id: tid.trim(), token_secret: sec.trim() } : {}),
+      });
+      return out.has_token ? { saved: out, test: await runners.test("modal") } : { saved: out, test: null };
+    },
+    onSuccess: ({ test }) => {
+      setTid("");
+      setSec("");
+      setDraft({});
+      refresh();
+      toast(test ? (test.ok ? `Modal: ${test.message}` : test.message) : "Modal settings saved");
+    },
+  });
+  const sweep = useMutation({
+    mutationFn: () => runners.sweep("modal"),
+    onSuccess: (r) => {
+      refresh();
+      toast(!r.checked ? (r.error ?? "Couldn't check Modal") : r.terminated.length ? `Ended ${r.terminated.length} leftover sandbox${r.terminated.length === 1 ? "" : "es"}` : "No leftover PaperPath sandboxes on Modal");
+    },
+  });
+  const t = s.last_test;
+  const swept = s.last_sweep;
+  return (
+    <Card role="region" aria-labelledby="modal-h" data-testid="modal-runner">
+      <CardHeader
+        title={<span id="modal-h">Modal</span>}
+        badges={
+          s.has_token && t?.ok ? <Pill tone="good">connected{s.workspace ? ` · ${s.workspace}` : ""}</Pill> : s.has_token ? <Pill tone={t && !t.ok ? "bad" : "neutral"}>token saved</Pill> : <Pill>not set up</Pill>
+        }
+      />
+      <p className="text-[13.5px] text-muted">
+        Sandboxes billed per second, for exercises (levels 1–2) and experiments. Each run has a hard time limit Modal enforces, so nothing keeps
+        billing after it.
+      </p>
+      {swept && swept.terminated.length > 0 && (
+        <Callout tone="warn" title="Leftover sandboxes were ended">
+          {swept.terminated.map((x) => x.name).join(", ")}: running with no live run behind it.
+        </Callout>
+      )}
+      {swept && (swept.others?.length ?? 0) > 0 && (
+        <Callout tone="info" title="Sandboxes from another PaperPath">
+          {swept.others!.length} running sandbox{swept.others!.length === 1 ? " was" : "es were"} started by another PaperPath install on this Modal account. They were left alone.
+        </Callout>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Token ID" htmlFor="md-tid">
+          <input id="md-tid" type="text" autoComplete="off" spellCheck={false} value={tid} onChange={(e) => setTid(e.target.value)} placeholder={s.has_token ? `${s.token_hint ?? "ak-…"} (saved)` : "ak-…"} data-testid="md-tid" />
+        </Field>
+        <Field label="Token secret" htmlFor="md-sec">
+          <input id="md-sec" type="password" autoComplete="off" value={sec} onChange={(e) => setSec(e.target.value)} placeholder={s.has_token ? "•••••••• (saved)" : "as-…"} data-testid="md-sec" />
+        </Field>
+      </div>
+      <span className="text-[12px] text-muted">Create one at modal.com → Settings → API tokens. Stored in your system keychain; never shown again.</span>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Default GPU" htmlFor="md-gpu">
+          <select id="md-gpu" value={v.gpu} onChange={(e) => setDraft({ ...draft, gpu: e.target.value })} data-testid="md-gpu">
+            {s.gpus.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name} · {money(g.rate_hr)}/hr
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Most a run may cost (USD)" htmlFor="md-budget">
+          <input id="md-budget" type="number" min={0.1} step={0.5} value={v.budget} onChange={(e) => setDraft({ ...draft, budget: Number(e.target.value) })} data-testid="md-budget" />
+        </Field>
+        <Field label="Monthly cap (USD)" htmlFor="md-cap">
+          <input id="md-cap" type="number" min={1} step={5} value={v.monthly_cap} onChange={(e) => setDraft({ ...draft, monthly_cap: Number(e.target.value) })} data-testid="md-cap" />
+        </Field>
+      </div>
+      <span className="text-[12px] text-muted">Rates include the sandbox's 2 CPU cores and 8 GiB, from Modal's published prices of {s.rates_as_of}.</span>
+      <ErrorText error={save.error ?? sweep.error} />
+      <Toolbar>
+        <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!tid.trim() && !sec.trim() && Object.keys(draft).length === 0)} data-testid="md-save">
+          {save.isPending ? "Testing…" : tid.trim() || sec.trim() ? "Save and test" : "Save"}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => sweep.mutate()} disabled={!s.has_token || sweep.isPending} data-testid="md-sweep">
+          {sweep.isPending ? "Checking…" : "Check for leftover sandboxes"}
+        </Button>
+        {t && (
+          <span className={t.ok ? "text-[13px] text-good" : "text-[13px] text-bad"} data-testid="md-test">
+            {t.message}
+          </span>
+        )}
+      </Toolbar>
+      <span className="text-[12px] text-muted">Only this PaperPath's sandboxes are ended. Ones started by another install on your account are listed, never touched.</span>
     </Card>
   );
 }

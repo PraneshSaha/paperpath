@@ -34,7 +34,10 @@ WRAPPER = r'''
 import json, os, signal, subprocess, sys, time
 
 spec = json.load(open(sys.argv[1]))
-os.setsid()  # leave the ssh session: a dropped connection doesn't reach us
+try:
+    os.setsid()  # leave the ssh session: a dropped connection doesn't reach us
+except OSError:
+    pass  # already a session leader (a Modal sandbox's main process)
 here = os.getcwd()
 open(os.path.join(here, "wrapper.pid"), "w").write(str(os.getpid()))
 env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL") if k in os.environ}

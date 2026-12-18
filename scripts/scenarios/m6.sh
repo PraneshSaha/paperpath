@@ -174,12 +174,12 @@ P)  # RunPod against the fake API (its pods are the test sshd): key, prices, con
   go "$(IMPL 1)"; sleep 2.5
   click '[data-testid=runner]'; js 'btnByText("RunPod").click(); return "ok";' >/dev/null; sleep 1
   click '[data-testid=runner-confirm]'; sleep 1.5
-  click '[data-testid=run-tests]'; waitJs 20 'q("[data-testid=runpod-numbers]")'
+  click '[data-testid=run-tests]'; waitJs 20 'q("[data-testid=paid-numbers]")'
   check P2 "Run tests on RunPod opens the cost confirmation first: price, longest run, the most it can cost, the month" '
-    const t=txt("[data-testid=runpod-numbers]"); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="runpod").length;
-    return [/\$0\.17 per hour/.test(t) && /Most it can cost/.test(t) && /This month/.test(t) && n===0 && !q("[data-testid=runpod-confirm]").disabled, t.slice(0,220)+" · runpod runs before confirm: "+n];'
+    const t=txt("[data-testid=paid-numbers]"); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="runpod").length;
+    return [/\$0\.17 per hour/.test(t) && /At most/.test(t) && /This month/.test(t) && n===0 && !q("[data-testid=paid-confirm]").disabled, t.slice(0,220)+" · runpod runs before confirm: "+n];'
   shot P2-runpod-confirm
-  click '[data-testid=runpod-confirm]'
+  click '[data-testid=paid-confirm]'
   waitJs 20 'q("[data-testid=remote-status]")'
   check P3 "while starting, the run says it is starting a pod and shows its cost ceiling" '
     const s=txt("[data-testid=remote-status]"); return [/RunPod/.test(s), s+" · "+txt(".ibar-2")];'
@@ -189,16 +189,16 @@ P)  # RunPod against the fake API (its pods are the test sshd): key, prices, con
     return [r.status==="succeeded" && r.remote.terminated && r.cost_actual!=null && /6 \/ 6/.test(txt("[data-testid=run-summary]")), txt("[data-testid=run-summary]")+" · "+txt("[data-testid=remote-status]")];'
   shot P4-runpod-done
   calls=$(curl -s $FAKE/__calls)
-  shcheck P5 "RunPod saw: a pod named paperpath-run-…, stopAt set, never restarted, terminate on exit, no volume; now terminated" \
+  shcheck P5 "RunPod saw: a pod named paperpath-<install>-run-…, stopAt set, never restarted, terminate on exit, no volume; now terminated" \
     $(printf '%s' "$calls" | python3 -c "
 import json,sys; d=json.load(sys.stdin); c=[x for x in d['calls'] if x['method']=='POST' and x['path']=='/v2/pods'][-1]['body']
-ok=c['name'].startswith('paperpath-run-') and c.get('stopAt') and c['restarts']=={'policy':'NEVER','terminateOnExit':True} and 'mounts' not in c and all(p['status']=='TERMINATED' for p in d['pods'])
+import re; ok=bool(re.fullmatch(r'paperpath-[0-9a-f]{12}-run-[0-9a-f]{12}', c['name'])) and c.get('stopAt') and c['restarts']=={'policy':'NEVER','terminateOnExit':True} and 'mounts' not in c and all(p['status']=='TERMINATED' for p in d['pods'])
 print(1 if ok else 0)") "$(printf '%s' "$calls" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d['pods']),'pod(s):',', '.join(p['name']+' '+p['status'] for p in d['pods']))")"
   # the monthly cap
   apiSh PUT /runners/runpod '{"monthly_cap": 0.01}' >/dev/null
-  click '[data-testid=run-tests]'; waitJs 20 'q("[data-testid=runpod-estimate]") && /Can.t start|month/.test(txt("[data-testid=runpod-estimate]"))'
+  click '[data-testid=run-tests]'; waitJs 20 'q("[data-testid=paid-estimate]") && /Can.t start|month/.test(txt("[data-testid=paid-estimate]"))'
   check P6 "a run that could take the month over its cap is refused before anything is rented" '
-    const t=txt("[data-testid=runpod-estimate]"); return [/Can.t start this run/.test(t) && q("[data-testid=runpod-confirm]").disabled, (t.match(/Can.t start this run.{0,170}/)||[t.slice(0,170)])[0]];'
+    const t=txt("[data-testid=paid-estimate]"); return [/Can.t start this run/.test(t) && q("[data-testid=paid-confirm]").disabled, (t.match(/Can.t start this run.{0,170}/)||[t.slice(0,170)])[0]];'
   shot P6-cap
   $AB press Escape >/dev/null 2>&1; sleep 0.5
   apiSh PUT /runners/runpod '{"monthly_cap": 10}' >/dev/null

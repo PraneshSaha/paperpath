@@ -1,5 +1,6 @@
-"""SSH and RunPod runs (docs/phases/M6.md §1.2–1.3): runner records, RunPod settings and spend, and the
-remote run lifecycle — provision (RunPod) → upload → env → start detached → follow → collect → terminate.
+"""SSH, RunPod and Modal runs (docs/phases/M6.md §1.2–1.3, M9a.md §9.3): runner records, paid-provider
+settings and spend, and the remote run lifecycle — acquire → upload → env → start detached → follow →
+collect → release.
 
 `follow()` only needs the run row (remote_ref_json), so a server restart reattaches to runs still going.
 """
@@ -10,20 +11,25 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from paperpath.runners import base, envs, proc, remote, runpod
+from paperpath.runners import base, envs, modal_client, proc, remote, runpod
 from paperpath.services import impl, secrets
 
 log = logging.getLogger(__name__)
 
 SECRET_RUNPOD = "runner:runpod"
 RUNPOD_ID = "runpod"
+SECRET_MODAL_ID = "runner:modal:id"  # the token is two keyring entries, both write-only
+SECRET_MODAL_SECRET = "runner:modal:secret"
+MODAL_ID = "modal"
 LIVE = ("queued", "provisioning", "running")
 POLL_S = 1.5
 TB_SYNC_S = 30.0
@@ -66,6 +72,8 @@ def runner_list(c: sqlite3.Connection) -> list[dict[str, Any]]:
         r.pop("secret_ref")
         if r["kind"] == "runpod":
             r["has_key"] = secrets.get_secret(SECRET_RUNPOD) is not None
+        if r["kind"] == "modal":
+            r["has_key"] = _modal_token() is not None
         out.append(r)
     return out
 
@@ -136,6 +144,10 @@ def remove_runner(c: sqlite3.Connection, rid: str) -> str:
         out = "deleted"
     if r["kind"] == "runpod":
         secrets.delete_secret(SECRET_RUNPOD)
+    if r["kind"] == "modal":
+        secrets.delete_secret(SECRET_MODAL_ID)
+        secrets.delete_secret(SECRET_MODAL_SECRET)
+        _ADAPTERS.clear()
     return out
 
 
@@ -182,11 +194,23 @@ async def test_runner(db: Any, home: Path, rid: str) -> dict[str, Any]:
             res = {"ok": True, "message": f"RunPod accepted the key. {len(gpus)} GPU types are offered."}
         except runpod.RunPodError as e:
             res = {"ok": False, "message": str(e)}
+    elif r["kind"] == "modal":
+        try:
+            ws = await asyncio.to_thread(lambda: modal_adapter().hello())
+            res = {
+                "ok": True,
+                "workspace": ws,
+                "message": "Token works" + (f" · workspace {ws}" if ws else "") + ".",
+            }
+        except (modal_client.ModalError, RunnerError) as e:
+            res = {"ok": False, "message": str(e)}
     else:
         raise RunnerError("Test the local runner from its own card.", 409)
     async with db.write() as c:
         cfg = runner_row(c, rid)["config"]
         cfg["last_test"] = {**res, "at": _now()}
+        if res.get("workspace"):
+            cfg["workspace"] = res["workspace"]
         _save_config(c, rid, cfg)
     return res
 
@@ -242,9 +266,90 @@ def save_runpod(c: sqlite3.Connection, body: dict[str, Any]) -> None:
         )
 
 
-PROVIDERS = (
-    RUNPOD_ID,
-)  # paid providers; each is a runner row whose id is the provider (Modal joins in M9a-3)
+# ---- Modal settings ---------------------------------------------------------------------------------
+MODAL_DEFAULTS: dict[str, Any] = {
+    "gpu": "A10",
+    "budget": runpod.DEFAULT_BUDGET,
+    "monthly_cap": runpod.DEFAULT_MONTHLY_CAP,
+}
+_ADAPTERS: dict[tuple[str, str, str], modal_client.Adapter] = {}
+
+
+def _modal_token() -> tuple[str, str] | None:
+    tid, sec = secrets.get_secret(SECRET_MODAL_ID), secrets.get_secret(SECRET_MODAL_SECRET)
+    return (tid, sec) if tid and sec else None
+
+
+def modal_adapter() -> modal_client.Adapter:
+    """The one adapter for your token (FakeModal in dev mode with PAPERPATH_MODAL_FAKE=<folder>)."""
+    tok = _modal_token()
+    if tok is None:
+        raise RunnerError("Add your Modal token in Preferences → Compute first.", 409)
+    fake = os.environ.get("PAPERPATH_MODAL_FAKE", "") if os.environ.get("PAPERPATH_DEV") == "1" else ""
+    key = (*tok, fake)
+    if key not in _ADAPTERS:
+        if fake:
+            from paperpath.runners.fake_modal import FakeModal
+
+            _ADAPTERS[key] = FakeModal(Path(fake), *tok)
+        else:
+            _ADAPTERS[key] = modal_client.ModalClient(*tok)
+    return _ADAPTERS[key]
+
+
+def modal_settings(c: sqlite3.Connection) -> dict[str, Any]:
+    r = c.execute("SELECT config_json FROM runners WHERE id = ? AND is_archived = 0", (MODAL_ID,)).fetchone()
+    cfg = {**MODAL_DEFAULTS, **(_j(r[0], {}) if r else {})}
+    tok = _modal_token()
+    return {"gpu": cfg["gpu"], "budget": cfg["budget"], "monthly_cap": cfg["monthly_cap"], "enabled": r is not None,
+            "has_token": tok is not None, "token_hint": secrets.mask(tok[0]) if tok else None,
+            "workspace": cfg.get("workspace"), "last_test": cfg.get("last_test"), "last_sweep": cfg.get("last_sweep"),
+            "month": runpod.month_key(), "month_spent": month_spent(c, MODAL_ID), "gpus": modal_client.gpu_options(),
+            "rates_as_of": modal_client.MODAL_RATES["as_of"]}  # fmt: skip
+
+
+def save_modal(c: sqlite3.Connection, body: dict[str, Any]) -> None:
+    """Token (both parts, write-only) and defaults. The runner row appears with the first save."""
+    tid, sec = (str(body.get("token_id") or "").strip(), str(body.get("token_secret") or "").strip())
+    if tid or sec:
+        if not (tid and sec):
+            raise RunnerError("Enter both the token ID and the token secret.", 422)
+        for part, what in ((tid, "token ID"), (sec, "token secret")):
+            if len(part) < 8 or any(ch.isspace() for ch in part):
+                raise RunnerError(f"That doesn't look like a Modal {what}.", 422)
+        secrets.set_secret(SECRET_MODAL_ID, tid)
+        secrets.set_secret(SECRET_MODAL_SECRET, sec)
+        _ADAPTERS.clear()
+    cur = c.execute("SELECT config_json FROM runners WHERE id = ?", (MODAL_ID,)).fetchone()
+    cfg = {**MODAL_DEFAULTS, **(_j(cur[0], {}) if cur else {})}
+    if tid:
+        cfg.pop("workspace", None)
+        cfg["last_test"] = None
+    if body.get("gpu") is not None:
+        if body["gpu"] not in modal_client.MODAL_RATES["gpu_s"]:
+            raise RunnerError("Modal doesn't offer that GPU here.", 422)
+        cfg["gpu"] = body["gpu"]
+    for k, hi in (("budget", 500.0), ("monthly_cap", 5000.0)):
+        if body.get(k) is not None:
+            v = float(body[k])
+            if not 0 < v <= hi:
+                raise RunnerError(
+                    f"The {'most a run may cost' if k == 'budget' else 'monthly cap'} must be between $0 and ${hi:.0f}.",
+                    422,
+                )
+            cfg[k] = round(v, 2)
+    if cur is None:
+        c.execute(
+            "INSERT INTO runners(id, kind, name, config_json, secret_ref, is_default, created_at) VALUES (?,?,?,?,?,0,?)",
+            (MODAL_ID, "modal", "Modal", json.dumps(cfg), SECRET_MODAL_ID, _now()),
+        )
+    else:
+        c.execute(
+            "UPDATE runners SET config_json = ?, is_archived = 0 WHERE id = ?", (json.dumps(cfg), MODAL_ID)
+        )
+
+
+PROVIDERS = (RUNPOD_ID, MODAL_ID)  # paid providers; each is a runner row whose id is the provider
 
 
 def month_spent(c: sqlite3.Connection, provider: str = RUNPOD_ID) -> float:
@@ -300,6 +405,58 @@ async def estimate(db: Any, level_id: str, body: dict[str, Any]) -> dict[str, An
             "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": gpus}  # fmt: skip
 
 
+def owner_timeout(c: sqlite3.Connection, owner: base.Owner) -> float:
+    """The run's own time limit: the level's, or the experiment's."""
+    if owner.kind == "level":
+        lv = impl._ctx(c, owner.id)
+        return float(min(impl.MAX_TIMEOUT, lv["timeout_s"] or impl.TIMEOUTS[lv["level"]]))
+    r = c.execute(
+        "SELECT timeout_s FROM experiments WHERE id = ? AND deleted_at IS NULL", (owner.id,)
+    ).fetchone()
+    if r is None:
+        raise RunnerError("That experiment doesn't exist.", 404)
+    return float(min(impl.MAX_TIMEOUT * 3, r[0]))
+
+
+async def modal_estimate(db: Any, owner: base.Owner, body: dict[str, Any]) -> dict[str, Any]:
+    """The confirmation's numbers for a Modal run (Modal's published rates, MODAL_RATES)."""
+    with db.read() as c:
+        s = modal_settings(c)
+        timeout = owner_timeout(c, owner)
+        lvl3 = owner.kind == "level" and impl._ctx(c, owner.id)["level"] == 3
+    if not s["has_token"]:
+        raise RunnerError("Add your Modal token in Preferences → Compute first.", 409)
+    gpu = str(body["gpu_id"]) if body.get("gpu_id") is not None else s["gpu"]
+    if gpu not in modal_client.MODAL_RATES["gpu_s"]:
+        raise RunnerError("Modal doesn't offer that GPU here.", 422)
+    budget = float(body.get("budget") or s["budget"])
+    per_s = modal_client.rate_per_s(gpu)
+    price, max_h, total, reason = runpod.plan_run(
+        price_per_gpu=per_s * 3600, count=1, run_timeout_s=timeout, budget=budget, month_spent=s["month_spent"],
+        monthly_cap=float(s["monthly_cap"]), setup_s=modal_client.MARGIN_S,
+    )  # fmt: skip
+    if lvl3:  # Fable 27
+        reason = (
+            "Level 3 trains on a dataset, which doesn't go to Modal yet: run it here, over SSH or on RunPod."
+        )
+    return {"provider": MODAL_ID, "gpu_id": gpu, "gpu_name": modal_client.GPU_NAMES[gpu], "count": 1, "cloud": None,
+            "price_per_hr": price, "rate_s": round(per_s, 7), "max_minutes": round(max_h * 60),
+            "run_minutes": round(timeout / 60), "total": total, "budget": budget, "month_spent": s["month_spent"],
+            "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": modal_client.gpu_options(),
+            "rates_as_of": modal_client.MODAL_RATES["as_of"], "sandbox_timeout": int(max_h * 3600)}  # fmt: skip
+
+
+async def estimate_for(db: Any, owner: base.Owner, provider: str, body: dict[str, Any]) -> dict[str, Any]:
+    """One confirmation for every paid provider (the same drawer shows either)."""
+    if provider == MODAL_ID:
+        return await modal_estimate(db, owner, body)
+    if provider == RUNPOD_ID:
+        if owner.kind != "level":
+            raise RunnerError("RunPod runs experiments in a later version: use Modal, SSH or this Mac.", 409)
+        return {**await estimate(db, owner.id, body), "provider": RUNPOD_ID}
+    raise RunnerError("That runner doesn't charge, so there's nothing to confirm.", 409)
+
+
 # ---- choosing a runner --------------------------------------------------------------------------------
 def set_workspace_runner(c: sqlite3.Connection, level_id: str, runner_id: str | None) -> None:
     lv = impl._ctx(c, level_id)
@@ -347,12 +504,13 @@ def _ts(s: str | None) -> datetime | None:
 
 
 def run_cost(price_per_hr: float, started_at: str, ref: dict[str, Any], now: datetime | None = None) -> float:
-    """Cost to when billing stopped (base.billed_until), never to "now" for a machine that's long gone."""
+    """Cost to when billing stopped (base.billed_until), never to "now" for a machine that's long gone.
+    The grace after the command's end is the provider's (a pod's dead-man; a sandbox ends at once)."""
     start = _ts(started_at)
     assert start is not None
     end = base.billed_until(
         now or datetime.now(UTC), deadline=_ts(ref.get("deadline")), command_started=_ts(ref.get("command_started")),
-        ran_s=ref.get("ran_s"), grace_s=float(runpod.GRACE_S),
+        ran_s=ref.get("ran_s"), grace_s=float(ref.get("grace_s", runpod.GRACE_S)),
     )  # fmt: skip
     return runpod.cost_of(price_per_hr, start, max(start, end))
 
@@ -459,7 +617,7 @@ class RunpodBackend(SshBackend):
         # the confirmation must have seen at least this total (prices can move between showing and starting)
         if float(confirm.get("total") or -1) + 1e-6 < est["total"]:
             raise impl.ImplError(f"The estimate changed to ${est['total']:.2f}. Check it and start again.")
-        name = runpod.pod_name(rid)
+        name = runpod.pod_name(rid, base.install_id(self.drv.home))
         deadline = runpod.deadline_for(est["max_minutes"] / 60)
         ref.update(
             name=name,
@@ -574,7 +732,7 @@ class RunpodBackend(SshBackend):
             async with runpod.Client(key) as cl:
                 for p in await cl.list():
                     if (
-                        runpod.is_ours(p.get("name"))
+                        runpod.is_ours(p.get("name"), base.install_id(self.drv.home))
                         and p.get("name") not in live
                         and p.get("status") != "TERMINATED"
                     ):
@@ -589,6 +747,278 @@ class RunpodBackend(SshBackend):
                 cfg = _j(r[0], {})
                 cfg["last_sweep"] = res
                 _save_config(c, RUNPOD_ID, cfg)
+        return res
+
+
+class ModalHandle:
+    """Where a Modal run is: its sandbox (once created) and the run's folder on the install's Volume. It
+    holds the run's ref, so the steps record what they learn (the sandbox id) in the same place."""
+
+    host = "Modal"
+
+    def __init__(self, rid: str, ref: dict[str, Any]) -> None:
+        self.rid, self.ref = rid, ref
+
+    @property
+    def dest(self) -> str:
+        return "Modal"
+
+
+class ModalBackend:
+    """A Modal sandbox (docs/phases/M9a.md §9.3): the image is built after your confirmation and before any
+    sandbox exists; the run's folder goes to the Volume; the sandbox's main process is the wrapper, so
+    creating it starts the run. Its log, state and outputs are on the Volume, read from here."""
+
+    kind = "modal"
+    detached = True
+    paid = True
+    poll_s = 3.0  # each poll reads the log through Modal's API
+
+    def __init__(self, drv: Remote) -> None:
+        self.drv = drv
+        self.images: dict[str, Any] = {}
+        self.stop_at: dict[str, float] = {}
+
+    def cl(self) -> modal_client.Adapter:
+        return modal_adapter()
+
+    async def call(self, f: Callable[..., Any], *a: Any, **kw: Any) -> Any:
+        return await asyncio.to_thread(f, *a, **kw)
+
+    def target(self, ref: dict[str, Any]) -> ModalHandle:
+        return ModalHandle(ref["run_id"], ref)
+
+    async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
+                      confirm: dict[str, Any], stop: asyncio.Event) -> ModalHandle:  # fmt: skip
+        db = self.drv.rt.db
+        if spec.dataset:
+            raise impl.ImplError(
+                "Level 3 trains on a dataset, which doesn't go to Modal yet: run it here, over SSH or on RunPod."
+            )
+        est = await modal_estimate(db, spec.owner, confirm)
+        if not est["ok"]:
+            raise impl.ImplError(est["reason"])
+        # the confirmation must have seen at least this total
+        if float(confirm.get("total") or -1) + 1e-6 < est["total"]:
+            raise impl.ImplError(f"The estimate changed to ${est['total']:.2f}. Check it and start again.")
+        install = base.install_id(self.drv.home)
+        # (1) the tags are the handle, saved before anything exists on Modal (Fable 3)
+        ref.update(install=install, tags={"paperpath": install, "run": rid}, target={"host": "Modal"},
+                   gpu=est["gpu_name"], gpu_id=est["gpu_id"], budget=est["budget"], timeout=est["sandbox_timeout"],
+                   grace_s=modal_client.GRACE_S)  # fmt: skip
+        await _set_ref(db, rid, ref, status="provisioning", price_per_hr=est["price_per_hr"],
+                       cost_estimate=est["total"], budget_cap=est["budget"], cost_actual=0)  # fmt: skip
+        self.drv.publish(spec.owner, rid, "provisioning")
+        pk = ", ".join(spec.requirements) or "no extra packages"
+        self.drv.line(rid, f"Building the image on Modal (Python {envs.PYTHON_VERSION}; {pk}). The first build of a package "
+                           "list takes a minute or two; Modal keeps it for next time.")  # fmt: skip
+        self.images[rid] = await self.call(self.cl().build_image, list(spec.requirements))
+        self.drv.line(rid, "Image ready.")
+        return self.target(ref)
+
+    async def install(self, rid: str, t: ModalHandle, spec: base.RunSpec) -> None:
+        return None  # the packages are in the image
+
+    def python(self, spec: base.RunSpec) -> str:
+        return self.cl().python
+
+    async def env(self, t: ModalHandle, spec: base.RunSpec) -> dict[str, str]:
+        device = "cuda" if t.ref.get("gpu_id") else "cpu"
+        self.drv.line(
+            spec.run_id, f"Device on Modal: {device}" + (f" ({t.ref.get('gpu')})" if device == "cuda" else "")
+        )
+        return {"PATH": "/usr/local/bin:/usr/bin:/bin", "PAPERPATH_DEVICE": device}
+
+    async def push_dataset(self, t: ModalHandle, rid: str, spec: dict[str, Any]) -> dict[str, Any]:
+        raise impl.ImplError("Datasets don't go to Modal yet.")
+
+    async def push(self, t: ModalHandle, rdir: Path, rid: str) -> None:
+        """(2) Before the sandbox exists: the run's folder onto the Volume. The wrapper stops the run
+        MARGIN_S before the sandbox's own timeout, so it can always write its state."""
+        rj = rdir / "run.json"
+        run = json.loads(rj.read_text())
+        run["timeout_s"] = max(
+            30.0, min(float(run["timeout_s"]), float(t.ref["timeout"]) - modal_client.MARGIN_S)
+        )
+        rj.write_text(json.dumps(run))
+        (rdir / remote.WRAPPER_NAME).write_text(remote.WRAPPER)
+        await self.call(
+            self.cl().upload, t.ref["install"], rdir, f"runs/{remote.check_run(rid)}", exclude=("log.txt",)
+        )
+
+    async def start(self, t: ModalHandle, rid: str, spec: base.RunSpec) -> None:
+        """(3) Create the sandbox: billing starts here, and so does the run."""
+        db = self.drv.rt.db
+        timeout = int(t.ref["timeout"])
+        deadline = datetime.now(UTC) + timedelta(seconds=timeout + 30)
+        t.ref["deadline"] = deadline.isoformat()
+        await _set_ref(
+            db, rid, t.ref, status="running", started_at=_now(), deadman_deadline=deadline.isoformat()
+        )
+        self.drv.publish(spec.owner, rid, "running")
+        d = f"{modal_client.VOL}/runs/{rid}"
+        image = self.images.pop(rid, None)
+        if image is None:  # restarted between building and starting (not normally reached)
+            image = await self.call(self.cl().build_image, list(spec.requirements))
+        sid = await self.call(self.cl().create, install=t.ref["install"], image=image,
+                              args=[self.cl().python, f"{d}/{remote.WRAPPER_NAME}", "run.json"], workdir=d,
+                              tags=t.ref["tags"], timeout=timeout, gpu=t.ref.get("gpu_id") or None)  # fmt: skip
+        t.ref["sandbox_id"] = sid
+        await _set_ref(db, rid, t.ref)
+        self.drv.line(
+            rid,
+            f"Sandbox {sid} started ({t.ref.get('gpu') or 'CPU only'}; Modal stops it after {timeout // 60} min).",
+        )
+
+    async def heartbeat(self, t: ModalHandle) -> None:
+        return None
+
+    async def _sid(self, t: ModalHandle) -> str | None:
+        if t.ref.get("sandbox_id"):
+            return str(t.ref["sandbox_id"])
+        found = await self.call(self.cl().find, t.ref.get("tags"))
+        return found[0].id if found else None
+
+    async def _state(self, t: ModalHandle, rid: str) -> dict[str, Any] | None:
+        raw = await self.call(self.cl().read, t.ref["install"], f"runs/{rid}/state.json")
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError:
+            return None
+
+    async def poll(self, t: ModalHandle, rid: str, offset: int) -> remote.Poll:
+        """(5) The log by offset from the Volume (a few seconds behind); the sandbox's end from Modal. The exit
+        code comes from state.json, never from the sandbox (Fable 1)."""
+        log_b = await self.call(self.cl().read, t.ref["install"], f"runs/{rid}/log.txt") or b""
+        text = log_b[offset:].decode("utf-8", errors="replace")
+        size = max(offset, len(log_b))
+        st = await self._state(t, rid)
+        if st is not None:
+            return remote.Poll(text, size, st, False)
+        sid = await self._sid(t)
+        rc = await self.call(self.cl().poll, sid) if sid else 0
+        if rc is None:
+            since = self.stop_at.get(rid)
+            if since is not None and time.monotonic() - since > 30 and sid:  # (6) it didn't stop: end it
+                await self.call(self.cl().terminate, sid)
+                return remote.Poll(text, size, {"returncode": None, "cancelled": True, "seconds": 0}, False)
+            return remote.Poll(text, size, None, True)
+        for _ in range(6):  # the Volume commits the wrapper's last writes as the sandbox ends
+            await asyncio.sleep(2)
+            st = await self._state(t, rid)
+            if st is not None:
+                log_b = await self.call(self.cl().read, t.ref["install"], f"runs/{rid}/log.txt") or b""
+                return remote.Poll(
+                    log_b[offset:].decode("utf-8", errors="replace"), max(offset, len(log_b)), st, False
+                )
+        # ended with no state: Modal's own timeout killed it (Fable 17), or it was ended outside PaperPath
+        if self.past_deadline(t.ref, slack_s=-60):
+            return remote.Poll(text, size, {"returncode": None, "timed_out": True, "seconds": 0}, False)
+        self.drv.line(rid, "The sandbox ended without finishing the run (was it stopped on Modal's side?).")
+        return remote.Poll(text, size, {"returncode": None, "seconds": 0}, False)
+
+    async def signal_stop(self, t: ModalHandle, rid: str) -> None:
+        """(6) SIGTERM to the wrapper: it stops the command and writes its state; poll() ends the sandbox if
+        that hasn't happened within 30 s."""
+        self.stop_at.setdefault(rid, time.monotonic())
+        sid = await self._sid(t)
+        if sid:
+            await self.call(self.cl().exec, sid,
+                            ["sh", "-c", f"kill -TERM $(cat {modal_client.VOL}/runs/{remote.check_run(rid)}/wrapper.pid)"])  # fmt: skip
+
+    async def pull(self, t: ModalHandle, rid: str, rel: str, dst: Path, max_mb: int | None = None) -> bool:
+        """(7) From the Volume: one file, or a folder (files over max_mb stay there and are listed)."""
+        cl, install = self.cl(), t.ref["install"]
+        base_rel = f"runs/{remote.check_run(rid)}/"
+        if not rel.endswith("/"):
+            data = await self.call(cl.read, install, base_rel + rel)
+            if data is None:
+                return False
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+            return True
+        entries = await self.call(cl.listdir, install, base_rel + rel)
+        for path, size in entries:
+            sub = path.split(base_rel + rel, 1)[-1].lstrip("/")
+            if not sub or ".." in sub.split("/") or (max_mb and size > max_mb * 1024 * 1024):
+                continue
+            data = await self.call(cl.read, install, path)
+            if data is not None:
+                out = dst / sub
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(data)
+        return bool(entries)
+
+    def past_deadline(self, ref: dict[str, Any], slack_s: float = 0) -> bool:
+        d = _ts(ref.get("deadline"))
+        return d is not None and datetime.now(UTC) > d + timedelta(seconds=slack_s)
+
+    async def release(self, rid: str) -> None:
+        """(8) End the sandbox (a no-op if it has), drop the run's folder from the Volume, record the cost."""
+        db = self.drv.rt.db
+        self.images.pop(rid, None)
+        self.stop_at.pop(rid, None)
+        with db.read() as c:
+            row = c.execute(
+                "SELECT remote_ref_json, price_per_hr, started_at FROM impl_runs WHERE id = ?", (rid,)
+            ).fetchone()
+        ref = _j(row[0], {})
+        if ref.get("tags") and not ref.get("terminated"):
+            try:
+                cl = self.cl()
+                ids = {ref["sandbox_id"]} if ref.get("sandbox_id") else set()
+                ids |= {x.id for x in await self.call(cl.find, ref["tags"])}  # by tag, never only by id
+                for sid in ids:
+                    await self.call(cl.terminate, sid)
+                if ref.get("install"):
+                    await self.call(cl.remove, ref["install"], f"runs/{rid}")
+                ref["terminated"] = _now()
+                if ids:
+                    self.drv.line(rid, "Sandbox ended.")
+            except (modal_client.ModalError, RunnerError) as e:
+                self.drv.line(rid, f"Couldn't end the sandbox ({e}). Modal stops it at its time limit, and PaperPath "
+                                   "checks again at its next start.")  # fmt: skip
+        cost = run_cost(float(row[1]), row[2], ref) if row[1] and row[2] else 0.0
+        async with db.write() as c:
+            prev = c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()
+            if not _j(prev[0], {}).get("billed") and row[2]:
+                add_spend(c, MODAL_ID, cost)
+                ref["billed"] = cost
+            c.execute(
+                "UPDATE impl_runs SET remote_ref_json = ?, cost_actual = ? WHERE id = ?",
+                (json.dumps(ref), cost, rid),
+            )
+
+    async def orphans(self) -> dict[str, Any]:
+        """This install's sandboxes that no live run owns are ended; another install's are listed, never
+        touched (Fable 22). Recorded on the Modal runner for the notice."""
+        if _modal_token() is None:
+            return {"checked": False, "terminated": [], "others": []}
+        install = base.install_id(self.drv.home)
+        with self.drv.rt.db.read() as c:
+            live = {r[0] for r in c.execute("SELECT id FROM impl_runs WHERE runner_id = ? AND status IN ('queued','provisioning','running')", (MODAL_ID,))}  # fmt: skip
+        done: list[dict[str, Any]] = []
+        others: list[dict[str, Any]] = []
+        try:
+            cl = self.cl()
+            for sb in await self.call(cl.find, None):
+                if sb.returncode is not None:
+                    continue
+                if sb.tags.get("paperpath") == install:
+                    if sb.tags.get("run") not in live:
+                        await self.call(cl.terminate, sb.id)
+                        done.append({"id": sb.id, "name": sb.tags.get("run") or sb.id})
+                elif "paperpath" in sb.tags:
+                    others.append({"id": sb.id, "name": sb.tags.get("run") or sb.id})
+        except (modal_client.ModalError, RunnerError) as e:
+            return {"checked": False, "error": str(e), "terminated": done, "others": others}
+        res = {"checked": True, "terminated": done, "others": others, "at": _now()}
+        async with self.drv.rt.db.write() as c:
+            r = c.execute("SELECT config_json FROM runners WHERE id = ?", (MODAL_ID,)).fetchone()
+            if r:
+                cfg = _j(r[0], {})
+                cfg["last_sweep"] = res
+                _save_config(c, MODAL_ID, cfg)
         return res
 
 
@@ -607,6 +1037,7 @@ class Remote:
             "local": LocalBackend(),
             "ssh": SshBackend(self),
             "runpod": RunpodBackend(self),
+            "modal": ModalBackend(self),
         }
 
     @property
@@ -669,7 +1100,14 @@ class Remote:
                 )
             self.line(rid, f"Running on {t.host}. You can close PaperPath: the run keeps going there.")
             return await self.follow(rid)
-        except (asyncio.CancelledError, remote.RemoteError, runpod.RunPodError, impl.ImplError, OSError) as e:
+        except (
+            asyncio.CancelledError,
+            remote.RemoteError,
+            runpod.RunPodError,
+            impl.ImplError,
+            OSError,
+            ValueError,
+        ) as e:
             if isinstance(e, asyncio.CancelledError) and self.mgr.closing and not stop.is_set():
                 raise  # PaperPath is closing: the run stays live and is reattached (or torn down) at the next start
             cancelled = isinstance(e, asyncio.CancelledError) or stop.is_set()
@@ -757,11 +1195,12 @@ class Remote:
             async with db.write() as c:
                 ref["offset"] = offset
                 c.execute("UPDATE impl_runs SET remote_ref_json = ? WHERE id = ?", (json.dumps(ref), rid))
+            every = float(getattr(be, "poll_s", POLL_S))
             if stop.is_set():
-                await asyncio.sleep(POLL_S)
+                await asyncio.sleep(every)
             else:
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), POLL_S)
+                    await asyncio.wait_for(stop.wait(), every)
 
     async def _pull_tb(self, be: Any, t: remote.Target, rid: str, run: dict[str, Any]) -> None:
         if not run.get("tb_logdir"):
@@ -868,9 +1307,13 @@ class Remote:
         except Exception:
             log.warning("reattach %s failed", rid, exc_info=True)
 
-    async def sweep_orphans(self) -> dict[str, Any]:
-        """Leftover paid machines no live run owns (RunPod today; Modal in M9a-3)."""
-        res: dict[str, Any] = await self.backends["runpod"].orphans()
-        if res.get("terminated"):
-            self.rt.bus.publish("compute.changed", orphans=len(res["terminated"]))
-        return res
+    async def sweep_orphans(self, provider: str | None = None) -> dict[str, Any]:
+        """Leftover paid machines no live run owns: one provider's result, or (no provider: at start) every
+        paid provider's, keyed by provider."""
+        out: dict[str, Any] = {}
+        for p in [provider] if provider else list(PROVIDERS):
+            res: dict[str, Any] = await self.backends[p].orphans()
+            if res.get("terminated"):
+                self.rt.bus.publish("compute.changed", orphans=len(res["terminated"]))
+            out[p] = res
+        return out[provider] if provider else out

@@ -1,0 +1,282 @@
+"""M9a-3 (docs/phases/M9a.md §9.3, §9.7): Modal runs on FakeModal (runners/fake_modal.py).
+
+An exercise end to end (confirm, image, Volume, sandbox tagged before it exists, result, cost, folder
+dropped); refused without a confirmation, over a changed estimate, over the per-run limit and the monthly
+cap; an experiment with outputs and its journal entry; stop; PaperPath closed mid-run → reattach → finish;
+closed past the deadline → timed_out, charged at most to the deadline; the sweep (ours ended, another
+install's untouched); outputs over the cap stay on the Volume.
+"""
+
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from tests.backend.integration.test_impl_api import install, level, settle, solution_of, wait_for, world  # noqa: F401
+from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
+from tests.backend.integration.test_remote_runs import _ready_level, _write
+
+from paperpath.runners import base, fake_modal, modal_client, runpod
+
+TOKEN = {"token_id": fake_modal.TOKEN_ID, "token_secret": fake_modal.TOKEN_SECRET}
+LIVE = ("queued", "provisioning", "running")
+
+
+@pytest.fixture()
+def fake(tmp_path, monkeypatch):
+    root = tmp_path / "fake-modal"
+    root.mkdir()
+    monkeypatch.setenv("PAPERPATH_DEV", "1")
+    monkeypatch.setenv("PAPERPATH_MODAL_FAKE", str(root))
+    fake_modal.CALLS.clear()
+    yield root
+    for s in list(fake_modal.SANDBOXES.values()):  # nothing outlives a test
+        s.kill()
+    fake_modal.SANDBOXES.clear()
+
+
+def _rt(client):
+    return client.app.app.state.runtime if hasattr(client.app, "app") else client.app.state.runtime
+
+
+def _wait_end(client, rid: str, timeout: float = 120) -> dict:
+    return wait_for(
+        lambda: (x := client.get(f"/api/impl/runs/{rid}").json())["status"] not in LIVE and x, timeout, 0.4
+    )
+
+
+def _est(client, kind: str, oid: str, **kw) -> dict:
+    r = client.post(
+        "/api/runs/estimate", json={"owner": {"kind": kind, "id": oid}, "provider": "modal", **kw}
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _confirm(e: dict) -> dict:
+    return {"gpu_id": e["gpu_id"], "budget": e["budget"], "total": e["total"]}
+
+
+def _alive() -> list[str]:
+    return [s.id for s in fake_modal.SANDBOXES.values() if s.proc.poll() is None]
+
+
+def test_modal_exercise_confirm_run_cost_limits_and_sweep(client, world, fake, tmp_path):
+    # the token is write-only: only a hint of its ID comes back
+    s = client.put("/api/runners/modal", json={**TOKEN, "gpu": "T4", "budget": 2, "monthly_cap": 10}).json()
+    assert (
+        s["has_token"]
+        and fake_modal.TOKEN_SECRET not in json.dumps(s)
+        and fake_modal.TOKEN_ID not in json.dumps(s)
+    )
+    t = client.post("/api/runners/modal/test").json()
+    assert t["ok"] and "fake-workspace" in t["message"]
+    assert client.get("/api/runners").json()["modal"]["workspace"] == "fake-workspace"
+
+    lid = _ready_level(client, world)
+    client.put(f"/api/impl/levels/{lid}/runner", json={"runner_id": "modal"})
+
+    # no confirmation, no sandbox
+    assert client.post(f"/api/impl/levels/{lid}/run", json={"kind": "tests"}).status_code == 409
+    e = _est(client, "level", lid)
+    rate = modal_client.rate_per_s("T4")
+    assert e["ok"] and e["gpu_id"] == "T4" and e["price_per_hr"] == pytest.approx(rate * 3600, rel=1e-3)
+    assert e["total"] <= 2 and e["sandbox_timeout"] >= 60 + modal_client.MARGIN_S - 1, e
+    # a confirmation that showed less than the real total starts nothing
+    r = client.post(
+        f"/api/impl/levels/{lid}/run", json={"kind": "tests", "confirm": {**_confirm(e), "total": 0}}
+    )
+    res = _wait_end(client, r.json()["run_id"])
+    assert res["status"] == "failed" and "estimate changed" in res["result"]["error"]
+    assert not [c for c in fake_modal.CALLS if c["op"] in ("build_image", "create")]
+
+    # the run: image built, folder on the Volume, sandbox tagged, result back, sandbox ended, cost recorded
+    _write(client, lid, solution_of(1))
+    rid = client.post(f"/api/impl/levels/{lid}/run", json={"kind": "tests", "confirm": _confirm(e)}).json()[
+        "run_id"
+    ]
+    res = _wait_end(client, rid)
+    assert res["status"] == "succeeded" and res["result"]["passed"] == 6, (res["status"], res["log"][-15:])
+    assert res["remote"]["kind"] == "modal" and res["remote"]["terminated"]
+    install_id = base.install_id(_rt(client).settings.home)
+    ops = [c["op"] for c in fake_modal.CALLS]
+    assert (
+        ops.index("build_image") < ops.index("upload") < ops.index("create")
+    )  # image, then folder, then sandbox
+    create = next(c for c in fake_modal.CALLS if c["op"] == "create")
+    assert create["tags"] == {"paperpath": install_id, "run": rid} and create["gpu"] == "T4"
+    assert create["timeout"] == e["sandbox_timeout"]  # Modal's hard limit = what the confirmation showed
+    assert not _alive()
+    vol = fake / "volumes" / f"paperpath-{install_id}" / "runs"
+    assert (
+        not (vol / rid).exists() and (vol / f"{rid}.removed").is_dir()
+    )  # its folder is dropped after the pull
+    run = json.loads((vol / f"{rid}.removed" / "run.json").read_text())
+    assert run["timeout_s"] <= create["timeout"] - modal_client.MARGIN_S  # the wrapper stops first
+    assert any("Building the image" in x for x in res["log"]) and level(client, lid)["points_awarded"] == 4
+    runs = client.get("/api/runs").json()
+    assert runs["runs"][0]["runner_kind"] == "modal" and 0 < runs["spent"]["modal"] <= e["total"]
+    assert set(runs["spent"]) == {"runpod", "modal"}
+
+    # the per-run limit and the monthly cap refuse a run that could cross them
+    client.put("/api/runners/modal", json={"monthly_cap": 0.001})
+    e2 = _est(client, "level", lid)
+    assert not e2["ok"] and "month's" in e2["reason"]
+    client.put("/api/runners/modal", json={"monthly_cap": 10})
+    e3 = _est(client, "level", lid, gpu_id="H100", budget=0.01)
+    assert not e3["ok"] and "not enough" in e3["reason"]
+    r = client.post(f"/api/impl/levels/{lid}/run", json={"kind": "tests", "confirm": _confirm(e3)})
+    assert _wait_end(client, r.json()["run_id"])["status"] == "failed"
+
+    # the sweep: this install's sandbox with no live run is ended; another install's is listed, untouched
+    fm = fake_modal.FakeModal(fake, fake_modal.TOKEN_ID, fake_modal.TOKEN_SECRET)
+    sleep = [sys.executable, "-c", "import time; time.sleep(120)"]
+    mine = fm.create(install=install_id, image=None, args=sleep, workdir=str(tmp_path),
+                     tags={"paperpath": install_id, "run": "run-aaaaaaaaaaaa"}, timeout=300, gpu=None)  # fmt: skip
+    theirs = fm.create(install="f" * 12, image=None, args=sleep, workdir=str(tmp_path),
+                       tags={"paperpath": "f" * 12, "run": "run-bbbbbbbbbbbb"}, timeout=300, gpu=None)  # fmt: skip
+    sw = client.post("/api/runners/modal/sweep").json()
+    assert [x["id"] for x in sw["terminated"]] == [mine] and [x["id"] for x in sw["others"]] == [theirs], sw
+    wait_for(lambda: _alive() == [theirs], 10, 0.2)
+    assert client.get("/api/runners").json()["modal"]["last_sweep"]["checked"]
+
+
+MAIN = """from pathlib import Path
+import json, os, sys, time
+time.sleep(float(os.environ.get("PP_SLEEP", "0") or 0))
+Path("outputs").mkdir(exist_ok=True)
+Path("outputs/result.json").write_text(json.dumps({"device": os.environ.get("PAPERPATH_DEVICE")}))
+print("done on", os.environ.get("PAPERPATH_DEVICE"))
+"""
+
+
+def _exp(client, main: str = MAIN) -> str:
+    eid = client.post(
+        "/api/experiments", json={"title": "Modal check", "hypothesis": "It runs.", "paper_ids": []}
+    ).json()["id"]
+    assert (
+        client.put(f"/api/experiments/{eid}/file", json={"path": "main.py", "text": main}).status_code == 200
+    )
+    assert (
+        client.put(f"/api/experiments/{eid}/file", json={"path": "requirements.txt", "text": ""}).status_code
+        == 200
+    )
+    assert client.patch(f"/api/experiments/{eid}", json={"runner_id": "modal"}).status_code == 200
+    return eid
+
+
+def _start(client, eid: str) -> str:
+    e = _est(client, "experiment", eid)
+    assert e["ok"], e
+    r = client.post(f"/api/experiments/{eid}/run", json={"confirm": _confirm(e)})
+    assert r.status_code == 200, r.text
+    return r.json()["run_id"]
+
+
+def test_modal_experiment_outputs_stop_reattach_and_deadline(client, world, fake, monkeypatch):
+    client.put("/api/runners/modal", json={**TOKEN, "gpu": "", "budget": 2, "monthly_cap": 10})
+    eid = _exp(client)
+    assert client.post(f"/api/experiments/{eid}/run", json={}).status_code == 409  # paid: confirm first
+
+    # a run: outputs come back into the experiment's folder, and the journal gets its entry
+    rid = _start(client, eid)
+    res = _wait_end(client, rid)
+    assert res["status"] == "succeeded", res["log"][-12:]
+    out = _rt(client).settings.home / "experiments" / eid / "runs" / rid / "outputs" / "result.json"
+    assert json.loads(out.read_text()) == {"device": "cpu"}
+    ents = client.get(f"/api/journal?experiment_id={eid}").json()["entries"]
+    assert (
+        ents[0]["kind"] == "run"
+        and ents[0]["run"]["runner_kind"] == "modal"
+        and ents[0]["run"]["cost"] is not None
+    )
+
+    # stop: SIGTERM to the wrapper, which writes its state; the sandbox is ended
+    client.put(
+        f"/api/experiments/{eid}/file", json={"path": "main.py", "text": "import time\ntime.sleep(90)\n"}
+    )
+    rid = _start(client, eid)
+    wait_for(lambda: any("Sandbox" in x for x in client.get(f"/api/impl/runs/{rid}").json()["log"]), 60, 0.3)
+    time.sleep(1)
+    t0 = time.time()
+    assert client.post(f"/api/impl/runs/{rid}/stop").status_code == 200
+    res = _wait_end(client, rid, 60)
+    assert res["status"] == "cancelled" and time.time() - t0 < 30, (res["status"], res["log"][-8:])
+    assert not _alive()
+
+    mgr = _rt(client).parts["impl"]
+    portal = client.portal if hasattr(client, "portal") else None
+
+    async def close() -> None:  # PaperPath closes: the run stays live on Modal
+        mgr.closing = True
+        task = mgr.tasks[f"exp:{eid}"]
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        mgr.closing = False
+
+    async def reopen() -> int:
+        return int(await mgr.remote.reattach())
+
+    def call(f):
+        return portal.call(f) if portal else asyncio.run(f())
+
+    # closed mid-run → reopened → followed again → finished
+    client.put(f"/api/experiments/{eid}/file", json={"path": "main.py", "text": MAIN.replace('"0"', '"4"')})
+    rid = _start(client, eid)
+    wait_for(lambda: any("Sandbox" in x for x in client.get(f"/api/impl/runs/{rid}").json()["log"]), 60, 0.3)
+    call(close)
+    assert client.get(f"/api/impl/runs/{rid}").json()["status"] == "running"
+    assert call(reopen) == 1
+    res = _wait_end(client, rid)
+    assert res["status"] == "succeeded", res["log"][-8:]
+
+    # closed past the deadline: Modal's own timeout killed it (no state) → timed_out, charged at most to it
+    from paperpath.services import remote_runs
+
+    real = remote_runs.modal_estimate
+
+    async def short(db, owner, body):
+        return {**await real(db, owner, body), "sandbox_timeout": 3}
+
+    monkeypatch.setattr(remote_runs, "modal_estimate", short)
+    client.put(
+        f"/api/experiments/{eid}/file", json={"path": "main.py", "text": "import time\ntime.sleep(90)\n"}
+    )
+    rid = _start(client, eid)
+    wait_for(lambda: any("Sandbox" in x for x in client.get(f"/api/impl/runs/{rid}").json()["log"]), 60, 0.3)
+    call(close)
+    wait_for(lambda: not _alive(), 20, 0.3)
+    call(reopen)
+    res = _wait_end(client, rid, 60)
+    assert res["status"] == "timed_out", (res["status"], res["log"][-8:])
+    with _rt(client).db.read() as c:
+        price, started, ref = c.execute(
+            "SELECT price_per_hr, started_at, remote_ref_json FROM impl_runs WHERE id = ?", (rid,)
+        ).fetchone()
+    ref = json.loads(ref)
+    from datetime import datetime
+
+    def ts(x):
+        return datetime.fromisoformat(x.replace("Z", "+00:00"))
+
+    assert res["cost_actual"] <= runpod.cost_of(price, ts(started), ts(ref["deadline"])) + 1e-9
+
+    # outputs over the cap stay on the Volume
+    be = mgr.remote.backends["modal"]
+    install_id = base.install_id(_rt(client).settings.home)
+    d = fake / "volumes" / f"paperpath-{install_id}" / "runs" / "run-cccccccccccc" / "outputs"
+    d.mkdir(parents=True)
+    (d / "small.txt").write_text("ok")
+    (d / "big.bin").write_bytes(b"0" * (2 * 1024 * 1024))
+    h = be.target({"run_id": "run-cccccccccccc", "install": install_id})
+    dst = Path(_rt(client).settings.home) / "pulled"
+    assert call(lambda: be.pull(h, "run-cccccccccccc", "outputs/", dst, max_mb=1))
+    assert (dst / "small.txt").read_text() == "ok" and not (dst / "big.bin").exists()

@@ -936,8 +936,9 @@ class Manager:
                     )
             self.rt.bus.publish("journal.changed", experiment_id=owner.id, run_id=rid)
 
-    async def start_experiment_run(self, exp_id: str) -> str:
-        """Run an experiment's command on its runner (this Mac or an SSH host in M9a-2)."""
+    async def start_experiment_run(self, exp_id: str, confirm: dict[str, Any] | None = None) -> str:
+        """Run an experiment's command on its runner: this Mac, an SSH host, or Modal (after you confirm
+        the cost)."""
         from paperpath.services import experiments as exps
         from paperpath.services import remote_runs
 
@@ -953,9 +954,11 @@ class Manager:
             ensure_env_row(c, h, reqs)
             default = c.execute("SELECT id FROM runners WHERE is_default = 1 AND is_archived = 0").fetchone()
             runner = remote_runs.runner_row(c, e["runner_id"] or (default[0] if default else "local"))
-            if runner["kind"] not in ("local", "ssh") or runner["is_archived"]:
+            if runner["kind"] not in ("local", "ssh", "modal") or runner["is_archived"]:
                 runner = remote_runs.runner_row(c, "local")
             be = self.remote.backend(runner["kind"])
+            if be.paid and not confirm:
+                raise ImplError(f"A {runner['name']} run needs your confirmation of its cost first.", 409)
             if not be.detached:
                 env = env_state(c, self.home, h)
                 if env is None or env["status"] != "ready":
@@ -975,7 +978,9 @@ class Manager:
         build = lambda c: exps.spec(c, self.home, exp_id, rid)  # noqa: E731
         if be.detached:
             self.remote.stops[rid] = asyncio.Event()
-            self.tasks[owner.busy_key] = asyncio.create_task(self.remote.run(rid, owner, runner, None, build))
+            self.tasks[owner.busy_key] = asyncio.create_task(
+                self.remote.run(rid, owner, runner, confirm, build)
+            )
         else:
             self.tasks[owner.busy_key] = asyncio.create_task(self._run_local(rid, owner, build))
         self.rt.bus.publish("impl.changed", **owner.fields, run_id=rid, status="queued")

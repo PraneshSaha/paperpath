@@ -98,7 +98,7 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `CodeEditor` | `impl/CodeEditor.tsx` | Monaco, bundled locally (lazy chunk, no CDN): Python highlighting, one model per file path (undo survives tab switches), follows the app theme, `readOnly` with a message for locked files. Only the Implement page loads it |
 | `EnvConfirm` | `impl/EnvConfirm.tsx` | the one confirmation before code runs: pinned packages (off-list ones flagged), download estimate, the env folder, the "isn't a security sandbox" sentence, Install → live uv log → Stop |
 | `DatasetPicker` | `impl/DatasetPicker.tsx` | inline (a level waiting for data) or in a `Drawer`: dataset, split, samples, seed, classes; the estimate says download size, subset size and that a subset is an index, not a copy; gated sets show their terms and Attach folder |
-| `RunnerPicker`, `RunpodConfirmDrawer`, `RemoteStatus` | `impl/RunnerPicker.tsx` | where an exercise runs: a ghost `Menu` in the run bar (Local, SSH hosts, RunPod; "Manage runners" link); a first-use `Drawer` listing exactly what is uploaded; the RunPod confirmation (live price, longest run, the most it can cost, the month, refusal reason); a one-line status for a remote run (host, or GPU · cost so far · stops by) |
+| `RunnerPicker`, `PaidConfirmDrawer`, `RemoteStatus`, `usableRunners` | `impl/RunnerPicker.tsx` | where an exercise runs: a ghost `Menu` in the run bar (Local, SSH hosts, RunPod, Modal; Modal disabled for level 3 with the reason; "Manage runners" link); a first-use `Drawer` listing exactly what is uploaded; **the one paid-run confirmation** for RunPod and Modal, levels and experiments (rate per second and hour, longest run, at most, per-run limit, this month, what closing PaperPath does, the rates' date; refusal reason disables Start); a one-line status for a remote run (host, or provider · GPU · cost so far · stops by) |
 | `SshRunners`, `RunpodRunner` | `routes/prefs/RemoteRunners.tsx` | Compute's SSH hosts (add/edit form, Test with what was found, Make default, Remove with an inline confirm) and RunPod (write-only key with a hint, prices, budget, monthly cap, leftover-pod check and notice) |
 | debate (`.debate`, `.turn`, `.turn.me`) | `routes/paths/OpenProblems.tsx` | a two-party exchange: the learner right-aligned on `--surface-2` (plain text), the other party left on `--surface` (Markdown), each under a small uppercase "You" / "Opponent" |
 | rubric (`.rubric`, `.dots`) | `routes/paths/OpenProblems.tsx` | an assessment row per criterion: label, five dots (accent = earned), one-line reason; reasons wrap under the dots on phones |
@@ -404,3 +404,12 @@ Rules:
     warn).
   - Error copy: provider test failures are plain sentences that say what to check ("can't reach the
     provider: check the base URL…"). A raw exception name appears only when nothing better is known.
+
+- M9a-3 (Modal):
+  - `RunpodConfirmDrawer` became `PaidConfirmDrawer`, shared by RunPod and Modal, the Implement page and
+    the experiment Run card. Never fork it per provider.
+  - Preferences → Compute gained `Spending` (provider, spent, cap, a meter; reuses `.runs-table`) and
+    `ModalRunner` (two write-only token fields, Save and test, default GPU with $/hr, per-run limit,
+    monthly cap, Check for leftover sandboxes, other installs' sandboxes listed only).
+  - `PROVIDER_NAME` and `isPaid` (lib/runners) are the one place provider names live.
+

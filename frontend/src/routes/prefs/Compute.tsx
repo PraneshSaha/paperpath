@@ -1,4 +1,5 @@
-/** Preferences → Compute: the local runner (device, environments, disk use, clean up). SSH hosts and RunPod (M6). */
+/** Preferences → Compute: spending per provider, the local runner (device, environments, disk use, clean up),
+ * SSH hosts and RunPod (M6), Modal (M9a). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -10,7 +11,7 @@ import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { bytes, impl } from "../../lib/impl";
 import { runners, useRunners } from "../../lib/runners";
-import { RunpodRunner, SshRunners } from "./RemoteRunners";
+import { ModalRunner, RunpodRunner, Spending, SshRunners } from "./RemoteRunners";
 
 export function ComputePrefs() {
   const qc = useQueryClient();
@@ -38,6 +39,7 @@ export function ComputePrefs() {
     <QueryState pending={q.isPending} error={q.error}>
       {d && (
         <div className="flex flex-col gap-3">
+          {rq.data && <Spending runpod={rq.data.runpod} modal={rq.data.modal} />}
           <Card role="region" aria-labelledby="local-h" data-testid="local-runner">
             <CardHeader
               title={<span id="local-h">Local runner</span>}
@@ -99,6 +101,7 @@ export function ComputePrefs() {
           </Card>
           {rq.data && <SshRunners list={rq.data.runners} />}
           {rq.data && <RunpodRunner s={rq.data.runpod} row={rq.data.runners.find((r) => r.kind === "runpod")} />}
+          {rq.data && <ModalRunner s={rq.data.modal} />}
           <ErrorText error={rq.error} />
         </div>
       )}

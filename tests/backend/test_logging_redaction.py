@@ -45,3 +45,10 @@ def test_httpx_style_records_with_args_are_redacted_by_the_handler_filter():
     finally:
         log.removeHandler(h)
     assert seen and "SECRET42" not in seen[0] and "api_key=…[redacted]" in seen[0]
+
+
+def test_modal_tokens_are_redacted():
+    """M9a-3 (Fable 38): a Modal token ID and secret never reach the log, whatever logs them."""
+    out = redact("modal client ak-4Fq9ZtA1bC2dE3fG secret as-Zx81LmNo27PqRs45")
+    assert "4Fq9ZtA1bC2dE3fG" not in out and "Zx81LmNo27PqRs45" not in out
+    assert "task-queue" in redact("task-queue as-is mask-it")  # ordinary words with a/k/s stay readable

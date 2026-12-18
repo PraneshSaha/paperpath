@@ -105,8 +105,8 @@ async def _remote_boot(mgr: Any) -> None:
         n = await mgr.remote.reattach()
         if n:
             log.info("reattached to %d remote run(s)", n)
-        res = await mgr.remote.sweep_orphans()
-        if res.get("terminated"):
-            log.warning("terminated %d leftover RunPod pod(s)", len(res["terminated"]))
+        for provider, res in (await mgr.remote.sweep_orphans()).items():
+            if res.get("terminated"):
+                log.warning("terminated %d leftover %s machine(s)", len(res["terminated"]), provider)
     except Exception:
         log.warning("remote runs: start-up checks failed", exc_info=True)

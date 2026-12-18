@@ -8,11 +8,10 @@ import { Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Button } from "../../components/ui/button";
 import { impl } from "../../lib/impl";
-import { minutes, money, runnerLabel, runners, type RunItem } from "../../lib/runners";
+import { isPaid, minutes, money, PROVIDER_NAME, runnerLabel, runners, type RunItem } from "../../lib/runners";
 import { useSSE } from "../../lib/sse";
 
 const TONE: Record<string, Tone> = { succeeded: "good", failed: "bad", timed_out: "bad", cancelled: "warn", running: "acc", provisioning: "acc", queued: "neutral" };
-const PROVIDER: Record<string, string> = { runpod: "RunPod", modal: "Modal" };
 const LABEL: Record<string, string> = { succeeded: "passed", timed_out: "time limit", cancelled: "stopped", provisioning: "starting pod" };
 
 function result(r: RunItem): string {
@@ -32,7 +31,7 @@ export function RunsPage() {
     <Page
       title="Runs"
       subtitle="Exercise and experiment runs, on every runner. Remote runs keep going when you close PaperPath."
-      badges={q.data ? Object.entries(q.data.spent ?? { runpod: q.data.month_spent }).map(([p, usd]) => <Pill key={p}>{PROVIDER[p] ?? p} this month: {money(usd)}</Pill>) : undefined}
+      badges={q.data ? Object.entries(q.data.spent ?? { runpod: q.data.month_spent }).map(([p, usd]) => <Pill key={p}>{PROVIDER_NAME[p as keyof typeof PROVIDER_NAME] ?? p} this month: {money(usd)}</Pill>) : undefined}
     >
       <QueryState pending={q.isPending} error={q.error}>
         {runs.length === 0 ? (
@@ -85,8 +84,8 @@ export function RunsPage() {
                     </td>
                     <td className="text-right tabular-nums">{r.seconds != null ? (r.seconds < 90 ? `${r.seconds.toFixed(1)} s` : minutes(r.seconds / 60)) : "—"}</td>
                     <td className="text-right tabular-nums">
-                      {r.runner_kind === "runpod" ? money(r.cost_actual ?? r.cost_estimate) : "—"}
-                      {r.runner_kind === "runpod" && r.cost_actual == null && r.cost_estimate != null && <span className="text-muted"> est.</span>}
+                      {isPaid(r.runner_kind) ? money(r.cost_actual ?? r.cost_estimate) : "—"}
+                      {isPaid(r.runner_kind) && r.cost_actual == null && r.cost_estimate != null && <span className="text-muted"> est.</span>}
                     </td>
                     <td className="text-right">{["running", "queued", "provisioning"].includes(r.status) && <StopButton id={r.id} />}</td>
                   </tr>

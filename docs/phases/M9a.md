@@ -218,6 +218,29 @@ the user approves first (§9.8).
     CPU only, cents): it creates, runs, reattaches, stops and sweeps, and prints pass/fail for each rule in
     §9.7. Claude never runs it. M9a-3 isn't called done until it passes.
 
+### 9.3.1 As built (M9a-3), and where it differs
+- **Order of a run:** `acquire` checks the estimate against the confirmation and saves the tags, then builds
+  the image (status `provisioning`); `push` uploads to the Volume and clamps `run.json`'s timeout to the
+  sandbox timeout minus 2 minutes; `start` creates the sandbox. Billing (`started_at`, the deadline) starts
+  at `start`. Same steps as above, in the shared driver's order.
+- **Image build output isn't streamed** line by line: the run log shows "Building the image…" and then the
+  result or the mapped error. The SDK's build log isn't exposed through the adapter yet.
+- **CPU and memory rates** (`modal_client.MODAL_RATES`): the GPU per-second rates were checked against
+  Modal's pricing page on 2026-12-18. The CPU and memory rates are the list rates times 3 for sandboxes
+  (non-preemptible). That 3× comes from a summary of the page, not its verbatim text. It errs high, so
+  estimates overstate and never understate. An offline test fails once the table is over 120 days old.
+- **One confirmation drawer** (`PaidConfirmDrawer`) for RunPod and Modal, for levels and experiments. For
+  Modal it has no budget field: it uses the per-run limit from Compute, and shows it. One `PaidConfirm`
+  model on the server serves both providers and both endpoints; `POST /runs/estimate` replaces the
+  RunPod-only estimate for the UI (the old route stays).
+- **Experiments**: Local, SSH and Modal. RunPod experiments are still deferred.
+- **The smoke script** uses a fresh throwaway install id, so it can't touch the user's real sandboxes. It
+  leaves one empty Volume, `paperpath-<throwaway id>`, and prints the command to delete it.
+  `--fake <folder>` runs the same script against FakeModal; that only checks the script's own logic. The
+  gate is still the live run.
+- **Status:** built and tested offline (FakeModal: integration tests and the headed scenario, section M).
+  **Waiting on the live smoke run** (§9.3 gate).
+
 ## 9.4 Not changed
 - `envs.env_hash` stays a cache key (it includes the Mac's platform); it is not presented as describing
   the remote environment (Fable 37).

@@ -17,7 +17,9 @@ import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
 import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type Experiment, type ExperimentStatus } from "../../lib/journal";
 import { shortTitle } from "../../lib/onward";
-import { money, runnerLabel, useRunners, type RunnerKind } from "../../lib/runners";
+import { isPaid, money, PROVIDER_NAME, runnerLabel, useRunners, type RunnerKind } from "../../lib/runners";
+import { PaidConfirmDrawer, usableRunners } from "../../components/impl/RunnerPicker";
+import type { PaidConfirm } from "../../lib/impl";
 import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 
@@ -291,23 +293,31 @@ function RunCard({ e }: { e: Experiment }) {
   const [cmd, setCmd] = useState(e.command);
   useEffect(() => setCmd(e.command), [e.command]);
   const update = useMutation({ mutationFn: (b: Parameters<typeof journal.update>[1]) => journal.update(e.id, b), onSuccess: () => void qc.invalidateQueries({ queryKey: ["journal"] }) });
-  const usable = (rs.data?.runners ?? []).filter((r) => !r.is_archived && (r.kind === "local" || r.kind === "ssh"));
+  const usable = usableRunners(rs.data?.runners).filter((r) => r.kind !== "runpod"); // RunPod runs experiments later
   const chosen = usable.find((r) => r.id === e.runner_id) ?? usable.find((r) => r.is_default) ?? usable.find((r) => r.kind === "local");
   const local = !chosen || chosen.kind === "local";
+  const paid = chosen && isPaid(chosen.kind) ? chosen.kind : null;
+  const [confirming, setConfirming] = useState(false);
   const envReady = e.env.state?.status === "ready";
   const live = e.live_run;
   const [log, setLog] = useLiveLog({ run_id: live });
   const run = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (confirm?: PaidConfirm) => {
       if (cmd !== e.command) await journal.update(e.id, { command: cmd });
-      return journal.run(e.id);
+      return journal.run(e.id, confirm);
     },
-    onSuccess: () => {
+    onSuccess: (_r, confirm) => {
       setLog([]);
+      setConfirming(false);
       void qc.invalidateQueries({ queryKey: ["journal"] });
-      toast(`Running on ${chosen ? runnerLabel(chosen) : "Local"}`);
+      toast(confirm && paid ? `Starting a ${PROVIDER_NAME[paid]} sandbox (at most ${money(confirm.total)})` : `Running on ${chosen ? runnerLabel(chosen) : "Local"}`);
     },
   });
+  const hint = local
+    ? "This Mac: free. The environment comes from requirements.txt."
+    : paid
+      ? `${rs.data?.modal.gpus.find((g) => g.id === rs.data?.modal.gpu)?.name ?? "The default GPU"} by default; you confirm the cost before it starts. Keeps running if you close PaperPath.`
+      : "Over SSH; keeps running if you close PaperPath. The host installs the environment itself.";
   const stop = useMutation({ mutationFn: () => impl.stop(live ?? "") });
   return (
     <Card className="min-w-0" data-testid="run-card">
@@ -318,12 +328,12 @@ function RunCard({ e }: { e: Experiment }) {
       <Field
         label="Run on"
         htmlFor="exp-runner"
-        hint={local ? "This Mac: free. The environment comes from requirements.txt." : "Over SSH; keeps running if you close PaperPath. The host installs the environment itself."}
+        hint={hint}
       >
         <select id="exp-runner" value={chosen?.id ?? "local"} onChange={(x) => update.mutate({ runner_id: x.target.value })} data-testid="exp-runner">
           {usable.map((r) => (
             <option key={r.id} value={r.id}>
-              {r.kind === "local" ? runnerLabel(r) : `${runnerLabel(r)} (SSH)`}
+              {r.kind === "ssh" ? `${runnerLabel(r)} (SSH)` : runnerLabel(r)}
             </option>
           ))}
         </select>
@@ -337,7 +347,7 @@ function RunCard({ e }: { e: Experiment }) {
           ))}
         </select>
       </Field>
-      <span className="text-[12px] text-muted">RunPod and Modal for experiments come later. Each run keeps a copy of the code and command under runs/&lt;run&gt;/code/; outputs come back up to 200 MB.</span>
+      <span className="text-[12px] text-muted">Each run keeps a copy of the code and command under runs/&lt;run&gt;/code/; outputs come back up to 200 MB. RunPod for experiments comes later.</span>
       {local && !envReady && e.env.state ? (
         <EnvConfirm env={e.env.state} levelTitle={e.title} noun="experiment" />
       ) : live ? (
@@ -345,9 +355,19 @@ function RunCard({ e }: { e: Experiment }) {
           {stop.isPending ? "Stopping…" : "Stop"}
         </Button>
       ) : (
-        <Button variant="primary" onClick={() => run.mutate()} disabled={run.isPending || !cmd.trim()} data-testid="exp-run">
-          {run.isPending ? "Starting…" : "Run"}
+        <Button variant="primary" onClick={() => (paid ? setConfirming(true) : run.mutate(undefined))} disabled={run.isPending || !cmd.trim()} data-testid="exp-run">
+          {run.isPending ? "Starting…" : paid ? "Run… (see cost)" : "Run"}
         </Button>
+      )}
+      {confirming && paid && (
+        <PaidConfirmDrawer
+          owner={{ kind: "experiment", id: e.id }}
+          provider={paid}
+          title={`Run on ${PROVIDER_NAME[paid]}`}
+          busy={run.isPending}
+          onClose={() => setConfirming(false)}
+          onConfirm={(c) => run.mutate(c)}
+        />
       )}
       {live && (
         <pre className="console !min-h-[80px] max-h-[220px] overflow-auto text-[12px]" data-testid="exp-console" aria-live="off">
