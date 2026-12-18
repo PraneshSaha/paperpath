@@ -364,6 +364,43 @@ def month_spent(c: sqlite3.Connection, provider: str = RUNPOD_ID) -> float:
     return round((r[0] if r else 0.0) + float(live or 0), 4)
 
 
+LIVE = ("queued", "provisioning", "running")
+
+
+def committed(c: sqlite3.Connection, provider: str, exclude: str | None = None) -> float:
+    """What the monthly cap is checked against: billed this month plus the most each live run on this provider
+    could still cost (its confirmed estimate, or what it has cost if that's more). A run only counts its cost
+    so far once it ends. `exclude`: the run being checked itself (docs/phases/M9a.md §9.10.7, Fable 1)."""
+    r = c.execute(
+        "SELECT usd FROM spend WHERE month = ? AND provider = ?", (runpod.month_key(), provider)
+    ).fetchone()
+    live = c.execute(
+        f"SELECT COALESCE(SUM(MAX(COALESCE(cost_estimate, 0), COALESCE(cost_actual, 0))), 0) FROM impl_runs "
+        f"WHERE status IN ({','.join('?' * len(LIVE))}) AND runner_id = ? AND id != ?",
+        (*LIVE, provider, exclude or ""),
+    ).fetchone()[0]
+    return round((r[0] if r else 0.0) + float(live or 0), 4)
+
+
+def monthly_cap(c: sqlite3.Connection, provider: str) -> float:
+    return float((modal_settings(c) if provider == MODAL_ID else runpod_settings(c))["monthly_cap"])
+
+
+def reserve(c: sqlite3.Connection, provider: str, rid: str, confirm: dict[str, Any]) -> None:
+    """In the transaction that inserts a paid run: refuse if its confirmed total could take the month over the
+    cap, counting what the other live runs could still cost; record the total on the run at once, so a
+    second start right after this one sees it."""
+    total = float(confirm.get("total") or 0)
+    cap, used = monthly_cap(c, provider), committed(c, provider, exclude=rid)
+    if used + total > cap + 1e-9:
+        raise RunnerError(
+            f"This run could cost up to ${total:.2f}, and ${used:.2f} of this month's ${cap:.2f} cap is spent or "
+            "held by live runs. Wait for them to finish, or raise the monthly cap in Preferences → Compute.",
+            409,
+        )
+    c.execute("UPDATE impl_runs SET cost_estimate = ? WHERE id = ?", (round(total, 4), rid))
+
+
 def spent_by_provider(c: sqlite3.Connection) -> dict[str, float]:
     return {p: month_spent(c, p) for p in PROVIDERS}
 
@@ -375,11 +412,15 @@ def add_spend(c: sqlite3.Connection, provider: str, usd: float) -> None:
     )
 
 
-async def estimate(db: Any, level_id: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The confirmation's numbers for a RunPod run of this level (price from the live catalog)."""
+async def estimate(
+    db: Any, level_id: str, body: dict[str, Any], exclude: str | None = None
+) -> dict[str, Any]:
+    """The confirmation's numbers for a RunPod run of this level (price from the live catalog). The cap is
+    checked against `committed` (`exclude`: the run itself, when acquire re-checks)."""
     with db.read() as c:
         s = runpod_settings(c)
         lv = impl._ctx(c, level_id)
+        held = committed(c, RUNPOD_ID, exclude)
     gpu_id = str(body.get("gpu_id") or s["gpu_id"])
     count = max(1, min(8, int(body.get("count") or s["count"])))
     cloud = str(body.get("cloud") or s["cloud"]).upper()
@@ -398,10 +439,10 @@ async def estimate(db: Any, level_id: str, body: dict[str, Any]) -> dict[str, An
     timeout = min(impl.MAX_TIMEOUT, lv["timeout_s"] or impl.TIMEOUTS[lv["level"]])
     price, max_h, total, reason = runpod.plan_run(
         price_per_gpu=float(per or 0), count=count, run_timeout_s=timeout, budget=budget,
-        month_spent=s["month_spent"], monthly_cap=float(s["monthly_cap"]),
+        month_spent=held, monthly_cap=float(s["monthly_cap"]),
     )  # fmt: skip
     return {"gpu_id": gpu_id, "gpu_name": g["name"], "count": count, "cloud": cloud, "price_per_hr": price,
-            "max_minutes": round(max_h * 60), "total": total, "budget": budget, "month_spent": s["month_spent"],
+            "max_minutes": round(max_h * 60), "total": total, "budget": budget, "month_spent": held,
             "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": gpus}  # fmt: skip
 
 
@@ -418,10 +459,14 @@ def owner_timeout(c: sqlite3.Connection, owner: base.Owner) -> float:
     return float(min(impl.MAX_TIMEOUT * 3, r[0]))
 
 
-async def modal_estimate(db: Any, owner: base.Owner, body: dict[str, Any]) -> dict[str, Any]:
-    """The confirmation's numbers for a Modal run (Modal's published rates, MODAL_RATES)."""
+async def modal_estimate(
+    db: Any, owner: base.Owner, body: dict[str, Any], exclude: str | None = None
+) -> dict[str, Any]:
+    """The confirmation's numbers for a Modal run (Modal's published rates, MODAL_RATES); the cap is checked
+    against `committed`."""
     with db.read() as c:
         s = modal_settings(c)
+        held = committed(c, MODAL_ID, exclude)
         timeout = owner_timeout(c, owner)
         lvl3 = owner.kind == "level" and impl._ctx(c, owner.id)["level"] == 3
     if not s["has_token"]:
@@ -432,7 +477,7 @@ async def modal_estimate(db: Any, owner: base.Owner, body: dict[str, Any]) -> di
     budget = float(body.get("budget") or s["budget"])
     per_s = modal_client.rate_per_s(gpu)
     price, max_h, total, reason = runpod.plan_run(
-        price_per_gpu=per_s * 3600, count=1, run_timeout_s=timeout, budget=budget, month_spent=s["month_spent"],
+        price_per_gpu=per_s * 3600, count=1, run_timeout_s=timeout, budget=budget, month_spent=held,
         monthly_cap=float(s["monthly_cap"]), setup_s=modal_client.MARGIN_S,
     )  # fmt: skip
     if lvl3:  # Fable 27
@@ -441,7 +486,7 @@ async def modal_estimate(db: Any, owner: base.Owner, body: dict[str, Any]) -> di
         )
     return {"provider": MODAL_ID, "gpu_id": gpu, "gpu_name": modal_client.GPU_NAMES[gpu], "count": 1, "cloud": None,
             "price_per_hr": price, "rate_s": round(per_s, 7), "max_minutes": round(max_h * 60),
-            "run_minutes": round(timeout / 60), "total": total, "budget": budget, "month_spent": s["month_spent"],
+            "run_minutes": round(timeout / 60), "total": total, "budget": budget, "month_spent": held,
             "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": modal_client.gpu_options(),
             "rates_as_of": modal_client.MODAL_RATES["as_of"], "sandbox_timeout": int(max_h * 3600)}  # fmt: skip
 
@@ -611,7 +656,7 @@ class RunpodBackend(SshBackend):
                       confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
         db = self.drv.rt.db
         level_id = spec.owner.id  # RunPod estimates are per level until M9a-2 generalises them
-        est = await estimate(db, level_id, confirm)
+        est = await estimate(db, level_id, confirm, exclude=rid)
         if not est["ok"]:
             raise impl.ImplError(est["reason"])
         # the confirmation must have seen at least this total (prices can move between showing and starting)
@@ -795,7 +840,7 @@ class ModalBackend:
             raise impl.ImplError(
                 "Level 3 trains on a dataset, which doesn't go to Modal yet: run it here, over SSH or on RunPod."
             )
-        est = await modal_estimate(db, spec.owner, confirm)
+        est = await modal_estimate(db, spec.owner, confirm, exclude=rid)
         if not est["ok"]:
             raise impl.ImplError(est["reason"])
         # the confirmation must have seen at least this total

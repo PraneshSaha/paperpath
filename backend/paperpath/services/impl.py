@@ -969,6 +969,8 @@ class Manager:
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (rid, None, exp_id, runner["id"], "queued", str(self.home / "runs" / rid / "log.txt"), _now(), "command"),
             )  # fmt: skip
+            if be.paid:  # the monthly cap counts this run's confirmed total from now (Fable 1, §9.10.7)
+                remote_runs.reserve(c, runner["id"], rid, confirm or {})
             c.execute(
                 "UPDATE experiments SET env_hash = ?, status = CASE WHEN status = 'planned' THEN 'running' ELSE status END, "
                 "updated_at = ? WHERE id = ?",
@@ -1076,6 +1078,8 @@ class Manager:
                 (rid, lv["workspace_id"], runner["id"], lv["level"], "queued", str(self.home / "runs" / rid / "log.txt"),
                  str(tb_root(self.home, lv["workspace_id"]) / rid) if kind == "train" else None, _now(), level_id, kind),
             )  # fmt: skip
+            if be.paid:  # the monthly cap counts this run's confirmed total from now (Fable 1, §9.10.7)
+                remote_runs.reserve(c, runner["id"], rid, confirm or {})
             c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), lv["env_hash"]))
         owner = Owner.level(level_id, lv["workspace_id"])
         if not be.detached:

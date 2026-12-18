@@ -248,8 +248,8 @@ def test_modal_experiment_outputs_stop_reattach_and_deadline(client, world, fake
 
     real = remote_runs.modal_estimate
 
-    async def short(db, owner, body):
-        return {**await real(db, owner, body), "sandbox_timeout": 3}
+    async def short(db, owner, body, exclude=None):
+        return {**await real(db, owner, body, exclude), "sandbox_timeout": 3}
 
     monkeypatch.setattr(remote_runs, "modal_estimate", short)
     client.put(
@@ -285,3 +285,27 @@ def test_modal_experiment_outputs_stop_reattach_and_deadline(client, world, fake
     dst = Path(_rt(client).settings.home) / "pulled"
     assert call(lambda: be.pull(h, "run-cccccccccccc", "outputs/", dst, max_mb=1))
     assert (dst / "small.txt").read_text() == "ok" and not (dst / "big.bin").exists()
+
+
+def test_monthly_cap_counts_what_live_runs_could_still_cost(client, world, fake):
+    """§9.10.7 Fable 1: each run fits the cap alone; started back to back, the second is refused at once, before
+    anything is built or created, because the first run's confirmed total is held against the cap."""
+    client.put("/api/runners/modal", json={**TOKEN, "gpu": "", "budget": 2, "monthly_cap": 10})
+    slow = "import time\ntime.sleep(60)\n"
+    a, b = _exp(client, slow), _exp(client, slow)
+    ea = _est(client, "experiment", a)
+    client.put("/api/runners/modal", json={"monthly_cap": round(ea["total"] * 1.5, 4)})
+    ea, eb = _est(client, "experiment", a), _est(client, "experiment", b)
+    assert ea["ok"] and eb["ok"], (ea, eb)  # each alone fits
+    ra = client.post(f"/api/experiments/{a}/run", json={"confirm": _confirm(ea)})
+    assert ra.status_code == 200, ra.text
+    creates = sum(c["op"] == "create" for c in fake_modal.CALLS)
+    rb = client.post(f"/api/experiments/{b}/run", json={"confirm": _confirm(eb)})
+    assert rb.status_code == 409 and "held by live runs" in rb.text, rb.text
+    assert client.get(f"/api/experiments/{b}").json()["live_run"] is None  # nothing inserted for b
+    # the drawer now says so too
+    eb2 = _est(client, "experiment", b)
+    assert not eb2["ok"] and eb2["month_spent"] >= ea["total"] - 1e-6, eb2
+    assert sum(c["op"] == "create" for c in fake_modal.CALLS) <= creates + 1  # b never reached Modal
+    client.post(f"/api/impl/runs/{ra.json()['run_id']}/stop")
+    _wait_end(client, ra.json()["run_id"], 60)
