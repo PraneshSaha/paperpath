@@ -58,6 +58,19 @@ const read = createRoute({
     ...(Number.isInteger(Number(s.page)) && Number(s.page) > 0 ? { page: Number(s.page) } : {}),
   }),
 });
+// A primary paper's five passes, wide (M7): pass 2's dimensions and the critique. path: whose dimensions.
+const passesPage = createRoute({
+  getParentRoute: () => root,
+  path: "/read/$paperId/passes",
+  component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
+  validateSearch: (s: Record<string, unknown>): { path?: string } => (typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
+});
+// The question bank (M7): questions and experiment ideas across paths.
+const questionsPage = createRoute({
+  getParentRoute: () => root,
+  path: "/questions",
+  component: lazyRouteComponent(() => import("./routes/questions/Questions"), "QuestionsPage"),
+});
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
 const quizPage = createRoute({
   getParentRoute: () => root,
@@ -121,6 +134,8 @@ export const routeTree = root.addChildren([
   pathPage,
   library,
   read,
+  passesPage,
+  questionsPage,
   quizPage,
   implementPage,
   openProblemsPage,

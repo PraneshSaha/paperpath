@@ -1,0 +1,264 @@
+/** The question bank (docs/phases/M7.md §7.4): research questions and experiment ideas across paths, from
+ * passes, open problems, or typed. Extending a path (M8) and starting an experiment (M9a) come later. */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Trash2 } from "lucide-react";
+import { useState } from "react";
+import { useToast } from "../../components/toast";
+import { Segmented } from "../../components/ui/bits";
+import { Button } from "../../components/ui/button";
+import { Card } from "../../components/ui/card";
+import { ErrorText, Field } from "../../components/ui/field";
+import { Page } from "../../components/ui/page";
+import { Pill } from "../../components/ui/pill";
+import { QueryState } from "../../components/ui/state";
+import { lib } from "../../lib/library";
+import { bank, type ItemKind, type ItemList, type ItemStatus, type ResearchItem } from "../../lib/passes";
+
+const STATUSES: ItemStatus[] = ["open", "exploring", "answered", "dropped"];
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+const short = (t: string) => t.split(":")[0];
+
+export function QuestionsPage() {
+  const [status, setStatus] = useState<"all" | ItemStatus>("all");
+  const [kind, setKind] = useState<"all" | ItemKind>("all");
+  const [pathId, setPathId] = useState("");
+  const [creating, setCreating] = useState(false);
+  // counts come from the unfiltered-by-status list so every segment shows its number
+  const q = useQuery({
+    queryKey: ["bank", kind, pathId],
+    queryFn: () => bank.list({ kind: kind === "all" ? undefined : kind, path_id: pathId || undefined }),
+  });
+  const items = (q.data?.items ?? []).filter((i) => status === "all" || i.status === status);
+  return (
+    <Page
+      title="Questions"
+      subtitle="Questions and experiment ideas from your reading, across all your paths. They come from your passes, from open problems, or from you."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={(["all", ...STATUSES] as const).map((s) => ({ value: s, label: `${cap(s)} ${q.data?.counts[s] ?? 0}` }))}
+          />
+          <Segmented
+            label="Kind"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "all", label: "All" },
+              { value: "question", label: "Questions" },
+              { value: "experiment", label: "Experiment ideas" },
+            ]}
+          />
+          <select aria-label="Path" value={pathId} onChange={(e) => setPathId(e.target.value)} className="!w-auto max-w-[220px]">
+            <option value="">All paths</option>
+            {(q.data?.paths ?? []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button variant="primary" onClick={() => setCreating(true)} data-testid="new-item">
+          New question
+        </Button>
+      </div>
+      {creating && <NewItemForm paths={q.data?.paths ?? []} onDone={() => setCreating(false)} />}
+      <QueryState pending={q.isPending} error={q.error}>
+        <div className="flex flex-col gap-2.5" data-testid="bank-list">
+          {items.length ? (
+            items.map((i) => <ItemCard key={i.id} item={i} />)
+          ) : (
+            <Card>
+              <p className="m-0 text-muted">
+                {q.data?.items.length
+                  ? "Nothing here with these filters."
+                  : "No questions yet. Select text in a pass answer and send it here, add an open problem from a path's last stage, or write one with New question."}
+              </p>
+            </Card>
+          )}
+        </div>
+      </QueryState>
+    </Page>
+  );
+}
+
+function useRefresh() {
+  const qc = useQueryClient();
+  return () => void qc.invalidateQueries({ queryKey: ["bank"] });
+}
+
+function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () => void }) {
+  const refresh = useRefresh();
+  const toast = useToast((s) => s.show);
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<ItemKind>("question");
+  const [pathId, setPathId] = useState("");
+  const create = useMutation({
+    mutationFn: () => bank.create({ kind, text: text.trim(), path_id: pathId || null }),
+    onSuccess: () => (refresh(), toast("Added"), onDone()),
+  });
+  return (
+    <Card>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) create.mutate();
+        }}
+      >
+        <Field label="Question or idea" htmlFor="bank-text">
+          <textarea id="bank-text" rows={3} value={text} onChange={(e) => setText(e.target.value)} autoFocus placeholder="e.g. Does the predictor need action conditioning when the camera moves?" />
+        </Field>
+        <div className="flex flex-wrap items-end gap-3">
+          <Segmented
+            label="Kind"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "question", label: "Question" },
+              { value: "experiment", label: "Experiment idea" },
+            ]}
+          />
+          <Field label="Path (optional)" htmlFor="bank-path">
+            <select id="bank-path" value={pathId} onChange={(e) => setPathId(e.target.value)}>
+              <option value="">None</option>
+              {paths.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="ml-auto flex gap-1.5">
+            <Button variant="ghost" onClick={onDone}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={!text.trim() || create.isPending}>
+              Add
+            </Button>
+          </div>
+        </div>
+        <ErrorText error={create.error} />
+      </form>
+    </Card>
+  );
+}
+
+function ItemCard({ item }: { item: ResearchItem }) {
+  const refresh = useRefresh();
+  const [notesOpen, setNotesOpen] = useState(Boolean(item.notes));
+  const [notes, setNotes] = useState(item.notes);
+  const [linking, setLinking] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const update = useMutation({ mutationFn: (b: Parameters<typeof bank.update>[1]) => bank.update(item.id, b), onSuccess: refresh });
+  const unlink = useMutation({ mutationFn: (pid: number) => bank.unlinkPaper(item.id, pid), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: () => bank.remove(item.id), onSuccess: refresh });
+  const src = item.source;
+  return (
+    <Card className="flex flex-col gap-2" data-testid="bank-item">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Pill tone={item.kind === "experiment" ? "warn" : "acc"}>{item.kind === "experiment" ? "experiment idea" : "question"}</Pill>
+          <span className="text-xs text-muted">
+            {src?.paper_id && src.paper_title ? (
+              <Link to="/read/$paperId" params={{ paperId: String(src.paper_id) }} className="hover:underline">
+                {short(src.paper_title)}
+              </Link>
+            ) : null}
+            {src?.label ? `${src.paper_title ? " · " : ""}${src.label}` : !src ? "Written by you" : ""}
+            {item.path ? ` · ${item.path.title}` : ""}
+          </span>
+        </div>
+        <select aria-label="Status" value={item.status} onChange={(e) => update.mutate({ status: e.target.value as ItemStatus })} className="!w-auto" data-testid="item-status">
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="m-0 text-[14.5px]">{item.text}</p>
+      {item.quote && item.quote !== item.text && <p className="quote-line m-0">“{item.quote}”</p>}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {item.papers.map((p) => (
+          <Pill key={p.id} wrap className="max-w-full">
+            <Link to="/read/$paperId" params={{ paperId: String(p.id) }} className="hover:underline">
+              {short(p.title)}
+            </Link>
+            <button type="button" aria-label={`Unlink ${p.title}`} className="text-muted hover:text-fg" onClick={() => unlink.mutate(p.id)}>
+              ×
+            </button>
+          </Pill>
+        ))}
+        <Button size="sm" variant="ghost" onClick={() => setLinking((v) => !v)}>
+          + Link paper
+        </Button>
+        <span className="flex-1" />
+        <Button size="sm" disabled title="Coming in M8">
+          Extend path from this
+        </Button>
+        <Button size="sm" disabled title="Coming in M9a">
+          Start experiment
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setNotesOpen((v) => !v)} aria-expanded={notesOpen}>
+          Notes
+        </Button>
+        {confirm ? (
+          <>
+            <Button size="sm" variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
+              Delete
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
+              Keep
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" aria-label="Delete" onClick={() => setConfirm(true)}>
+            <Trash2 size={14} strokeWidth={1.6} />
+          </Button>
+        )}
+      </div>
+      {linking && <LinkPaper item={item} onDone={() => (setLinking(false), refresh())} />}
+      {notesOpen && (
+        <textarea
+          aria-label="Notes"
+          rows={3}
+          value={notes}
+          placeholder="What you've found so far, where to look next…"
+          onChange={(e) => setNotes(e.target.value)}
+          onBlur={() => notes !== item.notes && update.mutate({ notes })}
+        />
+      )}
+      <ErrorText error={update.error ?? unlink.error ?? remove.error} />
+    </Card>
+  );
+}
+
+function LinkPaper({ item, onDone }: { item: ResearchItem; onDone: () => void }) {
+  const [query, setQuery] = useState("");
+  const found = useQuery({ queryKey: ["library", "link", query], queryFn: () => lib.list({ q: query }), enabled: query.trim().length > 1 });
+  const link = useMutation({ mutationFn: (pid: number) => bank.linkPaper(item.id, pid), onSuccess: onDone });
+  const have = new Set(item.papers.map((p) => p.id));
+  return (
+    <div className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line p-2">
+      <input aria-label="Find a paper in your library" placeholder="Find a paper in your library…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+      <ul className="flex flex-col gap-1">
+        {(found.data?.items ?? [])
+          .filter((p) => !have.has(p.id))
+          .slice(0, 6)
+          .map((p) => (
+            <li key={p.id}>
+              <button type="button" className="w-full rounded-md px-2 py-1 text-left text-[13px] hover:bg-surface-2" onClick={() => link.mutate(p.id)}>
+                <span className="font-paper">{p.title}</span> <span className="text-muted">{p.year ?? ""}</span>
+              </button>
+            </li>
+          ))}
+      </ul>
+      <ErrorText error={link.error ?? found.error} />
+    </div>
+  );
+}

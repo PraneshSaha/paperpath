@@ -21,8 +21,10 @@ import { openProblems, type ExtendKind } from "../../lib/openProblems";
 import { cn } from "../../lib/utils";
 import { BuildProgress } from "./NewPath";
 import { CitationGraph, ConceptMap, SpineGraph } from "./graphs/Graphs";
+import { ComparisonView } from "./Comparison";
+import { PassDots, PrimaryControl, primaryNote, useAcceptAll } from "../../components/path/Primary";
 
-type View = "path" | "cite" | "concept" | "list";
+type View = "path" | "cite" | "concept" | "list" | "dims";
 const IMPL_TONE: Record<Impl, Tone> = { full: "good", partial: "warn", theory: "neutral" };
 
 /** A draft edit: run it, refresh the path and the list, confirm with a toast. */
@@ -67,6 +69,9 @@ function PathView({ p }: { p: Path }) {
   const retryFresh = useEdit(p.id, () => paths.retry(p.id, true), "Rebuilding from scratch");
   const next = p.nodes.find((n) => n.status === "reading" && n.in_library) ?? p.nodes.find((n) => (n.status === "available" || n.status === "retake") && n.in_library);
   const impl = p.nodes.filter((n) => n.impl && n.impl !== "theory").length;
+  const nPrimary = p.nodes.filter((n) => n.primary === "primary").length;
+  const nSuggested = p.nodes.filter((n) => n.primary === "suggested").length;
+  const acceptAll = useAcceptAll(p.id);
 
   return (
     <div className="wrap">
@@ -87,11 +92,17 @@ function PathView({ p }: { p: Path }) {
               {p.nodes.length} papers · {p.stages.length} stages · {p.nodes.filter((n) => n.spine).length} on the spine · {impl} implementable ·{" "}
               {p.source === "openalex" ? "OpenAlex" : "Semantic Scholar"}
               {p.model ? ` · ${p.model}` : ""}
+              {nPrimary + nSuggested > 0 ? ` · ${nPrimary} primary${nSuggested ? ` · ${nSuggested} suggested` : ""}` : ""}
             </span>
           )}
         </div>
         {built && (
           <Toolbar>
+            {nSuggested > 0 && (
+              <Button onClick={() => acceptAll.mutate()} disabled={acceptAll.isPending} title="Mark every paper PaperPath suggests as primary" data-testid="accept-all">
+                Accept all suggestions ({nSuggested})
+              </Button>
+            )}
             {p.status === "active" && <ExtendMenu p={p} />}
             <Button onClick={() => setRebuild(true)}>Rebuild</Button>
             {draft && <Button onClick={() => setAdding(true)}>Add paper</Button>}
@@ -139,13 +150,16 @@ function PathView({ p }: { p: Path }) {
                 { value: "cite", label: "Citation graph" },
                 { value: "concept", label: "Concept map" },
                 { value: "list", label: "List" },
+                { value: "dims", label: "Dimensions" },
               ]}
             />
             <span className="text-xs text-muted">Click a node (or Tab to it and press Enter) for details</span>
           </Toolbar>
           <div className="path-layout">
             <div className="flex min-w-0 flex-col gap-4">
-              {view === "list" ? (
+              {view === "dims" ? (
+                <ComparisonView p={p} />
+              ) : view === "list" ? (
                 <ListView p={p} sel={sel} onSelect={setSel} />
               ) : (
                 <div className="graph-box">
@@ -274,6 +288,7 @@ function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect:
             <th>Paper</th>
             <th>Stage</th>
             <th className="hidden sm:table-cell">Score</th>
+            <th>Primary</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -289,6 +304,12 @@ function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect:
               </td>
               <td className="text-[13px]">{n.stage + 1}</td>
               <td className="hidden tabular-nums sm:table-cell">{totalScore(n.scores, p.weights).toFixed(2)}</td>
+              <td>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PrimaryControl pathId={p.id} paperId={n.paper_id} state={n.primary} />
+                  {n.passes && <PassDots strip={n.passes} />}
+                </div>
+              </td>
               <td>
                 <Pill tone={nodeTone(n.status)}>{p.status === "draft" ? "draft" : (NODE_STATUS_LABEL[n.status] ?? n.status)}</Pill>
               </td>
@@ -359,6 +380,13 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
           {[n.authors.slice(0, 3).join(", ") + (n.authors.length > 3 ? " et al." : ""), n.venue, n.year].filter(Boolean).join(" · ")}
         </div>
         {n.source && <div className="mt-0.5 font-mono text-xs text-muted">{n.source}</div>}
+      </div>
+      <div className="flex flex-col gap-1.5" data-testid="detail-primary">
+        <Toolbar>
+          <PrimaryControl pathId={p.id} paperId={n.paper_id} state={n.primary} full />
+          {n.passes && <PassDots strip={n.passes} />}
+        </Toolbar>
+        <span className="text-xs text-muted">{primaryNote(n.primary, n.anchor)}</span>
       </div>
       <div className="flex flex-col gap-1.5">
         <Label>Why read this</Label>

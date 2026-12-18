@@ -23,6 +23,9 @@ import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box 
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
 import { useReader, type PanelTab } from "./store";
+import { Menu, MenuItem } from "../../components/ui/menu";
+import { PrimaryControl } from "../../components/path/Primary";
+import { passes, usePaperPasses } from "../../lib/passes";
 import { scrollToPdf, usePdfViewer, type PageInfo } from "./usePdfViewer";
 
 const ICON = { size: 15, strokeWidth: 1.6 } as const;
@@ -85,6 +88,13 @@ function BackLink({ node }: { node?: ReaderBoot["nodes"][number] }) {
       )}
     </Button>
   );
+}
+
+/** The primary control for the path the paper is read for (M7 §7.1). */
+function ReaderPrimary({ pathId, paperId }: { pathId: string; paperId: number }) {
+  const q = usePaperPasses(paperId, pathId);
+  if (!q.data?.path) return null;
+  return <PrimaryControl pathId={pathId} paperId={paperId} state={q.data.path.state} />;
 }
 
 /** The reader's quiz button for a paper on a path: its label follows the quiz's state. */
@@ -503,6 +513,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         <Button size="sm" variant="ghost" onClick={() => markFinished.mutate(!finished)} aria-pressed={finished} title="Mark finished">
           <CheckCircle2 {...ICON} className={finished ? "text-good" : undefined} /> {finished ? "Finished" : "Mark finished"}
         </Button>
+        {node && <ReaderPrimary pathId={node.path_id} paperId={paperId} />}
         {exported ? (
           <Button size="sm" asChild>
             <a href={reader.exportedUrl(fileId)} download={exported}>
@@ -510,9 +521,16 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
             </a>
           </Button>
         ) : (
-          <Button size="sm" onClick={() => exportPdf.mutate()} disabled={exportPdf.isPending || !anns.length} title="Write your highlights and notes into a copy of the PDF">
-            <Download {...ICON} /> Export
-          </Button>
+          <Menu label="Export" trigger={<><Download {...ICON} /> Export</>} width={260} buttonProps={{ size: "sm", "data-testid": "export-menu" } as never}>
+            {(close) => (
+              <>
+                <MenuItem disabled={exportPdf.isPending || !anns.length} onSelect={() => (close(), exportPdf.mutate())}>
+                  Annotated PDF
+                </MenuItem>
+                <MenuItem onSelect={() => (close(), (window.location.href = passes.notesUrl(paperId)))}>Notes &amp; passes (Markdown)</MenuItem>
+              </>
+            )}
+          </Menu>
         )}
         <Button size="sm" variant="ghost" aria-label="Outline" onClick={() => togglePanel("outline")}>
           <ListTree {...ICON} />
@@ -615,6 +633,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           sections={sections.data ?? []}
           fileId={fileId}
           page={page}
+          pathId={node?.path_id ?? null}
           onJump={jump}
           onJumpPage={(p) => pdf && scrollToPdf(pdf.viewer, p)}
           onChanged={refreshAnns}

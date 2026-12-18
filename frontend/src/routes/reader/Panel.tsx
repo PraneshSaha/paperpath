@@ -6,19 +6,23 @@ import { Callout } from "../../components/ui/callout";
 import { Label } from "../../components/ui/card";
 import { reader, type Annotation, type HighlightTag, type Section } from "../../lib/library";
 import { cn } from "../../lib/utils";
-import { ThreadsTab } from "./ask";
+import { ThreadsTab, ThreadView } from "./ask";
+import { useNavigate } from "@tanstack/react-router";
+import { PassAccordion } from "../../components/path/Passes";
+import { PrimaryControl } from "../../components/path/Primary";
+import { QueryState } from "../../components/ui/state";
+import { usePaperPasses } from "../../lib/passes";
 import { tagColor } from "./overlays";
 import { useReader, type PanelTab } from "./store";
 
-const TABS: { id: PanelTab | "threads" | "concepts" | "path"; label: string; soon?: string }[] = [
+const TABS: { id: PanelTab; label: string }[] = [
   { id: "notes", label: "Notes" },
   { id: "outline", label: "Outline" },
   { id: "threads", label: "Threads" },
-  { id: "concepts", label: "Concepts", soon: "M3" },
-  { id: "path", label: "Path context", soon: "M3" },
+  { id: "passes", label: "Passes" },
 ];
 
-/** The reader's right panel: Notes (live), Outline, and later-milestone tabs shown disabled. */
+/** The reader's right panel: Notes, Outline, Threads and the five Passes (M7). */
 export function Panel({
   paperId,
   anns,
@@ -26,6 +30,7 @@ export function Panel({
   sections,
   fileId,
   page,
+  pathId,
   onJump,
   onJumpPage,
   onChanged,
@@ -36,6 +41,8 @@ export function Panel({
   sections: Section[];
   fileId: number;
   page: number;
+  /** The path the paper is read for (the reader's node), if any: whose pass 2 dimensions to show. */
+  pathId: string | null;
   onJump: (a: Annotation) => void;
   onJumpPage: (page0: number) => void;
   onChanged: () => void;
@@ -50,11 +57,9 @@ export function Panel({
           <button
             key={t.id}
             type="button"
-            disabled={Boolean(t.soon)}
-            title={t.soon ? `Coming in ${t.soon}` : undefined}
-            className={cn(panel === t.id && "on", t.soon && "cursor-not-allowed opacity-50")}
+            className={cn(panel === t.id && "on")}
             aria-current={panel === t.id ? "page" : undefined}
-            onClick={() => !t.soon && setPanel(t.id as PanelTab)}
+            onClick={() => setPanel(t.id)}
           >
             {t.label}
           </button>
@@ -65,6 +70,8 @@ export function Panel({
           <Notes anns={anns.filter((a) => a.kind !== "thread")} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />
         ) : panel === "threads" ? (
           <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} />
+        ) : panel === "passes" ? (
+          <PassesTab paperId={paperId} pathId={pathId} onJumpPage={onJumpPage} />
         ) : (
           <Outline sections={sections} page={page} onJumpPage={onJumpPage} />
         )}
@@ -153,5 +160,43 @@ function Outline({ sections, page, onJumpPage }: { sections: Section[]; page: nu
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The five passes (M7 §7.2), or the pass review being discussed ("Discuss this pass"). */
+function PassesTab({ paperId, pathId, onJumpPage }: { paperId: number; pathId: string | null; onJumpPage: (page0: number) => void }) {
+  const passThread = useReader((s) => s.passThread);
+  const openPassThread = useReader((s) => s.openPassThread);
+  const navigate = useNavigate();
+  const q = usePaperPasses(paperId, pathId);
+  if (passThread) return <ThreadView key={passThread} id={passThread} paperId={paperId} onBack={() => openPassThread(null)} onJumpPage={onJumpPage} />;
+  const d = q.data;
+  const primary = d && (d.path?.state === "primary" || (!pathId && d.primary_on.length > 0));
+  const wide = () => void navigate({ to: "/read/$paperId/passes", params: { paperId: String(paperId) }, search: d?.path ? { path: d.path.id } : {} });
+  return (
+    <QueryState pending={q.isPending} error={q.error}>
+      {d && (
+        <div className="flex flex-col gap-3">
+          {primary ? (
+            <Callout>
+              Primary paper. Your answers are yours: the tutor reviews them when you ask, and never fills them in. Select text in an answer to send it to <b>Questions</b>.
+            </Callout>
+          ) : (
+            <Callout>
+              <div className="flex flex-col items-start gap-2">
+                <span>
+                  {d.path?.state === "suggested" ? "PaperPath suggests this paper as primary on this path. " : ""}Primary papers are read in five passes: claim, mechanism, challenge, implement, critique. You can answer here anyway.
+                </span>
+                {d.path && <PrimaryControl pathId={d.path.id} paperId={paperId} state={d.path.state} />}
+              </div>
+            </Callout>
+          )}
+          <PassAccordion data={d} onWide={wide} />
+          <Button onClick={wide} className="justify-center">
+            Open the wide view: dimensions and critique
+          </Button>
+        </div>
+      )}
+    </QueryState>
   );
 }

@@ -211,7 +211,7 @@ function ThreadList({ paperId }: { paperId: number }) {
   );
 }
 
-function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; paperId: number; onBack: () => void; onJumpPage: (page0: number) => void }) {
+export function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; paperId: number; onBack: () => void; onJumpPage: (page0: number) => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["thread", id], queryFn: () => qa.thread(id) });
   const active = useReader((s) => s.threadRuns[id]);
@@ -238,7 +238,7 @@ function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; paperId: 
 
   const send = useMutation({
     mutationFn: (question: string) => startAsk({ paper_id: paperId, mode: "thread", thread_id: id, question }),
-    onSuccess: (r, question) => openThread(id, { runId: r.run_id, question }),
+    onSuccess: (r, question) => (useReader.getState().panel === "passes" ? useReader.getState().openPassThread(id, { runId: r.run_id, question }) : openThread(id, { runId: r.run_id, question })),
   });
   const t = q.data;
   const showPending = Boolean(active && run && (run.status === "streaming" || !t?.turns.some((x) => x.role === "assistant" && x.text === run.text)));

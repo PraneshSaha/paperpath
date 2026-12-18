@@ -102,6 +102,8 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `SshRunners`, `RunpodRunner` | `routes/prefs/RemoteRunners.tsx` | Compute's SSH hosts (add/edit form, Test with what was found, Make default, Remove with an inline confirm) and RunPod (write-only key with a hint, prices, budget, monthly cap, leftover-pod check and notice) |
 | debate (`.debate`, `.turn`, `.turn.me`) | `routes/paths/OpenProblems.tsx` | a two-party exchange: the learner right-aligned on `--surface-2` (plain text), the other party left on `--surface` (Markdown), each under a small uppercase "You" / "Opponent" |
 | rubric (`.rubric`, `.dots`) | `routes/paths/OpenProblems.tsx` | an assessment row per criterion: label, five dots (accent = earned), one-line reason; reasons wrap under the dots on phones |
+| `PrimaryControl`, `PassDots` | `path/Primary.tsx` | the one primary control, on one line, everywhere a paper sits on a path (list row, detail card, reader header, wide view): suggested → outlined "Suggested" pill (`.pill-sugg`, the reason as its title) + Mark primary + Dismiss; otherwise a star toggle (`.primary-on` when pressed, `aria-pressed`). `full` adds "Clear my choice" after a dismissal. `PassDots`: five `.pdots` (done green, started accent, open ring) with a spoken label |
+| `AnswerBox`, `PassAccordion`, `PassActions`, `DimensionsEditor` | `path/Passes.tsx` | the five passes, shared by the reader's Passes tab and the wide view: an answer saves after a pause and on blur; selecting text in it pops → Question / → Experiment idea; each pass is a `.pass-box` `<details>` with a `.pnum` circle and a status pill, then Discuss this pass / Mark done. Dimensions are `.dim-row`s (name and question, answer, Edit / Remove); suggestions are `.dim-row.sugg` with Keep / Skip |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -185,6 +187,20 @@ Rules:
   from an open problem); the two "…" items pick in a `Drawer`. The last stage is a card after the
   graph: "Stage n: Open problems", spine papers to go or "open".
 
+- **Passes** (M7): the reader's panel tabs are Notes, Outline, Threads, Passes (no disabled tabs). The
+  Passes tab opens with a `Callout` (primary, or why not with the control), the accordion, then "Open
+  the wide view". "Discuss this pass" shows its thread inside the tab with ← back to the passes. The wide
+  view (`/read/:id/passes?path=`) is a header (back, serif title, dots, control) and two cards: Pass 2's
+  dimensions (wider) and the critique; they stack below 1024px.
+- **Path page, primary** (M7): "Accept all suggestions (n)" leads the header toolbar while there are
+  suggestions; the meta line counts primary and suggested; the List view has a Primary column; the
+  view switch gains Dimensions (primary papers × dimensions; "not yet" in muted italics for gaps).
+- **Questions** (`/questions`, nav between Library and Review): `Page`, then status `Segmented` with
+  counts, kind `Segmented`, a path select (≤220px) and New question. One card per item: kind pill
+  (question acc, experiment idea warn), source line, status select; the text at 14.5px; the quote as
+  `.quote-line`; linked papers as wrapping pills with ×; later-milestone buttons disabled with "Coming in
+  M8 / M9a" titles.
+
 ## 5. Product rules expressed in UI
 - **AI providers:**
   - **Recommended:** an API key, listed first and pre-selected.
@@ -261,6 +277,14 @@ Rules:
   - Points are paid once per path; a second session says so instead of showing +0.
 
 ## 6. Change log
+- **2026-12-18 (M7)**
+  - Added `PrimaryControl`, `PassDots`, `AnswerBox`, `PassAccordion`, `PassActions`,
+    `DimensionsEditor`; the Passes, path-primary and Questions patterns. `Pill` takes a `title`.
+  - The reader's disabled Concepts and Path context tabs are gone; Export is a `Menu` (Annotated PDF,
+    Notes & passes (Markdown)).
+  - Rules: PaperPath only suggests a primary paper (a topic path's landmarks); the learner decides, and a
+    dismissal survives rebuilds. The tutor reviews pass answers and never fills them in. Removing a
+    dimension keeps its answers; proposals never replace the learner's own dimensions.
 - **2026-12-12 (path-builder search)**
   - Preferences → Data sources has a "Web search when building a path" card, built only from
     `Card`/`CardHeader`, `Pill` and `CheckboxField`. Its badge reads off / on · provider / on · provider

@@ -7,7 +7,7 @@ function node(id: string, order: number, stage: number, spine: boolean, year: nu
     id, paper_id: order, kind: "paper", stage, stage_title: "", order, spine, anchor: false, branch_of: null, why: "", focus: "", skip: "",
     bridge: "", reason: "", stage_pinned: false, scores: {}, impl: null, impl_override: false, dataset: "", component: "", status: "locked",
     title: `Paper ${id}`, year, venue: null, authors: [], citations: 100 * (order + 1), source: "", arxiv_id: null, in_library: false,
-    introduces: [], builds_on: [], unlock_hint: null, quiz: null, ...extra,
+    introduces: [], builds_on: [], unlock_hint: null, quiz: null, primary: "none", passes: null, ...extra,
   };
 }
 

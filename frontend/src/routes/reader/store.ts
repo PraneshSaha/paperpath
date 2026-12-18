@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { ReaderTheme } from "../../lib/library";
 
 export type Tool = "select" | "area";
-export type PanelTab = "notes" | "outline" | "threads";
+export type PanelTab = "notes" | "outline" | "threads" | "passes";
 
 /** A run answering in a thread, with what was asked (the thread only saves it once the answer is done). */
 export interface ThreadRun {
@@ -21,6 +21,8 @@ export interface ReaderState {
   thread: string | null;
   /** thread id → the run currently answering in it. */
   threadRuns: Record<string, ThreadRun>;
+  /** The pass review shown inside the Passes tab (M7 "Discuss this pass"); null = the passes. */
+  passThread: string | null;
   setTool: (t: Tool) => void;
   setTag: (t: string) => void;
   setTheme: (t: ReaderTheme) => void;
@@ -28,6 +30,8 @@ export interface ReaderState {
   togglePanel: (p: PanelTab) => void;
   openThread: (id: string | null, run?: ThreadRun) => void;
   endRun: (threadId: string) => void;
+  /** Show a pass review in the Passes tab, with the run answering in it. */
+  openPassThread: (id: string | null, run?: ThreadRun) => void;
 }
 
 export const useReader = create<ReaderState>((set, get) => ({
@@ -37,6 +41,7 @@ export const useReader = create<ReaderState>((set, get) => ({
   panel: "notes",
   thread: null,
   threadRuns: {},
+  passThread: null,
   setTool: (tool) => set({ tool }),
   setTag: (tag) => set({ tag }),
   setTheme: (theme) => set({ theme }),
@@ -46,6 +51,12 @@ export const useReader = create<ReaderState>((set, get) => ({
     set((s) => ({
       panel: "threads",
       thread: id,
+      threadRuns: id && run ? { ...s.threadRuns, [id]: run } : s.threadRuns,
+    })),
+  openPassThread: (id, run) =>
+    set((s) => ({
+      panel: "passes",
+      passThread: id,
       threadRuns: id && run ? { ...s.threadRuns, [id]: run } : s.threadRuns,
     })),
   endRun: (threadId) =>

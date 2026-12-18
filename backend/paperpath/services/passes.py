@@ -341,8 +341,12 @@ def paper_passes(c: sqlite3.Connection, paper_id: int, path_id: str | None) -> d
         path = {"id": p["id"], "title": p["title"], "dims_status": p["dims_status"], "dims_error": p["dims_error"],
                 "state": primary_states(c, path_id).get(paper_id, "none")}  # fmt: skip
         dims = dimensions(c, path_id)
+    row = c.execute("SELECT title FROM papers WHERE id = ?", (paper_id,)).fetchone()
+    if row is None:
+        raise PassError("No such paper.", 404)
     return {
         "paper_id": paper_id,
+        "title": row["title"],
         "passes": template(),
         "path": path,
         "primary_on": paths,

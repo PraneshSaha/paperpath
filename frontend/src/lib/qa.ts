@@ -38,6 +38,10 @@ export interface AskBody {
   question?: string;
   thread_id?: string;
   anchor?: AskAnchor;
+  /** "Discuss this pass" (M7): a new thread reviewing this pass of the learner's answers. */
+  pass_review?: number;
+  /** Whose pass 2 dimensions (else the paper's primary path). */
+  path_id?: string;
 }
 
 export interface ThreadSummary {

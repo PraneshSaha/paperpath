@@ -1,4 +1,5 @@
 /** Paths API client, types and live-update hooks (docs/phases/M3.md W5). */
+import type { PassDot, PrimaryState } from "./passes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, get } from "./api";
 import { useSSE } from "./sse";
@@ -51,6 +52,10 @@ export interface PathNode {
   builds_on: number[];
   unlock_hint: string | null;
   quiz: { id: string; status: "generating" | "ready" | "failed" | "submitted"; score: number | null } | null;
+  /** M7: PaperPath suggests (a topic path's landmarks); only the learner makes a paper primary. */
+  primary: PrimaryState;
+  /** The five pass dots, for primary papers only. */
+  passes: PassDot[] | null;
 }
 
 export interface Concept {

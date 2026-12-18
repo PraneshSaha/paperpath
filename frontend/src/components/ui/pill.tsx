@@ -11,9 +11,10 @@ export const PILL_TONES = {
 export type Tone = keyof typeof PILL_TONES;
 
 /** Short status label. `wrap` lets long text break onto several lines (used for test results). */
-export function Pill({ tone = "neutral", wrap, children, className }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string }) {
+export function Pill({ tone = "neutral", wrap, children, className, title }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string; title?: string }) {
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] leading-[18px] font-medium",
         wrap ? "rounded-lg whitespace-normal" : "rounded-full whitespace-nowrap",

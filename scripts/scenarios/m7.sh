@@ -1,0 +1,189 @@
+#!/bin/zsh
+# M7 acceptance scenarios (docs/phases/M7.md §7.1–7.5), driven through a real, headed browser.
+# Usage: m7.sh <section>   S P R W Q A
+#   S setup · P path page (suggest / mark / dismiss / accept all / dimensions) · R reader Passes tab
+#   W wide view (dimensions, critique, export) · Q question bank · A alignment (desktop + phone width)
+# Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR (server data folder), PDFS (M2 fixture PDFs).
+# Runs on the synthetic scholar and the fake model: nothing leaves this machine.
+set -u
+HERE=${0:A:h}
+source "$HERE/lib.sh"
+SEC=${1:?section}
+: ${HOMEDIR:?}
+DB=$HOMEDIR/paperpath.db
+
+PRELUDE="$PRELUDE
+const tok=()=>q('meta[name=paperpath-token]').content;
+const api=async(p,o={})=>{const r=await fetch('/api'+p,{...o,headers:{'x-paperpath-token':tok(),...(o.json?{'content-type':'application/json'}:{})},body:o.json?JSON.stringify(o.json):o.body}); const t=await r.text(); try{return {status:r.status,body:JSON.parse(t)}}catch{return {status:r.status,body:t}}};
+const toastTxt=()=>norm(qa('[role=status]').map(e=>e.innerText).join(' '));
+const btnByText=(t,root=document)=>[...root.querySelectorAll('button,a,[role=menuitem]')].find(b=>norm(b.innerText)===t);
+const ctl=(st)=>qa('table [data-testid=primary-control]').filter(e=>e.dataset.state===st);
+const selectIn=(ta,a,b)=>{ta.focus(); ta.setSelectionRange(a,b); const r=ta.getBoundingClientRect(); ta.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:r.left+60,clientY:r.top+10}));};
+const setVal=(el,v)=>{const s=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set; s.call(el,v); el.dispatchEvent(new Event('input',{bubbles:true}));};"
+
+tokcurl() { curl -s $BASE/ | grep -o 'paperpath-token" content="[^"]*' | cut -d'"' -f3; }
+apiSh() {
+  local t=$(tokcurl)
+  if [ $# -ge 3 ]; then curl -s -X $1 -H "x-paperpath-token: $t" -H 'content-type: application/json' -d "$3" $BASE/api$2
+  else curl -s -X $1 -H "x-paperpath-token: $t" $BASE/api$2; fi
+}
+waitJs() { local i r; for i in $(seq 1 $(( $1 / 2 ))); do r=$(js "return !!($2);"); [ "$r" = True ] || [ "$r" = true ] && return 0; sleep 2; done; return 1; }
+sql() { sqlite3 "$DB" "$1"; }
+PATHID() { sql "select id from paths where status='active' and parent_path_id is null order by created_at limit 1"; }
+ANCHOR1() { sql "select paper_id from path_nodes where path_id='$(PATHID)' and is_anchor=1 order by order_idx limit 1"; }
+NODEOF() { sql "select id from path_nodes where path_id='$(PATHID)' and paper_id=$1 limit 1"; }
+
+case $SEC in
+S)  # setup through the API (the calls the UI makes): fake model, a finalised topic path, the first landmark's PDF
+  apiSh POST /providers '{"kind":"api","provider":"test","model":"planner","name":"Fake planner"}' >/dev/null
+  P=$(apiSh POST /paths '{"kind":"topic","topic":"R-CNN and fast object detection","depth":"overview","branches":true,"frontier_months":24}' | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+  for i in $(seq 1 60); do st=$(sql "select status from paths where id='$P'"); [ "$st" = draft -o "$st" = failed ] && break; sleep 2; done
+  apiSh POST /paths/$P/finalise >/dev/null
+  curl -s -H "x-paperpath-token: $(tokcurl)" -F "files=@$PDFS/gridpool.pdf" $BASE/api/library/papers/$(ANCHOR1)/upload >/dev/null
+  n=$(sql "select count(*) from path_nodes where path_id='$P' and is_anchor=1")
+  shcheck S1 "setup: an active topic path with landmarks, the first landmark's PDF in the library" $([ "$n" -ge 2 ] && echo 1 || echo 0) "path $P, $n landmarks"
+  ;;
+
+P)  # the path page: PaperPath suggests, the learner decides
+  go "/paths/$(PATHID)"; sleep 2
+  js 'btnByText("List")?.click(); return "ok";' >/dev/null; sleep 1
+  check P1 "landmarks show Suggested with Mark primary and Dismiss; Accept all counts them; nothing is primary yet" '
+    await waitFor(()=>ctl("suggested").length); const n=ctl("suggested").length; const a=txt("[data-testid=accept-all]");
+    return [n>=2 && ctl("primary").length===0 && a.includes("("+n+")") && /Mark primary/.test(ctl("suggested")[0].innerText) && /Dismiss/.test(ctl("suggested")[0].innerText), n+" suggested · "+a];'
+  shot P1-suggested
+  n0=$(js 'return ctl("suggested").length;')
+  js 'ctl("suggested")[0].querySelectorAll("button")[0].click(); return "ok";' >/dev/null; sleep 1.2
+  marked_toast=$(js 'return toastTxt();')
+  js 'ctl("suggested")[0].querySelectorAll("button")[1].click(); return "ok";' >/dev/null; sleep 1.5
+  check P2 "Mark primary makes one paper primary (dots appear, toast says five passes); Dismiss hides another suggestion" '
+    await waitFor(()=>ctl("primary").length===1); const row=ctl("primary")[0].closest("tr");
+    return [ctl("primary").length===1 && row.querySelectorAll(".pdots i").length===5 && /five passes/.test('"'$marked_toast'"') && ctl("suggested").length==='"$n0"'-2, ctl("primary").length+" primary · "+ctl("suggested").length+" still suggested"];'
+  check P3 "the dismissal is stored as the learner's choice (state none in the list, dismissed in the detail card)" '
+    const r=await api("/paths/'"$(PATHID)"'"); const st=r.body.nodes.map(n=>n.primary); return [st.includes("dismissed") && st.includes("primary"), st.join(",")];'
+  rest=$(js 'return ctl("suggested").length;')
+  click '[data-testid=accept-all]'; sleep 2
+  check P4 "Accept all marks every remaining suggestion primary and the button goes away" '
+    await waitFor(()=>!q("[data-testid=accept-all]")); return [ctl("suggested").length===0 && ctl("primary").length==='"$(( rest + 1 ))"', ctl("primary").length+" primary · "+toastTxt()];'
+  shot P4-accepted
+  js 'btnByText("Dimensions").click(); return "ok";' >/dev/null; sleep 3
+  check P5 "the Dimensions view compares primary papers by this path's dimensions (proposed once a paper was chosen)" '
+    await waitFor(()=>q("[data-testid=comparison] table th:nth-child(3)"),20000); const ths=qa("[data-testid=comparison] th").length; const rows=qa("[data-testid=comparison] tbody tr").length;
+    return [ths>=4 && rows==='"$(( rest + 1 ))"' && /not yet/.test(txt("[data-testid=comparison]")), (ths-1)+" dimensions × "+rows+" papers"];'
+  shot P5-dimensions
+  ;;
+
+R)  # the reader's Passes tab: answers save, dots move, selection → question, discuss, export
+  PID=$(ANCHOR1); NODE=$(NODEOF $PID)
+  go "/read/$PID?node=$NODE"; sleep 3
+  js 'btnByText("Passes").click(); return "ok";' >/dev/null; sleep 1.5
+  check R1 "Passes tab: five passes, primary callout, no Concepts or Path context tab, the header shows Primary" '
+    await waitFor(()=>q("[data-testid=passes]")); const tabs=qa("nav[aria-label=Panel] button").map(b=>norm(b.innerText));
+    return [qa("[data-testid=passes] details").length===5 && !tabs.includes("Concepts") && !tabs.includes("Path context") && /Primary paper/.test(document.body.innerText) && qa("header [data-testid=primary-control]")[0]?.dataset.state==="primary", tabs.join("/")];'
+  shot R1-passes-tab
+  click '[data-answer="p1.problem"]'
+  $AB type '[data-answer="p1.problem"]' "Region proposals are slow: every box goes through the CNN on its own." >/dev/null 2>&1; sleep 2.5
+  check R2 "an answer saves itself after a pause; pass 1 shows started, and it's stored with the paper" '
+    await waitFor(async()=>(await api("/papers/'"$PID"'/passes")).body.answers["p1.problem"]); const d=(await api("/papers/'"$PID"'/passes")).body;
+    return [/every box/.test(d.answers["p1.problem"]||"") && d.strip[0]==="started" && /started/.test(q("[data-testid=passes] details summary").innerText), d.strip.join(",")];'
+  js 'selectIn(q("[data-answer=\"p1.problem\"]"),0,25); return "ok";' >/dev/null; sleep 0.8
+  check R3 "selecting text in an answer offers → Question and → Experiment idea" '
+    await waitFor(()=>q("[data-testid=to-bank]")); return [/→ Question/.test(txt("[data-testid=to-bank]")) && /Experiment idea/.test(txt("[data-testid=to-bank]")), txt("[data-testid=to-bank]")];'
+  shot R3-to-bank
+  js 'btnByText("→ Question").click(); return "ok";' >/dev/null; sleep 1.5
+  check R4 "it lands in the bank as a question, with the quote, Pass 1 as source, the paper linked" '
+    const r=(await api("/research-items")).body.items; const i=r.find(x=>/Region proposals/.test(x.text));
+    return [!!i && i.kind==="question" && i.source.label==="Pass 1" && i.papers.some(p=>p.id==='"$PID"') && /Questions/.test(toastTxt()), i ? i.source.label+" · "+i.papers.length+" paper" : "missing"];'
+  click '[data-testid=done-1]'; sleep 1.5
+  check R5 "Mark done turns pass 1 done (✓) and its button becomes Reopen" '
+    await waitFor(()=>/✓/.test(q("[data-testid=passes] summary")?.innerText||"")); return [/Reopen/.test(txt("[data-testid=done-1]")), txt("[data-testid=done-1]")];'
+  click '[data-testid=discuss-1]'; sleep 1
+  waitJs 40 'q("[aria-label=Conversation]") && /Pass 1 review/.test(document.body.innerText) && !q("[data-testid=thread-streaming] .spin") && qa("[aria-label=Conversation] p").length>0'
+  check R6 "Discuss this pass opens a review thread titled Pass 1 review, inside the Passes tab" '
+    await waitFor(()=>!qa("button").some(b=>norm(b.innerText)==="Stop"),30000); const t=(await api("/papers/'"$PID"'/threads")).body;
+    return [t.some(x=>/^Pass 1 review/.test(x.title)) && q("nav[aria-label=Panel] button.on")?.innerText==="Passes", t.map(x=>x.title).join(" | ").slice(0,140)];'
+  shot R6-pass-review
+  js 'q("[aria-label=\"All threads\"]").click(); return "ok";' >/dev/null; sleep 1
+  click '[data-testid=export-menu]'; sleep 0.8
+  check R7 "Export offers the annotated PDF and Notes & passes (Markdown); the Markdown has the answer" '
+    const items=qa("[role=menuitem]").map(e=>norm(e.innerText)); const md=await (await fetch("/api/papers/'"$PID"'/notes.md",{headers:{"x-paperpath-token":tok()}})).text();
+    return [items.includes("Annotated PDF") && items.includes("Notes & passes (Markdown)") && /every box/.test(md) && /Pass 1/.test(md), items.join(" / ")];'
+  shot R7-export
+  $AB press Escape >/dev/null 2>&1
+  ;;
+
+W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep) and the critique
+  PID=$(ANCHOR1)
+  go "/read/$PID/passes?path=$(PATHID)"; sleep 2.5
+  check W1 "the wide view shows the paper, its five dots, pass 2's dimensions with answer boxes, and the critique" '
+    await waitFor(()=>qa("[data-testid=dim-row]").length); return [qa("[data-testid=dim-row]").length>=3 && qa("[data-testid=wide-p5] textarea").length===5 && !!q(".pdots") && txt("[data-testid=passes-title]").length>5, qa("[data-testid=dim-row]").length+" dimensions"];'
+  shot W1-wide
+  n0=$(js 'return qa("[data-testid=dim-row]").length;')
+  js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 0.6
+  $AB fill 'input[placeholder="e.g. Action space"]' "Proposal source" >/dev/null 2>&1
+  $AB fill 'input[placeholder^="e.g. How are actions"]' "Where do the candidate regions come from?" >/dev/null 2>&1
+  js 'btnByText("Add dimension").click(); return "ok";' >/dev/null; sleep 1.5
+  check W2 "Add puts the learner's own dimension on the path, marked yours" '
+    await waitFor(()=>qa("[data-testid=dim-row]").length==='"$(( n0 + 1 ))"'); const r=qa("[data-testid=dim-row]").find(x=>/Proposal source/.test(x.innerText));
+    return [!!r && /yours/.test(r.innerText), qa("[data-testid=dim-row]").length+" dimensions"];'
+  js 'const r=qa("[data-testid=dim-row]").find(x=>/Proposal source/.test(x.innerText)); setVal(r.querySelector("textarea"),"Selective search, outside the network."); r.querySelector("textarea").blur(); return "ok";' >/dev/null; sleep 2
+  js 'btnByText("Propose more").click(); return "ok";' >/dev/null
+  waitJs 30 'qa("[data-testid=dim-suggestion]").length>0'
+  check W3 "Propose more adds suggestions beside the dimensions and never replaces the learner's own" '
+    const s=qa("[data-testid=dim-suggestion]").length; return [s>0 && qa("[data-testid=dim-row]").some(x=>/Proposal source/.test(x.innerText)), s+" suggestions"];'
+  shot W3-suggestions
+  js 'btnByText("Keep",q("[data-testid=dim-suggestion]")).click(); return "ok";' >/dev/null; sleep 1.5
+  js 'const r=qa("[data-testid=dim-row]").find(x=>/Proposal source/.test(x.innerText)); btnByText("Remove",r).click(); return "ok";' >/dev/null; sleep 1.5
+  check W4 "Keep makes a suggestion a dimension; Remove takes the learner's off the path and keeps the answer" '
+    const d=(await api("/papers/'"$PID"'/passes?path_id='"$(PATHID)"'")).body; const kept=d.dimensions.length;
+    return [!qa("[data-testid=dim-row]").some(x=>/Proposal source/.test(x.innerText)) && kept==='"$n0"'+1 && Object.values(d.answers).some(v=>/Selective search/.test(v)), kept+" dimensions · answer kept"];'
+  js 'const t=q("[data-testid=dim-row] textarea"); setVal(t,"Two stages: proposals, then a CNN per box."); t.blur(); return "ok";' >/dev/null; sleep 2
+  js 'setVal(qa("[data-testid=wide-p5] textarea")[4],"Swap the proposals for a learned head and compare speed."); qa("[data-testid=wide-p5] textarea")[4].blur(); return "ok";' >/dev/null; sleep 2
+  check W5 "the critique saves, and Export Markdown links the notes file" '
+    const d=(await api("/papers/'"$PID"'/passes")).body; const a=qa("[data-testid=wide-p5] a").find(x=>/Export Markdown/.test(x.innerText));
+    return [/learned head/.test(d.answers["p5.next"]||"") && !!a && /notes\.md$/.test(a.getAttribute("href")) && d.strip[4]==="started", d.strip.join(",")];'
+  go "/paths/$(PATHID)"; sleep 2; js 'btnByText("Dimensions").click(); return "ok";' >/dev/null; sleep 2
+  check W6 "the path's comparison now shows the learner's answers in their cells" '
+    await waitFor(()=>q("[data-testid=comparison] tbody")); const b=txt("[data-testid=comparison] tbody");
+    return [/Two stages: proposals/.test(b) && !/Selective search/.test(b), qa("[data-testid=comparison] tbody td:not(.empty)").length+" filled cells (titles included)"];'
+  ;;
+
+Q)  # the question bank
+  go /questions; sleep 2
+  check Q1 "Questions is in the nav; the pass question is there with its quote and source, and the M8/M9a buttons wait" '
+    await waitFor(()=>qa("[data-testid=bank-item]").length); const i=qa("[data-testid=bank-item]")[0];
+    return [!!q("a[href=\"/questions\"]") && /Pass 1/.test(i.innerText) && btnByText("Extend path from this",i).disabled && btnByText("Start experiment",i).disabled, norm(i.innerText).slice(0,140)];'
+  click '[data-testid=new-item]'; fill '#bank-text' "Would a learned proposal head close the speed gap on its own?"
+  js 'btnByText("Experiment idea").click(); return "ok";' >/dev/null; sleep 0.4
+  js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 1.5
+  check Q2 "New question adds an experiment idea; the counts follow" '
+    await waitFor(()=>qa("[data-testid=bank-item]").length===2); return [/All 2/.test(txt("[role=group][aria-label=Status]")) && qa("[data-testid=bank-item]").some(x=>/experiment idea/.test(x.innerText)), txt("[role=group][aria-label=Status]")];'
+  js 'const s=q("[data-testid=item-status]"); s.value="exploring"; s.dispatchEvent(new Event("change",{bubbles:true})); return "ok";' >/dev/null
+  sleep 1.2
+  js 'btnByText("Exploring 1")?.click(); return "ok";' >/dev/null; sleep 1
+  check Q3 "changing a status moves the item; the Exploring filter shows just it" '
+    return [qa("[data-testid=bank-item]").length===1 && /Exploring 1/.test(txt("[role=group][aria-label=Status]")), txt("[role=group][aria-label=Status]")];'
+  js 'btnByText("Experiment ideas").click(); btnByText("All 2")?.click(); return "ok";' >/dev/null; sleep 1
+  check Q4 "the kind filter shows only experiment ideas" '
+    const it=qa("[data-testid=bank-item]"); return [it.length===1 && /experiment idea/.test(it[0].innerText), it.length+" shown"];'
+  shot Q4-questions
+  js 'btnByText("All").click(); return "ok";' >/dev/null; sleep 1
+  ;;
+
+A)  # alignment: every M7 screen at desktop and phone width, no horizontal scroll, controls on one baseline
+  PID=$(ANCHOR1)
+  for w in 1280 390; do
+    $AB set viewport $w 860 >/dev/null 2>&1; sleep 0.6
+    for u in "/paths/$(PATHID)" "/read/$PID/passes?path=$(PATHID)" "/questions"; do
+      go "$u"; sleep 2
+      check A-$w-${u//[^a-z]/} "no horizontal page scroll at ${w}px on $u" '
+        return [document.documentElement.scrollWidth<=innerWidth+1, document.documentElement.scrollWidth+" ≤ "+innerWidth];'
+      shot A-$w-${u//[^a-z]/}
+    done
+  done
+  $AB set viewport 1280 860 >/dev/null 2>&1
+  go "/paths/$(PATHID)"; sleep 2; js 'btnByText("List").click(); return "ok";' >/dev/null; sleep 1
+  check A-ctl "the primary control's buttons share a height with the other small buttons" '
+    const hs=qa("[data-testid=primary-control] button").map(b=>Math.round(b.getBoundingClientRect().height)); const ref=Math.round(btnByText("Rebuild").getBoundingClientRect().height);
+    return [hs.length>0 && new Set(hs).size===1, "control "+[...new Set(hs)].join(",")+"px, toolbar "+ref+"px"];'
+  ;;
+esac

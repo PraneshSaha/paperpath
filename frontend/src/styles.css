@@ -315,3 +315,23 @@
 .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); display: inline-block; }
 .dots i.on { background: var(--accent); }
 @media (max-width: 640px) { .rubric { grid-template-columns: 1fr auto; } .rubric .rubric-why { grid-column: 1 / -1; } }
+
+/* M7: primary papers and the five passes */
+.pdots { display: inline-flex; gap: 4px; align-items: center; }
+.pdots i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--line); display: inline-block; }
+.pdots i[data-s="done"] { background: var(--good); border-color: var(--good); }
+.pdots i[data-s="started"] { background: var(--accent-weak); border-color: var(--accent); }
+.pill-sugg { background: var(--surface); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+button.primary-on { background: var(--accent-weak); color: var(--accent); border-color: var(--accent); }
+.pnum { width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--muted); flex: none; }
+.pnum[data-done="true"] { background: var(--good); color: var(--accent-fg); }
+.pass-box { border: 1px solid var(--line); border-radius: var(--radius-control); }
+.pass-box > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 9px 10px; font-weight: 600; font-size: 13.5px; }
+.pass-box > summary::-webkit-details-marker { display: none; }
+.pass-box > .pass-in { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 10px; }
+.dim-row { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) auto; gap: 8px 12px; align-items: start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dim-row:last-child { border-bottom: 0; }
+.dim-row.sugg { background: var(--accent-weak); border-radius: var(--radius-control); padding: 10px; border-bottom: 0; }
+@media (max-width: 640px) { .dim-row { grid-template-columns: 1fr; } }
+.cmp-table td.empty { color: var(--muted); font-style: italic; }
+.quote-line { border-left: 3px solid var(--line); padding-left: 10px; font-family: var(--f-paper); color: var(--muted); font-size: 13px; }
