@@ -323,3 +323,15 @@ def parse_web_scout(text: str) -> WebScoutOut:
                 continue
         data["papers"] = ok
     return WebScoutOut.model_validate(data)
+
+
+# ---- the five passes (M7) -------------------------------------------------------------------------
+class PassDimensionOut(BaseModel):
+    name: str = Field(max_length=60, description="A short name, 1–4 words, e.g. 'Action representation'")
+    question: str = Field(max_length=300, description="The question to answer for each paper, one sentence")
+
+
+class PassDimensionsOut(BaseModel):
+    """PathPassDimensions: what to examine in each primary paper's method, for this path's topic."""
+
+    dimensions: list[PassDimensionOut] = Field(min_length=3, max_length=12)

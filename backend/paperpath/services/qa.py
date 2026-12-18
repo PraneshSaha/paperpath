@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from paperpath.agents.deps import Anchor, PaperCtx, QARunState, ReaderQADeps
+from paperpath.agents.deps import Anchor, PaperCtx, QARunState, ReaderQADeps, ReviewCtx
 from paperpath.services import paper_text
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,11 @@ class AskIn(BaseModel):
     question: str = Field(default="", max_length=4000)
     thread_id: str | None = None
     anchor: AnchorIn | None = None
+    # "Discuss this pass" (M7): a new thread that reviews this pass of the learner's answers
+    pass_review: int | None = Field(default=None, ge=1, le=5)
+    path_id: str | None = Field(
+        default=None, max_length=40
+    )  # whose pass 2 dimensions; else the paper's primary path
 
 
 @dataclass
@@ -179,7 +184,9 @@ class QAService:
                 )
         if req.mode == "popover" and req.anchor is None:
             raise AskError("Explain needs a selection.", 422)
-        if not req.question.strip() and req.anchor is None:
+        if req.pass_review is not None and (req.mode != "thread" or req.thread_id or req.anchor):
+            raise AskError("A pass review starts its own thread.", 422)
+        if not req.question.strip() and req.anchor is None and req.pass_review is None:
             raise AskError("Type a question.", 422)
 
         db = self.rt.db
@@ -188,11 +195,21 @@ class QAService:
             f = library.current_file(c, req.paper_id)
             thread = (
                 c.execute(
-                    "SELECT id, conversation_id, paper_id FROM threads WHERE id = ?", (req.thread_id,)
+                    "SELECT id, conversation_id, paper_id, pass_no, path_id FROM threads WHERE id = ?",
+                    (req.thread_id,),
                 ).fetchone()
                 if req.thread_id
                 else None
             )
+            pass_no = req.pass_review or (thread[3] if thread else None)
+            review = None
+            if pass_no and paper is not None:
+                from paperpath.services import passes
+
+                ptitle, items = passes.review_items(
+                    c, req.paper_id, int(pass_no), req.path_id or (thread[4] if thread else None)
+                )
+                review = (int(pass_no), ptitle, items)
         if paper is None:
             raise AskError("That paper isn't in the library.", 404)
         if req.thread_id and (thread is None or thread[2] != req.paper_id):
@@ -209,7 +226,7 @@ class QAService:
         thread_id = thread[0] if thread else None
         conversation_id = thread[1] if thread else f"pop-{run_id}"
         if req.mode == "thread" and thread is None:
-            thread_id, conversation_id = await self._new_thread(req, f, quote)
+            thread_id, conversation_id = await self._new_thread(req, f, quote, review=review)
 
         from pydantic_ai import CancellationToken
 
@@ -224,10 +241,14 @@ class QAService:
             quote=quote,
         )
         state = QARunState(emit_ref=lambda ref: self._ref(run, ref))
+        question = req.question.strip()
+        if review is not None and not question:
+            question = f"Review my Pass {review[0]} answers ({review[1]})."
         deps = ReaderQADeps(
             paper=PaperCtx(paper_id=paper[0], title=paper[1], year=paper[2]),
             anchor=anchor,
-            input={"question": req.question.strip()},  # type: ignore[arg-type]
+            input={"question": question, **({"review_items": review[2]} if review else {})},  # type: ignore[arg-type]
+            review=ReviewCtx(pass_no=review[0], title=review[1]) if review else None,
             services=self.rt,
             qa=state,
         )
@@ -287,12 +308,14 @@ class QAService:
             quote,
         )
 
-    async def _new_thread(self, req: AskIn, f: dict[str, Any] | None, quote: str) -> tuple[str, str]:
+    async def _new_thread(
+        self, req: AskIn, f: dict[str, Any] | None, quote: str, *, review: tuple[int, str, Any] | None = None
+    ) -> tuple[str, str]:
         from paperpath.services import library
 
         thread_id = f"th-{uuid.uuid4().hex[:12]}"
         conversation_id = f"conv-{thread_id}"
-        title = _title(req.question, quote)
+        title = f"Pass {review[0]} review: {review[1]}" if review else _title(req.question, quote)
         now = library.now()
         from pydantic_ai.conversation_store import ConversationRecord
 
@@ -303,7 +326,22 @@ class QAService:
         )
         async with self.rt.db.write() as c:
             aid = self._pin(c, req.paper_id, f, req.anchor, now) if req.anchor else None
-            _insert_thread(c, thread_id, req.paper_id, aid, title, conversation_id, now)
+            path_id = None
+            if review:
+                from paperpath.services import passes
+
+                path_id = req.path_id or next((x["id"] for x in passes.primary_paths(c, req.paper_id)), None)
+            _insert_thread(
+                c,
+                thread_id,
+                req.paper_id,
+                aid,
+                title,
+                conversation_id,
+                now,
+                path_id=path_id,
+                pass_no=review[0] if review else None,
+            )
         return thread_id, conversation_id
 
     def _pin(
@@ -587,12 +625,21 @@ def _title(question: str, quote: str) -> str:
 
 
 def _insert_thread(
-    c: Any, thread_id: str, paper_id: int, aid: str | None, title: str, conversation_id: str, now: str
+    c: Any,
+    thread_id: str,
+    paper_id: int,
+    aid: str | None,
+    title: str,
+    conversation_id: str,
+    now: str,
+    *,
+    path_id: str | None = None,
+    pass_no: int | None = None,
 ) -> None:
     c.execute(
-        "INSERT INTO threads(id, paper_id, annotation_id, path_id, title, conversation_id, created_at, updated_at) "
-        "VALUES (?,?,?,NULL,?,?,?,?)",
-        (thread_id, paper_id, aid, title, conversation_id, now, now),
+        "INSERT INTO threads(id, paper_id, annotation_id, path_id, title, conversation_id, created_at, updated_at, pass_no) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (thread_id, paper_id, aid, path_id, title, conversation_id, now, now, pass_no),
     )
 
 

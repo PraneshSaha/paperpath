@@ -135,3 +135,59 @@ def read_back(path: Path) -> list[dict[str, Any]]:
                     }
                 )
     return out
+
+
+def notes_markdown(c: Any, paper_id: int, tag_names: dict[str, str] | None = None) -> str:
+    """The paper's notes and five passes as Markdown (M7 §7.5): pass 2 once per path the paper is primary on,
+    with that path's dimensions; then highlights and notes in page order."""
+    from paperpath.services import annotations as ann
+    from paperpath.services import passes
+
+    r = c.execute("SELECT title, year FROM papers WHERE id = ?", (paper_id,)).fetchone()
+    if r is None:
+        raise LookupError(paper_id)
+    title, year = r[0] or "Untitled", r[1]
+    answers = passes.answers(c, paper_id)
+    done = set(passes.done_passes(c, paper_id))
+    paths = passes.primary_paths(c, paper_id)
+    out = [f"# {title}" + (f" ({year})" if year else ""), ""]
+    if paths:
+        out += ["Primary paper on: " + ", ".join(p["title"] or p["id"] for p in paths), ""]
+
+    def qa(items: list[tuple[str, str]]) -> None:
+        for question, key in items:
+            out.append(f"**{question}**")
+            out.append("")
+            out.append(answers.get(key, "").strip() or "_Not answered yet._")
+            out.append("")
+
+    if answers or done:
+        out += ["## Five passes", ""]
+        for i, spec in enumerate(passes.template(), start=1):
+            out += [f"### Pass {i}: {spec['title']}" + (" ✓" if i in done else ""), ""]
+            if spec.get("dimensions"):
+                if not paths:
+                    out += ["_Pass 2's dimensions belong to a path; this paper isn't primary on one._", ""]
+                for p in paths:
+                    dims = passes.dimensions(c, p["id"])["dimensions"]
+                    if len(paths) > 1:
+                        out += [f"#### Dimensions of {p['title']}", ""]
+                    qa([(f"{d['name']}: {d['question']}", passes.dim_key(d["id"])) for d in dims])
+            else:
+                qa([(q["text"], f"{spec['key']}.{q['key']}") for q in spec["questions"]])
+    notes = [
+        a for a in ann.list_for_paper(c, paper_id) if a["kind"] != "thread" and (a["quote"] or a["note_md"])
+    ]
+    if notes:
+        out += ["## Highlights and notes", ""]
+        for a in notes:
+            tag = (tag_names or {}).get(a["tag"] or "", "")
+            head = (
+                f"- p. {a['page'] + 1}"
+                + (f" · {tag}" if tag else "")
+                + ("" if not a["is_orphaned"] else " · (not found in the current PDF)")
+            )
+            out.append(head + (f": “{a['quote'].strip()}”" if a["quote"] else ""))
+            if a["note_md"]:
+                out += ["", "  " + a["note_md"].strip().replace("\n", "\n  "), ""]
+    return "\n".join(out).rstrip() + "\n"

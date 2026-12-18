@@ -18,7 +18,40 @@ CREATE TABLE conversations (
   format_version INTEGER NOT NULL, updated_at TEXT NOT NULL
 );
 
+CREATE TABLE pass_answers (
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  question_key TEXT NOT NULL,
+  text TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (paper_id, question_key)
+) WITHOUT ROWID;
+
+CREATE TABLE pass_progress (
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  pass_no INTEGER NOT NULL,
+  done_at TEXT NOT NULL,
+  PRIMARY KEY (paper_id, pass_no)
+) WITHOUT ROWID;
+
 CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, active_seconds INTEGER, finished_at TEXT);
+
+CREATE TABLE research_item_papers (
+  item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, paper_id)
+) WITHOUT ROWID;
+
+CREATE TABLE research_items (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                 -- question | experiment
+  text TEXT NOT NULL,
+  status TEXT NOT NULL,               -- open | exploring | answered | dropped
+  notes TEXT,
+  path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
+  source_paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+  source_key TEXT, source_quote TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 
 CREATE TABLE thread_turn_refs (
   entry_id TEXT PRIMARY KEY REFERENCES conversation_entries(id) ON DELETE CASCADE,
@@ -29,7 +62,7 @@ CREATE TABLE threads (
   id TEXT PRIMARY KEY, paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
   annotation_id TEXT REFERENCES annotations(id) ON DELETE SET NULL, path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   title TEXT, conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE, created_at TEXT, updated_at TEXT
-);
+, pass_no INTEGER);
 
 CREATE INDEX ix_annotations_paper_id_page ON annotations(paper_id, page);
 
@@ -40,6 +73,14 @@ CREATE INDEX ix_conversations_lineage_id ON conversations(lineage_id);
 CREATE INDEX ix_conversations_scope_updated_at ON conversations(scope, updated_at);
 
 CREATE INDEX ix_conversations_updated_at ON conversations(updated_at);
+
+CREATE INDEX ix_research_item_papers_paper_id ON research_item_papers(paper_id);
+
+CREATE INDEX ix_research_items_path_id ON research_items(path_id);
+
+CREATE INDEX ix_research_items_source_paper_id ON research_items(source_paper_id);
+
+CREATE INDEX ix_research_items_status_updated_at ON research_items(status, updated_at);
 
 CREATE INDEX ix_thread_turn_refs_thread_id ON thread_turn_refs(thread_id);
 

@@ -1,0 +1,42 @@
+# The five passes for a primary paper (docs/phases/M7.md §7.2). The learner's own method, with wording made
+# general. Pass 2's questions come from the path's dimensions (path_dimensions), so it lists none here.
+# Keys are stable: answers are stored under "<pass key>.<question key>", so never rename one.
+passes:
+  - key: p1
+    title: Understand the claim
+    hint: Read the abstract, introduction, conclusion and figures. Don't spend an hour on the introduction.
+    questions:
+      - {key: problem, text: "What problem are the authors solving?"}
+      - {key: hypothesis, text: "What is their central hypothesis?"}
+      - {key: contribution, text: "What is their contribution?"}
+      - {key: failed, text: "What did previous approaches fail to accomplish?"}
+  - key: p2
+    title: Understand the mechanism
+    hint: Examine the actual method, one dimension at a time. Don't stop at the headline result.
+    dimensions: true
+  - key: p3
+    title: Challenge the paper
+    hint: This is where research questions begin.
+    questions:
+      - {key: assumptions, text: "What assumptions are the authors making?"}
+      - {key: setting, text: "Which of those assumptions might not hold in the setting you care about?"}
+      - {key: weak, text: "Which experimental results are weak?"}
+      - {key: ablate, text: "What happens if one component is removed?"}
+      - {key: change, text: "What would happen if you changed the representation, the output space or the horizon?"}
+      - {key: surprise, text: "Which result surprised you?"}
+  - key: p4
+    title: Implement one mechanism
+    hint: Don't reproduce the whole model. Extract one idea and implement it; understand every tensor and loss term.
+    questions:
+      - {key: mechanism, text: "Which mechanism will you implement, and why that one?"}
+      - {key: plan, text: "What is the smallest experiment that shows it working?"}
+      - {key: result, text: "What did you find?"}
+  - key: p5
+    title: One-page critique
+    hint: Write this after every serious paper. It feeds your question bank.
+    questions:
+      - {key: learned, text: "What did I learn?"}
+      - {key: disagree, text: "What did I disagree with?"}
+      - {key: confused, text: "What did I fail to understand?"}
+      - {key: repro, text: "What can I reproduce?"}
+      - {key: next, text: "What experiment would I perform next?"}

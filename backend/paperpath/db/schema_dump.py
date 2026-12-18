@@ -20,7 +20,16 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "embed_models",
     ),
     "02_concepts": ("concepts", "paper_concepts", "concept_edges", "concept_mastery", "mastery_events"),
-    "03_paths": ("paths", "path_build_steps", "path_nodes", "path_edges", "open_problems", "candidate_pool"),
+    "03_paths": (
+        "paths",
+        "path_build_steps",
+        "path_nodes",
+        "path_edges",
+        "open_problems",
+        "candidate_pool",
+        "path_primary",
+        "path_dimensions",
+    ),
     "04_reading": (
         "annotations",
         "conversations",
@@ -28,6 +37,10 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "threads",
         "thread_turn_refs",
         "reading_progress",
+        "pass_answers",
+        "pass_progress",
+        "research_items",
+        "research_item_papers",
     ),
     "05_quiz_review": (
         "quizzes",

@@ -791,7 +791,33 @@ def survey_check(text: str) -> dict[str, Any]:
     return {"checks": checks}
 
 
+_DIMS = [
+    ("Input representation", "What raw inputs become the model's representation, and through what encoder?"),
+    ("What is predicted", "What exactly does the model output or predict?"),
+    ("Training objective", "What loss is used, and what stops it from collapsing or cheating?"),
+    ("Data", "What data is it trained on, how much, and how mixed?"),
+    ("Generalization", "What happens on unseen settings, and how is it measured?"),
+    ("Efficiency", "What runs at training time versus inference, and how fast?"),
+    ("Failure modes", "Where does it fail, and does the paper say why?"),
+]
+
+
+def pass_dimensions(text: str) -> dict[str, Any]:
+    """Five dimensions, skipping any name the learner already has (listed in <existing>)."""
+    have = (
+        {
+            n.strip().lower()
+            for n in re.findall(r"^- (.+)$", text.split("<existing>")[-1].split("</existing>")[0], re.M)
+        }
+        if "<existing>" in text
+        else set()
+    )
+    out = [{"name": n, "question": q} for n, q in _DIMS if n.lower() not in have][:5]
+    return {"dimensions": out if len(out) >= 3 else [{"name": n, "question": q} for n, q in _DIMS[-3:]]}
+
+
 HANDLERS = {
+    "PassDimensionsOut": pass_dimensions,
     "SurveyChecks": survey_check,
     "WebScoutOut": web_scout,
     "TopicSpecOut": topic,

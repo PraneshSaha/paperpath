@@ -152,6 +152,12 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         )
     by_paper = {n["paper_id"]: n["id"] for n in nodes}
     pids = list(by_paper)
+    from paperpath.services import passes  # M7: PaperPath suggests primary papers, the learner decides
+
+    primary = passes.primary_states(c, path_id)
+    for n in nodes:
+        n["primary"] = primary.get(n["paper_id"], "none")
+        n["passes"] = passes.pass_strip(c, n["paper_id"]) if n["primary"] == "primary" else None
     q = ",".join("?" * len(pids)) or "NULL"
     edges = [
         {"src": s, "dst": d, "kind": k}

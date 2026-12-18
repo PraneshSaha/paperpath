@@ -21,6 +21,7 @@ def register_routers(app: FastAPI) -> None:
         runners,
     )
     from paperpath.api import open_problems as open_problems_api
+    from paperpath.api import passes as passes_api
     from paperpath.api import settings as settings_api
 
     for module in (
@@ -36,6 +37,7 @@ def register_routers(app: FastAPI) -> None:
         review,
         habit,
         impl,
+        passes_api,
         runners,
         open_problems_api,
     ):

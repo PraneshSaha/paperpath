@@ -758,3 +758,79 @@ def test_read_cited_paper_looks_an_unmatched_reference_up_by_what_it_names(lib_c
     monkeypatch.setattr(reader, "_lookup_online", fake_lookup)
     asyncio.run(reader.read_cited_paper(_tool_ctx(rt, paper), "3", "what does it do"))
     assert looked_up == [reader._bib_query(raw)] and len(looked_up[0]) < len(raw.strip()), (looked_up, raw)
+
+
+def test_discussing_a_pass_is_a_review_thread_with_the_learners_answers(
+    lib_client, paper, fake_ai, events, monkeypatch
+):
+    """M7 §7.3: "Discuss this pass" starts a thread titled for the pass, the model gets the learner's answers
+    as data and is told to review, not explain; a reply in that thread stays a review with fresh answers."""
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    rt = lib_client.app.app.state.runtime
+    seen: list[dict] = []
+
+    def model_fn(messages, info: AgentInfo) -> ModelResponse:
+        last = next(
+            m
+            for m in reversed(messages)
+            if isinstance(m, ModelRequest) and any(isinstance(p, UserPromptPart) for p in m.parts)
+        )
+        user = next(p.content for p in last.parts if isinstance(p, UserPromptPart))
+        seen.append({"instructions": last.instructions or "", "user": user})
+        return ModelResponse(
+            parts=[TextPart("Your problem statement holds (p. 1). What did earlier work fail at?")]
+        )
+
+    async def stream_fn(messages, info: AgentInfo):
+        yield model_fn(messages, info).parts[0].content
+
+    monkeypatch.setattr(
+        rt.router,
+        "for_role",
+        lambda role: ("spy", FunctionModel(model_fn, stream_function=stream_fn, model_name="spy")),
+    )
+    lib_client.put(
+        f"/api/papers/{paper}/passes/answers/p1.problem", json={"text": "Pooling needs fixed-size inputs."}
+    )
+    r = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "pass_review": 1})
+    assert r.status_code == 202, r.text
+    done = wait_for(events, r.json()["run_id"])
+    assert done["type"] == "qa.done", done
+    th = lib_client.get(f"/api/threads/{done['thread_id']}").json()
+    assert th["title"].startswith("Pass 1 review")
+    assert "Socratic reviewer, not an answer key" in seen[0]["instructions"]
+    assert "Pooling needs fixed-size inputs." in seen[0]["user"] and "<learner_answers>" in seen[0]["user"]
+    assert "What problem are the authors solving?" in seen[0]["user"]
+
+    # a reply in the thread is still a review and sees the answer as it is now
+    lib_client.put(
+        f"/api/papers/{paper}/passes/answers/p1.problem", json={"text": "Any input size, fixed output."}
+    )
+    r2 = lib_client.post(
+        "/api/qa/ask",
+        json={
+            "paper_id": paper,
+            "mode": "thread",
+            "thread_id": done["thread_id"],
+            "question": "They overfit?",
+        },
+    )
+    assert wait_for(events, r2.json()["run_id"])["type"] == "qa.done"
+    assert (
+        "Socratic reviewer" in seen[-1]["instructions"]
+        and "Any input size, fixed output." in seen[-1]["user"]
+    )
+
+    # an ordinary thread isn't a review; a pass review can't be a popover
+    r3 = lib_client.post(
+        "/api/qa/ask", json={"paper_id": paper, "mode": "thread", "question": "What is GridPool?"}
+    )
+    assert wait_for(events, r3.json()["run_id"])["type"] == "qa.done"
+    assert "Socratic reviewer" not in seen[-1]["instructions"]
+    bad = lib_client.post(
+        "/api/qa/ask",
+        json={"paper_id": paper, "mode": "popover", "pass_review": 1, "anchor": {"page": 0, "quote": "x"}},
+    )
+    assert bad.status_code == 422

@@ -191,6 +191,9 @@ class Paths(SQLModel, table=True):
     op_status: str | None = Field(default=None)
     op_job_id: str | None = Field(default=None)
     op_error: str | None = Field(default=None)
+    dims_status: str | None = Field(default=None)
+    dims_job_id: str | None = Field(default=None)
+    dims_error: str | None = Field(default=None)
 
 
 class PathBuildSteps(SQLModel, table=True):
@@ -258,6 +261,27 @@ class CandidatePool(SQLModel, table=True):
     reason: str | None = Field(default=None)
     order_json: str | None = Field(default=None)
 
+
+class PathPrimary(SQLModel, table=True):
+    __tablename__ = "path_primary"
+    path_id: str = Field(primary_key=True)
+    paper_id: int | None = Field(primary_key=True, default=None)
+    is_primary: int
+    decided_at: str
+
+
+class PathDimensions(SQLModel, table=True):
+    __tablename__ = "path_dimensions"
+    id: str = Field(primary_key=True)
+    path_id: str
+    name: str
+    question: str
+    source: str
+    order_idx: int
+    is_suggestion: int
+    created_at: str
+    deleted_at: str | None = Field(default=None)
+
 # --- 04_reading --------------------------------------------------------------------------------
 
 
@@ -320,6 +344,7 @@ class Threads(SQLModel, table=True):
     conversation_id: str
     created_at: str | None = Field(default=None)
     updated_at: str | None = Field(default=None)
+    pass_no: int | None = Field(default=None)
 
 
 class ThreadTurnRefs(SQLModel, table=True):
@@ -338,6 +363,42 @@ class ReadingProgress(SQLModel, table=True):
     pages_seen_json: str | None = Field(default=None)
     active_seconds: int | None = Field(default=None)
     finished_at: str | None = Field(default=None)
+
+
+class PassAnswers(SQLModel, table=True):
+    __tablename__ = "pass_answers"
+    paper_id: int | None = Field(primary_key=True, default=None)
+    question_key: str = Field(primary_key=True)
+    text: str
+    updated_at: str
+
+
+class PassProgress(SQLModel, table=True):
+    __tablename__ = "pass_progress"
+    paper_id: int | None = Field(primary_key=True, default=None)
+    pass_no: int | None = Field(primary_key=True, default=None)
+    done_at: str
+
+
+class ResearchItems(SQLModel, table=True):
+    __tablename__ = "research_items"
+    id: str = Field(primary_key=True)
+    kind: str
+    text: str
+    status: str
+    notes: str | None = Field(default=None)
+    path_id: str | None = Field(default=None)
+    source_paper_id: int | None = Field(default=None)
+    source_key: str | None = Field(default=None)
+    source_quote: str | None = Field(default=None)
+    created_at: str
+    updated_at: str
+
+
+class ResearchItemPapers(SQLModel, table=True):
+    __tablename__ = "research_item_papers"
+    item_id: str = Field(primary_key=True)
+    paper_id: int | None = Field(primary_key=True, default=None)
 
 # --- 05_quiz_review ----------------------------------------------------------------------------
 

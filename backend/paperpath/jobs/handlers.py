@@ -285,3 +285,31 @@ async def open_problems(ctx: JobContext) -> dict[str, Any]:
         raise
     ctx.bus.publish("socratic.changed", path_id=path_id, status="mined")
     return {"path_id": path_id, "problems": n}
+
+
+@job("pass_dimensions")
+async def pass_dimensions(ctx: JobContext) -> dict[str, Any]:
+    """Propose pass 2's dimensions for a path (M7): the first set, or "Propose more" as suggestions."""
+    from paperpath.services import passes
+    from paperpath.services.qa import error_message
+
+    path_id = str(ctx.payload["path_id"])
+    rt = ctx.runtime
+
+    async def run_agent(agent_id: str, deps: Any) -> Any:
+        ctx.check_cancelled()
+        await ctx.progress(0.3, "proposing dimensions")
+        return (await rt.factory.run(agent_id, deps)).output
+
+    try:
+        n = await passes.propose(ctx.db, path_id, run_agent, more=bool(ctx.payload.get("more")))
+    except Exception as e:
+        async with ctx.db.write() as c:
+            c.execute(
+                "UPDATE paths SET dims_status = 'failed', dims_error = ? WHERE id = ?",
+                (error_message(e)[:1000], path_id),
+            )
+        ctx.bus.publish("passes.changed", path_id=path_id)
+        raise
+    ctx.bus.publish("passes.changed", path_id=path_id)
+    return {"path_id": path_id, "added": n}

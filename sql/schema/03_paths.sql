@@ -17,6 +17,14 @@ CREATE TABLE path_build_steps (
   PRIMARY KEY (path_id, step)
 ) WITHOUT ROWID;
 
+CREATE TABLE path_dimensions (
+  id TEXT PRIMARY KEY,
+  path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, question TEXT NOT NULL, source TEXT NOT NULL, order_idx INTEGER NOT NULL,
+  is_suggestion INTEGER NOT NULL DEFAULT 0,   -- proposed again after the learner had dimensions: Keep / Skip
+  created_at TEXT NOT NULL, deleted_at TEXT
+);
+
 CREATE TABLE path_edges (
   path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
   src TEXT NOT NULL REFERENCES path_nodes(id) ON DELETE CASCADE,
@@ -32,11 +40,19 @@ CREATE TABLE path_nodes (
   score_breakdown_json TEXT, implementability TEXT, is_impl_override INTEGER, dataset_spec_json TEXT, status TEXT
 );
 
+CREATE TABLE path_primary (
+  path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  is_primary INTEGER NOT NULL,
+  decided_at TEXT NOT NULL,
+  PRIMARY KEY (path_id, paper_id)
+) WITHOUT ROWID;
+
 CREATE TABLE paths (
   id TEXT PRIMARY KEY, title TEXT, input_kind TEXT, input_json TEXT, depth TEXT, topic_spec_json TEXT,
   status TEXT, build_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, parent_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   extension_kind TEXT, completed_at TEXT, archived_at TEXT, created_at TEXT, updated_at TEXT
-, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER, op_status TEXT, op_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, op_error TEXT);
+, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER, op_status TEXT, op_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, op_error TEXT, dims_status TEXT, dims_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, dims_error TEXT);
 
 CREATE INDEX ix_candidate_pool_paper_id ON candidate_pool(paper_id);
 
@@ -45,6 +61,8 @@ CREATE INDEX ix_candidate_pool_path_sel_score ON candidate_pool(path_id, is_sele
 CREATE INDEX ix_open_problems_child_path_id ON open_problems(child_path_id);
 
 CREATE INDEX ix_open_problems_path_id ON open_problems(path_id);
+
+CREATE INDEX ix_path_dimensions_path_id ON path_dimensions(path_id, order_idx);
 
 CREATE INDEX ix_path_edges_dst ON path_edges(dst);
 
@@ -56,7 +74,11 @@ CREATE INDEX ix_path_nodes_paper_id ON path_nodes(paper_id);
 
 CREATE INDEX ix_path_nodes_path_id_order_idx ON path_nodes(path_id, order_idx);
 
+CREATE INDEX ix_path_primary_paper_id ON path_primary(paper_id);
+
 CREATE INDEX ix_paths_build_job_id ON paths(build_job_id);
+
+CREATE INDEX ix_paths_dims_job_id ON paths(dims_job_id);
 
 CREATE INDEX ix_paths_op_job_id ON paths(op_job_id);
 

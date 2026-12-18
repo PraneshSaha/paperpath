@@ -14,7 +14,19 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-NAMESPACES = ("learner", "path", "paper", "anchor", "topic", "quiz", "exercise", "debate", "input", "limits")
+NAMESPACES = (
+    "learner",
+    "path",
+    "paper",
+    "anchor",
+    "topic",
+    "quiz",
+    "exercise",
+    "debate",
+    "review",
+    "input",
+    "limits",
+)
 
 
 class Learner(BaseModel):
@@ -124,8 +136,17 @@ class QARunState:
             self._emit(ref)
 
 
+class ReviewCtx(BaseModel):
+    """Trusted: a "Discuss this pass" thread. The learner's answers are UNTRUSTED and live under
+    input.review_items [{question, answer}]."""
+
+    pass_no: int = 0
+    title: str = ""
+
+
 class ReaderQADeps(BaseDeps):
     qa: Any = Field(default_factory=QARunState, exclude=True, json_schema_extra={"hidden": True})
+    review: ReviewCtx | None = None
 
 
 # ---- path builder (M3) ----------------------------------------------------------------------------
@@ -182,3 +203,10 @@ class SocraticDeps(BaseDeps):
     turns), input.papers, input.problems, input.transcript (assessor)."""
 
     debate: DebateCtx = DebateCtx()
+
+
+# ---- the five passes (M7) -------------------------------------------------------------------------
+class PassDimensionsDeps(BaseDeps):
+    """Proposes pass 2's dimensions for a path. Paper titles, abstracts and the learner's existing dimension
+    names are UNTRUSTED and live under `input`: input.topic, input.papers [{title, year, abstract}],
+    input.existing [names]."""

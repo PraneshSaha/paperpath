@@ -1,0 +1,9 @@
+default:
+  learner: {name: Sam}
+  path: {title: "Robot action models"}
+  input:
+    topic: "Robot action models: vision-language-action policies and world action models"
+    papers:
+      - {title: "RT-1: Robotics Transformer for Real-World Control at Scale", year: 2023, abstract: "A transformer that tokenises images and language and outputs discretised actions, trained on 130k episodes."}
+      - {title: "π0: A Vision-Language-Action Flow Model", year: 2025, abstract: "A VLM backbone with a flow-matching action expert that outputs action chunks."}
+    existing: ["Control rate"]
