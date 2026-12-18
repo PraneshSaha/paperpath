@@ -1,9 +1,10 @@
 /** The question bank (docs/phases/M7.md §7.4): research questions and experiment ideas across paths, from
- * passes, open problems, or typed. Extending a path (M8) and starting an experiment (M9a) come later. */
+ * passes, open problems, or typed. M8: build a path toward one. Starting an experiment (M9a) comes later. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { ExtendQuestionDrawer } from "../../components/path/Onward";
 import { useToast } from "../../components/toast";
 import { Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
@@ -24,6 +25,7 @@ export function QuestionsPage() {
   const [kind, setKind] = useState<"all" | ItemKind>("all");
   const [pathId, setPathId] = useState("");
   const [creating, setCreating] = useState(false);
+  const [extending, setExtending] = useState<string | null>(null);
   // counts come from the unfiltered-by-status list so every segment shows its number
   const q = useQuery({
     queryKey: ["bank", kind, pathId],
@@ -70,7 +72,7 @@ export function QuestionsPage() {
       <QueryState pending={q.isPending} error={q.error}>
         <div className="flex flex-col gap-2.5" data-testid="bank-list">
           {items.length ? (
-            items.map((i) => <ItemCard key={i.id} item={i} />)
+            items.map((i) => <ItemCard key={i.id} item={i} onExtend={() => setExtending(i.id)} />)
           ) : (
             <Card>
               <p className="m-0 text-muted">
@@ -82,6 +84,7 @@ export function QuestionsPage() {
           )}
         </div>
       </QueryState>
+      <ExtendQuestionDrawer itemId={extending} onClose={() => setExtending(null)} />
     </Page>
   );
 }
@@ -148,7 +151,7 @@ function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () =
   );
 }
 
-function ItemCard({ item }: { item: ResearchItem }) {
+function ItemCard({ item, onExtend }: { item: ResearchItem; onExtend: () => void }) {
   const refresh = useRefresh();
   const [notesOpen, setNotesOpen] = useState(Boolean(item.notes));
   const [notes, setNotes] = useState(item.notes);
@@ -198,9 +201,18 @@ function ItemCard({ item }: { item: ResearchItem }) {
           + Link paper
         </Button>
         <span className="flex-1" />
-        <Button size="sm" disabled title="Coming in M8">
-          Extend path from this
-        </Button>
+        {item.child ? (
+          <span className="flex min-w-0 max-w-[320px] items-baseline gap-1 text-[13px] text-muted" data-testid="item-child" title={item.child.title}>
+            <span className="shrink-0">Path:</span>
+            <Link to="/paths/$pathId" params={{ pathId: item.child.id }} className="truncate text-accent hover:underline">
+              {item.child.title || "Building…"}
+            </Link>
+          </span>
+        ) : (
+          <Button size="sm" onClick={onExtend} data-testid="item-extend">
+            Extend path from this
+          </Button>
+        )}
         <Button size="sm" disabled title="Coming in M9a">
           Start experiment
         </Button>

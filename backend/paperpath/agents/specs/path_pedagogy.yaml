@@ -29,13 +29,15 @@ instructions:
       - A map of a field: name each stage after its family of approaches, and say in the summary how
         that family differs from the others, so the learner can pick one to go deeper into.
     - If <stages> gives a stage's purpose, the stage's name and summary must fit it.
+    - If the request lists papers the learner has already read, write for someone who knows them: don't
+      re-teach what they cover, and a bridge or why may name one of them ("after RT-1, which you've read").
     </rules>
 model_settings: {temperature: 0.2}
 retries: 3
 capabilities: []
 metadata:
   paperpath:
-    version: 4
+    version: 5
     role: path_pedagogy
     deps: PathBuildDeps
     output: PathPlan
@@ -62,6 +64,13 @@ metadata:
 
       {{/each}}
       </paper_excerpt>
+      {{#if input.known}}
+      <paper_excerpt note="papers the learner has read">
+      {{#each input.known}}
+      - {{this.title}} ({{this.year}})
+      {{/each}}
+      </paper_excerpt>
+      {{/if}}
       {{#if input.candidates}}
       <paper_excerpt note="candidates not on the path">
       {{#each input.candidates}}

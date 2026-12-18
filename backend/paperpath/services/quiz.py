@@ -611,6 +611,9 @@ async def submit(db: Any, quiz_id: str, answers: dict[str, str], run_agent: RunA
             "UPDATE quizzes SET status = 'submitted', score = ?, completed_at = ? WHERE id = ?",
             (score, now, quiz_id),
         )
+        from paperpath.services.carry import record_quiz
+
+        record_quiz(c, n["paper_id"], score, n.get("path_title"))  # outlives this node (M8 carry-over)
         passed = score >= PASS
         if passed:
             new_status = "done"

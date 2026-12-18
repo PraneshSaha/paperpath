@@ -61,6 +61,8 @@ export interface ResearchItem {
   papers: { id: number; title: string; year: number | null }[];
   created_at: string;
   updated_at: string;
+  /** M8: the path built toward it. */
+  child: { id: string; title: string; status: string } | null;
 }
 export interface ItemList {
   items: ResearchItem[];

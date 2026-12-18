@@ -56,6 +56,8 @@ export interface PathNode {
   primary: PrimaryState;
   /** The five pass dots, for primary papers only. */
   passes: PassDot[] | null;
+  /** M8: a quiz taken on another path (or before a rebuild), not retaken here: "Passed on X (78%)". */
+  carried: string | null;
 }
 
 export interface Concept {
@@ -119,8 +121,15 @@ export interface Path {
   concept_edges: { src: number; dst: number }[];
   why_not: WhyNot[];
   parent: { id: string; title: string; status: PathStatus } | null;
-  extension_kind: "frontier" | "deeper" | "weak_concept" | "open_problem" | null;
+  extension_kind: "frontier" | "deeper" | "weak_concept" | "open_problem" | "question" | null;
   children: { id: string; title: string; status: PathStatus; extension_kind: string | null }[];
+  /** M8: papers you'd read that this path builds on instead of repeating. */
+  known: { paper_id: number; title: string; year: number | null; why: string; on_path: boolean }[];
+  /** M8: a combine's parents (id null: deleted since) and the paths this one was combined into. */
+  parents: { id: string | null; title: string }[];
+  combined_into: { id: string; title: string; status: PathStatus }[];
+  /** M8: the question this path was built toward. */
+  question: { id: string; text: string; status: string } | null;
   op_status: "mining" | "ready" | "failed" | null;
 }
 

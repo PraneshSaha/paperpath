@@ -191,6 +191,13 @@ def problems(c: sqlite3.Connection, path_id: str, *, hidden_too: bool = False) -
         "WHERE path_id = ? ORDER BY order_idx, created_at",
         (path_id,),
     ).fetchall()
+    bank = {
+        k: i
+        for k, i in c.execute(
+            "SELECT source_key, id FROM research_items WHERE path_id = ? AND source_key LIKE 'op:%'",
+            (path_id,),
+        )
+    }
     return [
         {
             "id": r[0],
@@ -201,6 +208,7 @@ def problems(c: sqlite3.Connection, path_id: str, *, hidden_too: bool = False) -
             "attacked_by": _j(r[4], []),
             "revealed": bool(r[5]),
             "child_path_id": r[6],
+            "bank_item_id": bank.get(f"op:{r[0]}"),  # M8: already in Questions
         }
         for i, r in enumerate(rows)
         if hidden_too or r[5]

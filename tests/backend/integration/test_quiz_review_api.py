@@ -133,6 +133,12 @@ def test_fail_completes_with_review_then_retake_passes(client, world):
     assert [f["paper_id"] for f in fetches] == [902]
     assert client.post(f"/api/quiz/{q['id']}/submit", json={"answers": wrong}).status_code == 409
     assert client.get("/api/concepts/77").json()["mastery"]["level"] == "weak"
+    # M8: the result outlives the path, as the paper's best score
+    paper = conn.execute("SELECT paper_id FROM path_nodes WHERE id = 'n1'").fetchone()[0]
+    best = conn.execute(
+        "SELECT best_score, path_title FROM paper_quiz_best WHERE paper_id = ?", (paper,)
+    ).fetchone()
+    assert best[0] == pytest.approx(r["score"]) and best[1]
     # retake: fresh questions, a pass clears "needs review", no second set of quiz points
     t = client.post(f"/api/quiz/{q['id']}/retake").json()
     assert t["id"] != q["id"] and t["status"] == "generating"
@@ -147,6 +153,8 @@ def test_fail_completes_with_review_then_retake_passes(client, world):
     }
     r2 = client.post(f"/api/quiz/{t['id']}/submit", json={"answers": right}).json()
     assert r2["passed"] and r2["node"]["status"] == "done" and r2["points"] == 0
+    best = conn.execute("SELECT best_score FROM paper_quiz_best WHERE paper_id = ?", (paper,)).fetchone()
+    assert best[0] == pytest.approx(r2["score"]) and best[0] >= 0.7
 
 
 def test_require_a_pass_keeps_the_next_paper_locked(client, world):

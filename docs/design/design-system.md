@@ -276,7 +276,28 @@ Rules:
   - The opponent asks one question per turn; the learner can end at any point after the first answer.
   - Points are paid once per path; a second session says so instead of showing +0.
 
+- **Building onward (M8):**
+  - A new path never repeats a paper you've read: read = done, needs review or retake on the parent
+    paths (a failed quiz still counts), finished in the reader, or linked to the question. Each is listed
+    with why it counts, ticked by default; unticking lets it be picked again.
+  - Every read paper the builder left out is listed under "Built on N papers you've read" with Add back
+    (drafts only); an added-back paper stays un-read on a fresh rebuild.
+  - A quiz result belongs to the paper, not the path: the best score is kept, a pass carries over as
+    done ("✓ Passed on <path> (78%)"), a failure as a retest ("↻ Quiz 62% on <path> · retest to pass").
+    The Quiz button on such a node reads Retest; a lower retest never lowers the best.
+  - One live path per question; a failed or deleted path frees it. Building toward a question moves it
+    from open to exploring, never further.
+
 ## 6. Change log
+- **2026-12-18 (M8)**
+  - Added `ReadChecks` (ticked paper list with a reason line each), `DepthField` (the one depth control,
+    now also on New path), `ExtendQuestionDrawer`, `TowardQuestionDrawer`, `BuiltOn`, the `useCombine`
+    fields and the `Carried` note. New path's Start from gains "Combine paths"; Extend… gains a divider
+    and "Toward one of your questions…" / "Combine with other paths…".
+  - The lineage line also says Combined from (a deleted parent stays as plain text), Combined into, and
+    the question a path was built toward. Open problems gain Add to Questions (then "In Questions").
+  - On Questions, an item with a path shows "Path: <title>" (truncated, full title on hover) in place of
+    Extend path from this, so the toolbar stays on one line.
 - **2026-12-18 (M7)**
   - Added `PrimaryControl`, `PassDots`, `AnswerBox`, `PassAccordion`, `PassActions`,
     `DimensionsEditor`; the Passes, path-primary and Questions patterns. `Pill` takes a `title`.

@@ -78,6 +78,8 @@ def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
 
 
 def built_from(kind: str | None, inp: dict[str, Any]) -> str:
+    if kind == "topic" and inp.get("parents"):  # a combine (M8): a topic build with a goal and parents
+        return f"{len(inp['parents'])} combined paths"  # the lineage line names them
     if kind == "topic":
         return f"topic “{inp.get('topic', '')}”"
     if kind == "folder":
@@ -205,9 +207,15 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
             (path_id,),
         )
     }  # later rows win: each node's latest quiz
+    from paperpath.services.carry import best as quiz_best
+    from paperpath.services.carry import carried_note
+
+    carried = quiz_best(c, [n["paper_id"] for n in nodes])
     for n in nodes:
         n["unlock_hint"] = hints.get(n["id"])
         n["quiz"] = quizzes.get(n["id"])
+        # M8: a quiz taken on another path (or before a rebuild) and not yet retaken here
+        n["carried"] = carried_note(carried.get(n["paper_id"])) if n["quiz"] is None else None
     for n in nodes:
         n["introduces"] = [k["id"] for k in concepts.values() if n["id"] in k["introduced_by"]]
         n["builds_on"] = [k["id"] for k in concepts.values() if n["id"] in k["used_by"]]
@@ -223,6 +231,7 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         for r in c.execute(
             "SELECT cp.paper_id, p.title, p.year, cp.score, cp.score_breakdown_json, cp.reason FROM candidate_pool cp "
             "JOIN papers p ON p.id = cp.paper_id WHERE cp.path_id = ? AND cp.is_selected = 0 "
+            "AND coalesce(json_extract(cp.order_json, '$.known'), 0) = 0 "  # read ones are listed apart (M8)
             "ORDER BY cp.score DESC LIMIT ?",
             (path_id, why_not_n),
         )
@@ -272,6 +281,69 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         ],
         "op_status": p["op_status"],
         "regen": regen_status(c, path_id),
+        **lineage_m8(c, path_id, inp, {n["paper_id"] for n in nodes}),
+    }
+
+
+def lineage_m8(c: sqlite3.Connection, path_id: str, inp: dict[str, Any], on_path: set[int]) -> dict[str, Any]:
+    """M8: the papers you'd read that this path builds on, a combine's parents (a deleted one keeps its
+    name, unlinked), the paths this one was combined into, and the question it was built toward."""
+    from paperpath.services.carry import known_papers
+
+    ids = [int(x) for x in inp.get("known_ids") or []]
+    linked = [
+        r[0]
+        for r in c.execute(
+            "SELECT rp.paper_id FROM research_item_papers rp JOIN research_items i ON i.id = rp.item_id "
+            "WHERE i.child_path_id = ?",
+            (path_id,),
+        )
+    ]
+    # the same reasons the build drawer showed ("linked to the question", "finished · quiz 86%", …)
+    why = {k["paper_id"]: k for k in known_papers(c, lineage_parents(c, path_id), linked=linked)}
+    rows = {
+        r[0]: r
+        for r in c.execute(
+            f"SELECT id, title, year FROM papers WHERE id IN ({','.join('?' * len(ids)) or 'NULL'})", ids
+        )
+    }
+    known = [
+        {
+            "paper_id": i,
+            "title": rows[i][1],
+            "year": rows[i][2],
+            "why": why[i]["why"] if i in why else "read",
+            "on_path": i in on_path,
+        }
+        for i in ids
+        if i in rows
+    ]
+    live = {r[0]: r[1] for r in c.execute(
+        "SELECT pp.parent_id, pa.title FROM path_parents pp JOIN paths pa ON pa.id = pp.parent_id WHERE pp.path_id = ?",
+        (path_id,))}  # fmt: skip
+    parents = [
+        {
+            "id": x.get("id") if x.get("id") in live else None,
+            "title": live.get(x.get("id"), x.get("title", "")),
+        }
+        for x in inp.get("parents") or []
+    ]
+    combined_into = [
+        {"id": r[0], "title": r[1], "status": r[2]}
+        for r in c.execute(
+            "SELECT pa.id, pa.title, pa.status FROM path_parents pp JOIN paths pa ON pa.id = pp.path_id "
+            "WHERE pp.parent_id = ? ORDER BY pa.created_at",
+            (path_id,),
+        )
+    ]
+    q = c.execute(
+        "SELECT id, text, status FROM research_items WHERE child_path_id = ?", (path_id,)
+    ).fetchone()
+    return {
+        "known": known,
+        "parents": parents,
+        "combined_into": combined_into,
+        "question": {"id": q[0], "text": q[1], "status": q[2]} if q else None,
     }
 
 
@@ -503,6 +575,8 @@ def add_paper(c: sqlite3.Connection, path_id: str, paper_id: int) -> str:
         k = draft.key(paper_id)
         if k in d.selected:
             raise draft.EditError("That paper is already on the path.")
+        unknow(c, path_id, paper_id)  # M8 "Add back": a paper you'd read, put on the path on purpose
+        d.pool.known_keys.discard(k)
         if k not in d.pool.cands:
             r = c.execute(
                 "SELECT title, year, citation_count FROM papers WHERE id = ?", (paper_id,)
@@ -585,16 +659,44 @@ def finalise(c: sqlite3.Connection, path_id: str) -> list[int]:
         raise PathError("Only a draft can be finalised.")
     c.execute("UPDATE paths SET status = 'active', updated_at = ? WHERE id = ?", (now(), path_id))
     c.execute("UPDATE path_nodes SET status = 'available' WHERE path_id = ? AND stage_idx = 0", (path_id,))
-    return [
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT n.paper_id FROM path_nodes n JOIN papers p ON p.id = n.paper_id "
-            "WHERE n.path_id = ? AND n.stage_idx = 0 AND p.is_in_library = 0 "
-            "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'paper_fetch' AND j.status IN ('queued','running') "
-            "AND json_extract(j.payload_json, '$.paper_id') = n.paper_id)",
-            (path_id,),
+    # M8: a paper whose quiz you passed on any path starts done here (failed: a retest), and what those
+    # open up opens too
+    from paperpath.services.carry import apply_carry_over
+    from paperpath.services.quiz import refresh_unlocks
+
+    later = refresh_unlocks(c, path_id) if apply_carry_over(c, path_id) else []
+    return list(
+        dict.fromkeys(
+            [
+                *later,
+                *(
+                    r[0]
+                    for r in c.execute(
+                        "SELECT DISTINCT n.paper_id FROM path_nodes n JOIN papers p ON p.id = n.paper_id "
+                        "WHERE n.path_id = ? AND n.stage_idx = 0 AND p.is_in_library = 0 "
+                        "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'paper_fetch' AND j.status IN ('queued','running') "
+                        "AND json_extract(j.payload_json, '$.paper_id') = n.paper_id)",
+                        (path_id,),
+                    )
+                ),
+            ]
         )
-    ]
+    )
+
+
+def unknow(c: sqlite3.Connection, path_id: str, paper_id: int) -> None:
+    """Stop treating a paper as already read on this path, so a rebuild or a swap keeps it."""
+    row = c.execute("SELECT input_json FROM paths WHERE id = ?", (path_id,)).fetchone()
+    inp = _json(row[0] if row else None, {}) or {}
+    if paper_id in (inp.get("known_ids") or []):
+        inp["known_ids"] = [x for x in inp["known_ids"] if x != paper_id]
+        inp["kept_ids"] = list(dict.fromkeys([*(inp.get("kept_ids") or []), paper_id]))[:500]
+        c.execute("UPDATE paths SET input_json = ? WHERE id = ?", (json.dumps(inp), path_id))
+    c.execute(
+        "UPDATE candidate_pool SET order_json = json_remove(order_json, '$.known') "
+        "WHERE path_id = ? AND paper_id = ? AND order_json IS NOT NULL",
+        (path_id, paper_id),
+    )
 
 
 def update_path(c: sqlite3.Connection, path_id: str, *, title: str | None, archived: bool | None) -> None:
@@ -629,9 +731,42 @@ def retry_path(c: sqlite3.Connection, path_id: str) -> None:
 
 
 def rebuild_fresh(c: sqlite3.Connection, path_id: str) -> None:
-    """Rebuild from scratch: forget the saved model results too."""
+    """Rebuild from scratch: forget the saved model results too, and look again at what you've read."""
     retry_path(c, path_id)
     c.execute("DELETE FROM path_build_steps WHERE path_id = ?", (path_id,))
+    refresh_known(c, path_id)
+
+
+def lineage_parents(c: sqlite3.Connection, path_id: str) -> list[str]:
+    """The paths this one builds on: a combine's parents, or an extension's one parent."""
+    ids = [r[0] for r in c.execute("SELECT parent_id FROM path_parents WHERE path_id = ?", (path_id,))]
+    if not ids:
+        r = c.execute("SELECT parent_path_id FROM paths WHERE id = ?", (path_id,)).fetchone()
+        ids = [r[0]] if r and r[0] else []
+    return ids
+
+
+def refresh_known(c: sqlite3.Connection, path_id: str) -> None:
+    """Recompute the papers you've read for a path built onward from others (M8): a fresh rebuild sees
+    what you've read since. Paths with no known papers stay as they are."""
+    from paperpath.services.carry import known_papers
+
+    p = _path_row(c, path_id)
+    inp = _json(p["input_json"], {}) or {}
+    if not inp.get("known_ids"):
+        return
+    linked = [
+        r[0]
+        for r in c.execute(
+            "SELECT rp.paper_id FROM research_item_papers rp JOIN research_items i ON i.id = rp.item_id "
+            "WHERE i.child_path_id = ?",
+            (path_id,),
+        )
+    ]
+    anchors = set(inp.get("anchor_ids") or []) | set(inp.get("kept_ids") or [])
+    inp["known_ids"] = [k["paper_id"] for k in known_papers(c, lineage_parents(c, path_id), linked=linked)
+                        if k["paper_id"] not in anchors][:500]  # fmt: skip
+    c.execute("UPDATE paths SET input_json = ? WHERE id = ?", (json.dumps(inp), path_id))
 
 
 # ---- regenerate a stage (a job: it calls the concept and pedagogy agents) ---------------------------

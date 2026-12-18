@@ -15,6 +15,7 @@ import { ErrorText } from "../../components/ui/field";
 import { BusyPill, Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
+import { bank } from "../../lib/passes";
 import { openProblems, RUBRIC, useOpponentStream, useStage, type Assessment, type OpenProblem, type Session, type Stage } from "../../lib/openProblems";
 
 export function OpenProblemsPage() {
@@ -286,6 +287,16 @@ function ProblemCard({ p, pathId, missed }: { p: OpenProblem; pathId: string; mi
       void navigate({ to: "/paths/$pathId", params: { pathId: r.id } });
     },
   });
+  // M8: keep the problem as a question, to build toward later from Questions
+  const toBank = useMutation({
+    mutationFn: () => bank.fromOpenProblem(p.id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["open-problems", pathId] });
+      void qc.invalidateQueries({ queryKey: ["bank"] });
+      toast("Added to Questions");
+    },
+  });
+  const inBank = p.bank_item_id || toBank.isSuccess;
   return (
     <Card data-testid="op-problem">
       <div className="flex flex-wrap items-start gap-2">
@@ -325,8 +336,20 @@ function ProblemCard({ p, pathId, missed }: { p: OpenProblem; pathId: string; mi
             {extend.isPending ? "Starting…" : "Build a path for this problem"}
           </Button>
         )}
+        {inBank ? (
+          <span className="text-[13px] text-muted" data-testid="op-in-bank">
+            In{" "}
+            <Link to="/questions" className="text-accent hover:underline">
+              Questions
+            </Link>
+          </span>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => toBank.mutate()} disabled={toBank.isPending} data-testid="op-to-bank">
+            Add to Questions
+          </Button>
+        )}
       </Toolbar>
-      <ErrorText error={extend.error} />
+      <ErrorText error={extend.error ?? toBank.error} />
     </Card>
   );
 }

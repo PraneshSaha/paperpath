@@ -54,7 +54,7 @@ def pickable(pool: Pool, c: Any, from_year: int | None = None) -> bool:
     The one rule for the build's selection, the pedagogy pass's swaps and regenerating a stage (each had
     its own copy, and regenerating let surveys and too-old papers in)."""
     early = bool(from_year and (c.rec.year or 9999) < from_year)
-    return on_topic(pool, c) and not pool.left_out(c.key) and not early
+    return on_topic(pool, c) and not pool.left_out(c.key) and not early and not pool.is_known(c.key)
 
 
 def select(
@@ -79,6 +79,11 @@ def select(
     chosen: list[str] = []
     covered = np.zeros(len(subtopic_vecs))
     sims = subtopic_sims(pool, subtopic_vecs) if subtopic_vecs else {}
+    # papers already read (M8): what they cover counts as covered, and a pick close to one is redundant
+    known = [k for k in pool.cands if pool.is_known(k)]
+    for k in known:
+        if k in sims:
+            covered = np.maximum(covered, sims[k])
 
     def take(k: str, reason: str) -> None:
         nonlocal covered
@@ -99,15 +104,17 @@ def select(
     # before the From year counts against the earlier-papers allowance
     for a in pool.anchors:
         c = pool.cands[a]
-        if "chosen" in c.origin:
+        if "chosen" in c.origin:  # a paper you chose wins over one you've read
             take(a, "anchor (a paper you chose)")
+        elif pool.is_known(a):
+            continue
         elif not survey(c) and not early(c):
             take(a, "anchor (landmark paper)")
     for c in sorted(
         (
             pool.cands[a]
             for a in pool.anchors
-            if a not in chosen and early(pool.cands[a]) and not survey(pool.cands[a])
+            if a not in chosen and early(pool.cands[a]) and not survey(pool.cands[a]) and not pool.is_known(a)
         ),
         key=lambda c: c.scores.get("centrality", 0),
         reverse=True,
@@ -126,6 +133,7 @@ def select(
             and c.rec.year <= q1
             and on_topic(pool, c)
             and not survey(c)
+            and not pool.is_known(c.key)
             and c.key not in chosen
             and (not early(c) or n_early < allowed_early)
         ),  # a foundation must still be on topic
@@ -208,7 +216,7 @@ def select(
             red = max(
                 (
                     cos(c.vec, pool.cands[k].vec)
-                    for k in chosen
+                    for k in (*chosen, *known)
                     if c.vec is not None and pool.cands[k].vec is not None
                 ),
                 default=0.0,

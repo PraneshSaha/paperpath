@@ -77,6 +77,14 @@ class BuildOptions(BaseModel):
     keep_foundations: bool = True  # …plus one or two earlier foundations the field builds on
     # what kind of path: the topic step decides (auto), or the learner does
     shape: Literal["auto", "story", "map"] = "auto"
+    # M8: papers the learner has read (never picked; the path builds onward from them, closest to the
+    # question first), papers that must be on the path (a combine's unfinished primary papers), and the
+    # question or goal in full (the topic is cut to 500 characters)
+    known_ids: list[int] = Field(default=[], max_length=500)
+    anchor_ids: list[int] = Field(default=[], max_length=8)
+    context: str = Field(default="", max_length=4500)
+    parents: list[dict[str, str]] = Field(default=[], max_length=4)  # a combine's parents, frozen {id, title}
+    kept_ids: list[int] = Field(default=[], max_length=500)  # read papers you added back: not known again
 
     def focus(self) -> str:
         """The recency choice in words, for the prompts and the build log ("" for the default)."""
@@ -169,6 +177,34 @@ class PathBuild:
         self.pool = Pool()
         self.pool.calibrate = scholar.name != "s2"
         self.timings: dict[str, float] = {}
+        self.known = self._known_rows()
+
+    def _paper_rows(self, ids: list[int]) -> list[dict[str, Any]]:
+        cols = ("id", "title", "year", "abstract", "s2_id", "openalex_id", "arxiv_id", "doi")
+        with self.db.read() as c:
+            got = {
+                r[0]: dict(zip(cols, r, strict=True))
+                for r in c.execute(
+                    f"SELECT {', '.join(cols)} FROM papers WHERE id IN ({','.join('?' * len(ids)) or 'NULL'})",
+                    ids,
+                )
+            }
+        return [got[i] for i in dict.fromkeys(ids) if i in got and got[i]["title"]]
+
+    def _known_rows(self) -> list[dict[str, Any]]:
+        """The papers the learner has read, minus any that must be on the path (an anchor wins)."""
+        from paperpath.ingest.records import title_norm
+
+        anchors = set(self.opts.anchor_ids)
+        rows = self._paper_rows([i for i in self.opts.known_ids if i not in anchors])
+        for r in rows:
+            self.pool.known_ids |= {x for x in (r["s2_id"], r["openalex_id"]) if x}
+            self.pool.known_titles.add(title_norm(r["title"]))
+        return rows
+
+    def _known_input(self) -> list[dict[str, Any]]:
+        """For the prompts: at most 20, as given (closest to the question first). Untrusted, under input.*."""
+        return [{"title": r["title"], "year": r["year"]} for r in self.known[:20]]
 
     # ---- step bookkeeping -----------------------------------------------------------------------
     async def _set(self, step: str, status: str, detail: str = "", result: Any = None) -> None:
@@ -334,6 +370,8 @@ class PathBuild:
             input=Input.model_validate(
                 {
                     "question": question,
+                    "context": o.context,
+                    "known": self._known_input(),
                     "papers": listed,
                     "focus": o.focus(),
                     "shape": {"story": SHAPE_STORY, "map": SHAPE_MAP}.get(o.shape, ""),
@@ -425,6 +463,22 @@ class PathBuild:
                     f"None of the chosen papers were found in {_src(self.scholar)}, so there is no citation graph "
                     "to build from. Check that their titles were identified correctly."
                 )
+        if self.opts.anchor_ids and self.opts.kind == "topic":  # a combine keeps these papers
+            recs = [r for p in self._paper_rows(self.opts.anchor_ids) if (r := await self._find(p))]
+            add_anchor_records(self.pool, recs)
+            lines.append(
+                f"{len(recs)} of {len(self.opts.anchor_ids)} papers to keep found in {_src(self.scholar)}"
+            )
+        if self.known:
+            from paperpath.pathbuilder.expand import KNOWN_EXPAND
+
+            n = 0
+            for p in self.known[:KNOWN_EXPAND]:
+                if (rec := await self._find(p)) is not None and self.pool.add(rec, "known") is not None:
+                    n += 1
+            lines.append(
+                f"{len(self.known)} papers you've read (not repeated); the path goes onward from {n}"
+            )
         await resolve_seeds(spec, self.scholar, self.arxiv, self.pool)
         found = [self.pool.cands[a].rec.title for a in self.pool.anchors]
         not_found = [x for x in self.pool.log if x.startswith("landmark not found")]
@@ -806,6 +860,7 @@ class PathBuild:
                     {
                         "papers": listed,
                         "candidates": cands,
+                        "known": self._known_input(),
                         "shape": {"story": SHAPE_STORY, "map": SHAPE_MAP}.get(spec.shape, ""),
                         "method": spec.focus_method,
                         "stages": [

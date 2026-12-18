@@ -231,3 +231,66 @@ def test_pickable_is_one_rule_on_topic_no_surveys_not_before_the_from_year():
     assert relevance_cut(pool) == MIN_RELEVANCE
     pool.calibrate = True  # local vectors, rescaled per pool: their own cut
     assert relevance_cut(pool) == MIN_RELEVANCE_CALIBRATED
+
+
+# ---- M8: papers the learner has read are never picked -----------------------------------------------
+def test_a_paper_youve_read_is_never_picked_whatever_route_it_could_take():
+    """Known papers (docs/phases/M8.md §8.1) are skipped as a landmark, a foundation, a web find, a recent
+    paper and in the fill; a paper you chose still wins. Matched by id or by title."""
+    land = cand("LAND", 2015, 0.95, cent=0.9)  # a model landmark you've read
+    land.origin = {"landmark", "seed"}
+    found = cand("OLD", 1990, 0.9, cent=1.0)  # the most central old paper: the foundation pick
+    web = cand("WEB", 2016, 0.9)
+    web.origin = {"web"}
+    fill = cand("FILL", 2017, 0.99, cent=0.8)  # the best fill candidate
+    other_id = cand("DUP", 2018, 0.99, cent=0.8, openalex_id="W-dup")  # same paper, another id
+    chose = cand("MINE", 2019, 0.9)  # you chose it and you've read it: chosen wins
+    chose.origin = {"chosen"}
+    rest = [cand(f"N{i}", 2000 + i, 0.8) for i in range(12)]
+    pool = pool_of(land, found, web, fill, other_id, chose, *rest, anchors=["LAND", "MINE"])
+    pool.known_ids = {"LAND", "OLD", "WEB", "FILL", "MINE"}
+    pool.known_titles = {other_id.rec.title_norm}
+    chosen = select(pool, spec(), [], Weights(), TODAY)
+    assert "MINE" in chosen
+    assert not {"LAND", "OLD", "WEB", "FILL", "DUP"} & set(chosen), chosen
+    assert len(chosen) > 3, "the path still fills from the rest"
+
+
+def test_with_nothing_read_the_selection_is_unchanged():
+    def make():
+        return pool_of(
+            cand("A1", 2018, 0.9), *[cand(f"N{i}", 2000 + i, 0.8) for i in range(12)], anchors=["A1"]
+        )
+
+    a, b = make(), make()
+    b.known_ids, b.known_titles = set(), set()
+    assert select(a, spec(), [], Weights(), TODAY) == select(b, spec(), [], Weights(), TODAY)
+
+
+def test_the_pool_cap_neither_counts_nor_centres_on_read_papers():
+    from paperpath.pathbuilder.expand import cap
+
+    known = [cand(f"K{i}", 2010, 0.9) for i in range(50)]
+    new = [cand(f"C{i}", 2020, 0.9) for i in range(40)]
+    for c in [*known, *new]:
+        c.vec = (
+            ON + rng.normal(scale=0.01, size=8)
+            if c.key.startswith("K")
+            else OFF + rng.normal(scale=0.3, size=8)
+        )
+    pool = pool_of(*known, *new)
+    pool.seeds = [c.key for c in known[:5]] + [c.key for c in new[:3]]
+    pool.known_ids = {c.key for c in known}
+    cap(pool, limit=30)
+    assert all(c.key in pool.cands for c in known), "read papers stay (why-not lists them)"
+    assert sum(1 for k in pool.cands if k.startswith("C")) == 30, "the cap counts only new papers"
+
+
+def test_a_saved_draft_remembers_which_papers_were_read():
+    a = pool_of(cand("K", 2010, 0.9), cand("C", 2020, 0.9))
+    a.known_ids = {"K"}
+    m = a.order_meta("K")
+    assert m.get("known") is True and "known" not in a.order_meta("C")
+    b = Pool()
+    b.restore_meta("p:7", m)
+    assert b.is_known("p:7")

@@ -22,6 +22,8 @@ export interface OpenProblem {
   attacked_by: PaperRef[];
   revealed: boolean;
   child_path_id: string | null;
+  /** M8: the Questions item made from it, if any. */
+  bank_item_id: string | null;
 }
 export interface Score {
   score: number;

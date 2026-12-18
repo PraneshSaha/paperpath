@@ -282,6 +282,12 @@ class PathDimensions(SQLModel, table=True):
     created_at: str
     deleted_at: str | None = Field(default=None)
 
+
+class PathParents(SQLModel, table=True):
+    __tablename__ = "path_parents"
+    path_id: str = Field(primary_key=True)
+    parent_id: str = Field(primary_key=True)
+
 # --- 04_reading --------------------------------------------------------------------------------
 
 
@@ -393,6 +399,7 @@ class ResearchItems(SQLModel, table=True):
     source_quote: str | None = Field(default=None)
     created_at: str
     updated_at: str
+    child_path_id: str | None = Field(default=None)
 
 
 class ResearchItemPapers(SQLModel, table=True):
@@ -415,6 +422,14 @@ class Quizzes(SQLModel, table=True):
     completed_at: str | None = Field(default=None)
     job_id: str | None = Field(default=None)
     error: str | None = Field(default=None)
+
+
+class PaperQuizBest(SQLModel, table=True):
+    __tablename__ = "paper_quiz_best"
+    paper_id: int | None = Field(primary_key=True, default=None)
+    best_score: float
+    at: str
+    path_title: str | None = Field(default=None)
 
 
 class QuizQuestions(SQLModel, table=True):

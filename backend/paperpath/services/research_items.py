@@ -155,8 +155,9 @@ def items(
         args.append(paper_id)
     rows = c.execute(
         "SELECT i.id, i.kind, i.text, i.status, i.notes, i.path_id, pa.title, i.source_paper_id, sp.title, i.source_key, "
-        "i.source_quote, i.created_at, i.updated_at FROM research_items i LEFT JOIN paths pa ON pa.id = i.path_id "
-        "LEFT JOIN papers sp ON sp.id = i.source_paper_id"
+        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status FROM research_items i "
+        "LEFT JOIN paths pa ON pa.id = i.path_id LEFT JOIN papers sp ON sp.id = i.source_paper_id "
+        "LEFT JOIN paths ch ON ch.id = i.child_path_id"
         + (f" WHERE {' AND '.join(where)}" if where else "")
         + " ORDER BY i.updated_at DESC",
         args,
@@ -181,6 +182,8 @@ def items(
             "papers": papers.get(r[0], []),
             "created_at": r[11],
             "updated_at": r[12],
+            # M8: the path built toward it (a failed build frees the item to try again)
+            "child": {"id": r[13], "title": r[14], "status": r[15]} if r[13] and r[15] != "failed" else None,
         }
         for r in rows
     ]

@@ -10,6 +10,7 @@ import { Callout } from "../../components/ui/callout";
 import { Card, CardHeader, Label } from "../../components/ui/card";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText, Field } from "../../components/ui/field";
+import { BuiltOn, TowardQuestionDrawer } from "../../components/path/Onward";
 import { Menu, MenuItem } from "../../components/ui/menu";
 import { BusyPill, Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
@@ -134,8 +135,9 @@ function PathView({ p }: { p: Path }) {
 
       {!built && <BuildProgress id={p.id} onOpen={() => undefined} />}
 
-      {(p.parent || p.children.length > 0) && <Lineage p={p} />}
+      {(p.parent || p.children.length > 0 || p.parents.length > 0 || p.combined_into.length > 0 || p.question) && <Lineage p={p} />}
       {built && draft && <DraftBanner p={p} sel={node} />}
+      {built && <BuiltOn p={p} />}
       {built && p.status === "active" && <RequirePass p={p} />}
 
       {built && (
@@ -301,6 +303,7 @@ function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect:
                   <b className="font-paper">{n.title}</b> <span className="text-muted">{n.year ?? ""}</span>
                 </button>{" "}
                 {!n.spine && <Pill>branch</Pill>}
+                {n.carried && <Carried note={n.carried} />}
               </td>
               <td className="text-[13px]">{n.stage + 1}</td>
               <td className="hidden tabular-nums sm:table-cell">{totalScore(n.scores, p.weights).toFixed(2)}</td>
@@ -362,7 +365,7 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
   const noInfluence = p.source === "openalex";
   const total = totalScore(n.scores, p.weights);
   const status = draft ? "draft" : (NODE_STATUS_LABEL[n.status] ?? n.status);
-  const quizLabel = !n.quiz ? "Quiz" : n.quiz.status === "submitted" ? `Quiz · ${Math.round((n.quiz.score ?? 0) * 100)}%` : n.quiz.status === "ready" ? "Take the quiz" : n.quiz.status === "generating" ? "Quiz (being written)" : "Quiz (retry)";
+  const quizLabel = !n.quiz ? (n.carried ? "Retest" : "Quiz") : n.quiz.status === "submitted" ? `Quiz · ${Math.round((n.quiz.score ?? 0) * 100)}%` : n.quiz.status === "ready" ? "Take the quiz" : n.quiz.status === "generating" ? "Quiz (being written)" : "Quiz (retry)";
   return (
     <Card className="path-detail" role="region" aria-label="Paper details">
       <CardHeader
@@ -380,6 +383,7 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
           {[n.authors.slice(0, 3).join(", ") + (n.authors.length > 3 ? " et al." : ""), n.venue, n.year].filter(Boolean).join(" · ")}
         </div>
         {n.source && <div className="mt-0.5 font-mono text-xs text-muted">{n.source}</div>}
+        {n.carried && <Carried note={n.carried} />}
       </div>
       <div className="flex flex-col gap-1.5" data-testid="detail-primary">
         <Toolbar>
@@ -517,7 +521,13 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
           {n.unlock_hint}
         </span>
       )}
-      {n.status === "needs_review" && <span className="text-xs text-warn">Quiz below 70%: the misses are review cards, and a retake is offered.</span>}
+      {n.carried && !draft && (
+        <span className="text-xs text-muted">
+          {n.status === "done" ? "You passed this paper's quiz before, so it starts done here. " : "Your earlier quiz on this paper was below 70%. "}
+          A retest that scores lower keeps your best score.
+        </span>
+      )}
+      {n.status === "needs_review" && !n.carried && <span className="text-xs text-warn">Quiz below 70%: the misses are review cards, and a retake is offered.</span>}
       {n.status === "retake" && <span className="text-xs text-warn">This path requires a pass: retake the quiz to unlock what comes next.</span>}
       <ErrorText error={remove.error ?? setImpl.error ?? move.error ?? fetch.error} />
     </Card>
@@ -525,6 +535,17 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
 }
 
 /** Pill tone and words for a node's status (M4 adds needs review / retake). */
+/** A quiz result from another path (or before a rebuild): "✓ Passed on X (78%)" or "↻ Quiz 62% on X · retest to pass". */
+function Carried({ note }: { note: string }) {
+  const passed = note.startsWith("Passed");
+  return (
+    <div className={cn("mt-1 text-xs", passed ? "text-good" : "text-warn")} data-testid="carried">
+      {passed ? "✓ " : "↻ "}
+      {note}
+    </div>
+  );
+}
+
 export function nodeTone(st: string): "acc" | "good" | "warn" | "neutral" {
   return st === "available" || st === "reading" ? "acc" : st === "done" ? "good" : st === "needs_review" || st === "retake" ? "warn" : "neutral";
 }
@@ -581,7 +602,8 @@ function AddPaper({ p, open, onOpenChange }: { p: Path; open: boolean; onOpenCha
   );
 }
 
-const EXT_LABEL: Record<string, string> = { frontier: "newer papers", deeper: "a deeper stage", weak_concept: "a weak concept", open_problem: "an open problem" };
+const EXT_LABEL: Record<string, string> = { frontier: "newer papers", deeper: "a deeper stage", weak_concept: "a weak concept", open_problem: "an open problem", question: "toward your question" };
+const clip = (t: string, n = 90) => (t.length > n ? `${t.slice(0, n).trimEnd()}…` : t);
 
 function Lineage({ p }: { p: Path }) {
   return (
@@ -592,7 +614,46 @@ function Lineage({ p }: { p: Path }) {
           <Link to="/paths/$pathId" params={{ pathId: p.parent.id }} className="text-accent hover:underline">
             {p.parent.title}
           </Link>
-          {p.extension_kind ? ` · ${EXT_LABEL[p.extension_kind] ?? p.extension_kind}` : ""}
+          {p.extension_kind && p.extension_kind !== "question" ? ` · ${EXT_LABEL[p.extension_kind] ?? p.extension_kind}` : ""}
+          {p.question && ` toward your question: “${clip(p.question.text)}”`}
+        </span>
+      )}
+      {!p.parent && p.question && (
+        <span>
+          Built toward your question:{" "}
+          <Link to="/questions" className="text-accent hover:underline">
+            “{clip(p.question.text)}”
+          </Link>
+        </span>
+      )}
+      {p.parents.length > 0 && (
+        <span>
+          Combined from{" "}
+          {p.parents.map((x, i) => (
+            <span key={`${x.id}-${i}`}>
+              {i > 0 && " · "}
+              {x.id ? (
+                <Link to="/paths/$pathId" params={{ pathId: x.id }} className="text-accent hover:underline">
+                  {x.title}
+                </Link>
+              ) : (
+                <span title="Deleted">{x.title}</span>
+              )}
+            </span>
+          ))}
+        </span>
+      )}
+      {p.combined_into.length > 0 && (
+        <span>
+          Combined into{" "}
+          {p.combined_into.map((x, i) => (
+            <span key={x.id}>
+              {i > 0 && " · "}
+              <Link to="/paths/$pathId" params={{ pathId: x.id }} className="text-accent hover:underline">
+                {x.title || "Building…"}
+              </Link>
+            </span>
+          ))}
         </span>
       )}
       {p.children.length > 0 && (
@@ -670,6 +731,7 @@ function ExtendMenu({ p }: { p: Path }) {
   const toast = useToast((s) => s.show);
   const qc = useQueryClient();
   const [pick, setPick] = useState<null | "deeper" | "weak_concept">(null);
+  const [toward, setToward] = useState(false);
   const go = useMutation({
     mutationFn: ({ kind, ref }: { kind: ExtendKind; ref?: string }) => openProblems.extend(p.id, kind, ref),
     onSuccess: (r) => {
@@ -698,9 +760,17 @@ function ExtendMenu({ p }: { p: Path }) {
             <MenuItem onSelect={() => (close(), void navigate({ to: "/paths/$pathId/open-problems", params: { pathId: p.id } }))} hint="after the debate">
               From an open problem
             </MenuItem>
+            <hr className="my-1 border-line" />
+            <MenuItem onSelect={() => (close(), setToward(true))} hint="your questions">
+              Toward one of your questions…
+            </MenuItem>
+            <MenuItem onSelect={() => (close(), void navigate({ to: "/paths/new", search: { combine: p.id } }))} hint="one goal">
+              Combine with other paths…
+            </MenuItem>
           </>
         )}
       </Menu>
+      <TowardQuestionDrawer p={p} open={toward} onOpenChange={setToward} />
       <Drawer open={pick !== null} onOpenChange={(v) => !v && setPick(null)} title={pick === "deeper" ? "Go deeper on which stage?" : "Which concept?"}>
         <div className="flex flex-col gap-1.5" data-testid="extend-pick">
           {pick === "deeper" &&

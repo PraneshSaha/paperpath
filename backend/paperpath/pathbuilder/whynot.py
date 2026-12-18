@@ -10,9 +10,12 @@ from paperpath.pathbuilder.score import is_frontier
 from paperpath.pathbuilder.select import relevance_cut
 
 NEAR_DUPLICATE = 0.92
+KNOWN = "You've read this already: the path builds on it instead of repeating it."
 
 
 def reason(c: Candidate, pool: Pool, selected: list[str], today: date | None = None) -> str:
+    if pool.is_known(c.key):
+        return KNOWN
     rel = c.scores.get("relevance", 0.0)
     cut = relevance_cut(pool)
     if rel < cut:

@@ -13,6 +13,9 @@ from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import TopicSpec
 
 POOL_CAP = 300
+KNOWN_EXPAND = 12  # read papers the pool grows from (M8)
+KNOWN_REFS = 40
+KNOWN_CITING = 25
 HOP2_TOP = 40
 
 
@@ -56,6 +59,18 @@ async def expand(
             pool.log.append(f"no citing papers found for {pool.cands[k].rec.title!r}")
         for rec in got:
             pool.add(rec, "forward")
+    # papers the learner has read (M8): the new path goes onward from them, so what they cite and what cites
+    # them join the pool whatever the ≥2-seeds rule says (they aren't seeds: seeds would centre the cap on
+    # the old topic). At most KNOWN_EXPAND of them, in the order given (closest to the question first).
+    known = [k for k, c in pool.cands.items() if "known" in c.origin][:KNOWN_EXPAND]
+    if known:
+        refs = [pool.canon(r) for k in known for r in pool.cands[k].rec.references[:KNOWN_REFS]]
+        for rec in await scholar.fetch(list(dict.fromkeys(r for r in refs if r not in pool.cands))):
+            pool.add(rec, "backward1")
+        for k in known:
+            for rec in await scholar.citing(pool.cands[k].rec, KNOWN_CITING):
+                pool.add(rec, "forward")
+        pool.log.append(f"onward from {len(known)} papers you've read")
     # recent (the frontier window) by citation count, and surveys
     year = (today or datetime.now(UTC).date()).year  # `today` pins the query for golden replays
     for rec in await scholar.recent(spec.core_query, year - max(1, frontier_months // 12), 40):
@@ -74,17 +89,19 @@ async def expand(
 
 
 def cap(pool: Pool, limit: int = POOL_CAP) -> None:
-    """Keep anchors + seeds, then the most seed-similar papers up to the cap."""
-    if len(pool.cands) <= limit:
+    """Keep anchors + seeds, then the most seed-similar papers up to the cap. Papers the learner has read
+    stay (why-not lists them) but don't count against the cap, nor pull its centre to the old topic."""
+    known = {k for k in pool.cands if pool.is_known(k) and k not in pool.anchors}
+    if len(pool.cands) - len(known) <= limit:
         return
-    keep = set(pool.anchors) | set(pool.seeds)
-    vecs = [v for s in pool.seeds if (v := pool.cands[s].vec) is not None]
+    keep = (set(pool.anchors) | set(pool.seeds)) - known
+    vecs = [v for s in pool.seeds if s not in known and (v := pool.cands[s].vec) is not None]
     centroid = np.mean(vecs, axis=0) if vecs else None
 
     def sim(k: str) -> float:
         v = pool.cands[k].vec
         return cos(v, centroid) if v is not None and centroid is not None else 0.0
 
-    rest = sorted((k for k in pool.cands if k not in keep), key=sim, reverse=True)
+    rest = sorted((k for k in pool.cands if k not in keep and k not in known), key=sim, reverse=True)
     for k in rest[max(0, limit - len(keep)) :]:
         del pool.cands[k]

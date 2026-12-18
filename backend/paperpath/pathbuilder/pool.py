@@ -52,6 +52,27 @@ class Pool:
     # topic shape (select/order): the method a story is about, and each candidate's closest subtopic
     focus: str | None = None
     family: dict[str, int] = field(default_factory=dict)
+    # papers the learner has already read (M8): never picked, the path builds onward from them. Matched by
+    # id (S2 or OpenAlex) or title, so they count even when the scholar finds them under another id.
+    known_ids: set[str] = field(default_factory=set)
+    known_titles: set[str] = field(default_factory=set)
+    known_keys: set[str] = field(
+        default_factory=set
+    )  # restored from a saved draft (keys are paper ids there)
+
+    def is_known(self, k: str) -> bool:
+        if k in self.known_keys:
+            return True
+        if not (self.known_ids or self.known_titles):
+            return False
+        c = self.cands.get(k)
+        if c is None:
+            return k in self.known_ids
+        r = c.rec
+        return bool(
+            {x for x in (r.s2_id, r.openalex_id, k) if x} & self.known_ids
+            or r.title_norm in self.known_titles
+        )
 
     def is_survey(self, k: str) -> bool:
         from paperpath.pathbuilder.surveys import is_survey
@@ -69,6 +90,8 @@ class Pool:
             m["survey"] = self.survey_verdict[k]
         if k in self.companions:
             m["companion"] = True
+        if self.is_known(k):
+            m["known"] = True
         # the citations this build used, as paper ids. The shared citations table is the union of every
         # build's, so a draft reading it would order with links this build never had (seen live: a reload
         # found a chain the build didn't, and gave 5 stages for the build's 4)
@@ -88,6 +111,8 @@ class Pool:
             self.survey_verdict[k] = m["survey"]
         if m.get("companion"):
             self.companions.add(k)
+        if m.get("known"):
+            self.known_keys.add(k)
 
     def left_out(self, k: str) -> bool:
         """Never picked automatically (still in the pool, and addable by hand): surveys and theses."""

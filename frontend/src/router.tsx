@@ -37,7 +37,10 @@ const newPath = createRoute({
   getParentRoute: () => root,
   path: "/paths/new",
   component: NewPath,
-  validateSearch: (s: Record<string, unknown>): { topic?: string } => (typeof s.topic === "string" && s.topic ? { topic: s.topic.slice(0, 500) } : {}),
+  validateSearch: (s: Record<string, unknown>): { topic?: string; combine?: string } => ({
+    ...(typeof s.topic === "string" && s.topic ? { topic: s.topic.slice(0, 500) } : {}),
+    ...(typeof s.combine === "string" && s.combine ? { combine: s.combine.slice(0, 40) } : {}),
+  }),
 });
 const spike = createRoute({ getParentRoute: () => root, path: "/paths/spike", component: SpikeB });
 // The path page (dagre + d3-force) is its own chunk.

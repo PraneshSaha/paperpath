@@ -40,6 +40,13 @@ CREATE TABLE path_nodes (
   score_breakdown_json TEXT, implementability TEXT, is_impl_override INTEGER, dataset_spec_json TEXT, status TEXT
 );
 
+CREATE TABLE path_parents (
+  path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
+  parent_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
+  PRIMARY KEY (path_id, parent_id),
+  CHECK (path_id != parent_id)
+);
+
 CREATE TABLE path_primary (
   path_id TEXT NOT NULL REFERENCES paths(id) ON DELETE CASCADE,
   paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
@@ -73,6 +80,8 @@ CREATE INDEX ix_path_nodes_branch_of ON path_nodes(branch_of);
 CREATE INDEX ix_path_nodes_paper_id ON path_nodes(paper_id);
 
 CREATE INDEX ix_path_nodes_path_id_order_idx ON path_nodes(path_id, order_idx);
+
+CREATE INDEX ix_path_parents_parent ON path_parents(parent_id);
 
 CREATE INDEX ix_path_primary_paper_id ON path_primary(paper_id);
 

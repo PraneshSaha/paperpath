@@ -2,6 +2,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Upload } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
+import { useCombine } from "../../components/path/Combine";
+import { DepthField } from "../../components/path/Onward";
 import { StepLog } from "../../components/path/StepLog";
 import { Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
@@ -13,10 +15,11 @@ import { Pill } from "../../components/ui/pill";
 import { Toolbar } from "../../components/ui/toolbar";
 import { api } from "../../lib/api";
 import { lib } from "../../lib/library";
+import { onward, type CombineBody } from "../../lib/onward";
 import { parseFromYear, paths, usePath, usePathAvailability, type Depth, type NewPathBody, type Recency, type Shape } from "../../lib/paths";
 import { SubscriptionPill } from "../prefs/terms";
 
-type Tab = "topic" | "papers" | "folder";
+type Tab = "topic" | "papers" | "folder" | "combine";
 
 /** Pick library papers (search + checkboxes) or upload PDFs; both become anchors. */
 function PaperPicker({ ids, setIds, files, setFiles }: { ids: number[]; setIds: (v: number[]) => void; files: { id: number; name: string }[]; setFiles: (v: { id: number; name: string }[]) => void }) {
@@ -71,8 +74,8 @@ function PaperPicker({ ids, setIds, files, setFiles }: { ids: number[]; setIds: 
 export function NewPath() {
   const navigate = useNavigate();
   const av = usePathAvailability();
-  const [tab, setTab] = useState<Tab>("topic");
   const search = useSearch({ from: "/paths/new" });
+  const [tab, setTab] = useState<Tab>(search.combine ? "combine" : "topic");
   const [topic, setTopic] = useState(search.topic ?? "");
   const [ids, setIds] = useState<number[]>([]);
   const [files, setFiles] = useState<{ id: number; name: string }[]>([]);
@@ -88,14 +91,23 @@ export function NewPath() {
   const year = parseFromYear(fromYear);
   const [pathId, setPathId] = useState<string | null>(null);
 
+  const combine = useCombine(search.combine);
   const create = useMutation({
-    mutationFn: (body: NewPathBody) => paths.create(body),
+    mutationFn: (body: NewPathBody | CombineBody) => ("parent_ids" in body ? onward.combine(body) : paths.create(body)),
     onSuccess: (r) => setPathId(r.id),
   });
-  const ready = av.data?.ok && !create.isPending && !year.error && (tab === "topic" ? topic.trim() : tab === "papers" ? ids.length + files.length > 0 : folder.trim());
+  const ready =
+    av.data?.ok &&
+    !create.isPending &&
+    !year.error &&
+    (tab === "topic" ? topic.trim() : tab === "papers" ? ids.length + files.length > 0 : tab === "folder" ? folder.trim() : combine.ready);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready) return;
+    if (tab === "combine") {
+      if (combine.body) create.mutate(combine.body);
+      return;
+    }
     create.mutate({
       kind: tab,
       topic: tab === "topic" ? topic.trim() : "",
@@ -114,7 +126,7 @@ export function NewPath() {
   };
 
   return (
-    <Page title="New learning path" subtitle="Start from a topic, a few papers, or a folder." narrow>
+    <Page title="New learning path" subtitle="Start from a topic, a few papers, a folder, or paths you've read." narrow>
       <Card>
         <form className="flex flex-col gap-4" onSubmit={submit} aria-label="New path">
           <Segmented
@@ -125,8 +137,10 @@ export function NewPath() {
               { value: "topic", label: "Topic" },
               { value: "papers", label: "Papers" },
               { value: "folder", label: "Folder" },
+              { value: "combine", label: "Combine paths" },
             ]}
           />
+          {tab === "combine" && combine.fields}
           {tab === "topic" && (
             <Field label="Topic or question" htmlFor="topic-in" hint="The builder turns this into a topic spec (search query, subtopics, landmark papers) and shows it in the build log.">
               <input id="topic-in" value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. R-CNN, diffusion models, how do LLMs do in-context learning?" maxLength={500} />
@@ -139,18 +153,9 @@ export function NewPath() {
               <CheckboxField label="Watch this folder for new papers" checked={watch} onChange={setWatch} />
             </Field>
           )}
-          <Field label="Depth">
-            <Segmented
-              label="Depth"
-              value={depth}
-              onChange={setDepth}
-              options={[
-                { value: "overview", label: "Quick · ~5" },
-                { value: "standard", label: "Standard · ~12" },
-                { value: "deep", label: "Deep · 20+" },
-              ]}
-            />
-          </Field>
+          {tab !== "combine" && (
+          <>
+          <DepthField value={depth} onChange={setDepth} />
           <Field label="Shape" hint="Auto reads the topic: one method gets its story (why it came, its flaws, what fixed them); a field gets a map of its families of approaches.">
             <Segmented
               label="Shape"
@@ -213,6 +218,8 @@ export function NewPath() {
               </select>
             </label>
           </Toolbar>
+          </>
+          )}
           {av.data && !av.data.ok && (
             <Callout tone="warn" title="The path builder needs an AI model">
               {av.data.reason}{" "}

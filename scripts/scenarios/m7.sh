@@ -149,9 +149,9 @@ W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep
 
 Q)  # the question bank
   go /questions; sleep 2
-  check Q1 "Questions is in the nav; the pass question is there with its quote and source, and the M8/M9a buttons wait" '
+  check Q1 "Questions is in the nav; the pass question is there with its quote and source, Extend (M8) is on and Start experiment (M9a) waits" '
     await waitFor(()=>qa("[data-testid=bank-item]").length); const i=qa("[data-testid=bank-item]")[0];
-    return [!!q("a[href=\"/questions\"]") && /Pass 1/.test(i.innerText) && btnByText("Extend path from this",i).disabled && btnByText("Start experiment",i).disabled, norm(i.innerText).slice(0,140)];'
+    return [!!q("a[href=\"/questions\"]") && /Pass 1/.test(i.innerText) && !btnByText("Extend path from this",i).disabled && btnByText("Start experiment",i).disabled, norm(i.innerText).slice(0,140)];'
   click '[data-testid=new-item]'; fill '#bank-text' "Would a learned proposal head close the speed gap on its own?"
   js 'btnByText("Experiment idea").click(); return "ok";' >/dev/null; sleep 0.4
   js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 1.5
