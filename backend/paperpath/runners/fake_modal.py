@@ -31,6 +31,7 @@ TOKEN_ID = "ak-fake-test"
 TOKEN_SECRET = "as-fake-test"
 BAD_PACKAGE = "no-such-package-pp"  # an image with this fails to build, like a typo would on Modal
 CALLS: list[dict[str, Any]] = []
+EXEC_HANGS = False  # like the live M9a-4 smoke run: exec never reaches the sandbox and blocks until it ends
 
 
 class AuthError(Exception):
@@ -145,6 +146,10 @@ class FakeModal:
         s = self._get(sandbox_id)
         if s.proc.poll() is not None:
             raise ModalError(message(NotFoundError()))
+        if EXEC_HANGS:  # the command never runs; the stream breaks when the sandbox ends
+            while s.proc.poll() is None:
+                time.sleep(0.1)
+            raise ModalError(message(ConnectionError("stream terminated")))
         install = s.tags.get("paperpath", "")
         subprocess.run([a.replace(VOL, str(self._vol(install))) for a in argv], timeout=30, check=False)
         # like Modal: a command that ends the main process ends the sandbox, and the exec stream attached to

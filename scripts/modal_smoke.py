@@ -12,7 +12,7 @@ What it checks, through the same adapter and wrapper PaperPath uses:
   2. a run: image → folder on the Volume → sandbox tagged at creation → log and state read from the Volume →
      exit code from state.json → outputs come back
   3. reattach: a fresh client finds a running sandbox by its tags alone and reads its log
-  4. stop: SIGTERM to the wrapper → state "cancelled" within 30 s → sandbox ended
+  4. stop: SIGTERM to the wrapper → state "cancelled" (or, if the exec hangs, terminate) → ended within 45 s
   5. Modal's own timeout ends a sandbox at or before its deadline, leaving no state.json (→ timed_out)
   6. the sweep: listing by this install's tag finds only its own sandboxes; another install's is untouched
   7. nothing the run wrote contains the token
@@ -185,13 +185,25 @@ def main() -> int:
             [x.id for x in found] == [sid2],
             str([x.id for x in found]),
         )
+        # what Stop in PaperPath does: SIGTERM through an exec, given up on after EXEC_WAIT_S, and if it
+        # didn't get through, end the sandbox through the API (the exec hung for the whole run once, M9a-4)
         t0 = time.time()
-        modal_client.signal(fresh, sid2, modal_client.stop_argv(rid2))  # what Stop in PaperPath does
-        st2 = wait_state(fresh, install, rid2, 45)
-        check("stop: SIGTERM → state 'cancelled' within 30 s", bool(st2) and st2.get("cancelled") and time.time() - t0 < 45,
-              f"{json.dumps(st2)} after {time.time() - t0:.0f} s")  # fmt: skip
+        delivered = modal_client.signal(fresh, sid2, modal_client.stop_argv(rid2))
+        if not delivered:
+            fresh.terminate(sid2)
+        st2 = wait_state(fresh, install, rid2, 45) if delivered else None
+        ended_at = None
+        while time.time() - t0 < 60:
+            if fresh.poll(sid2) is not None:
+                ended_at = time.time() - t0
+                break
+            time.sleep(1)
+        how = (f"SIGTERM delivered, state {json.dumps(st2)}" if delivered
+               else f"the exec didn't return within {modal_client.EXEC_WAIT_S:.0f} s, so the sandbox was terminated")  # fmt: skip
+        check("stop: the run ends within 45 s", ended_at is not None and ended_at < 45
+              and (not delivered or bool(st2 and st2.get("cancelled"))),
+              f"{how}; sandbox ended after {ended_at if ended_at is None else round(ended_at)} s")  # fmt: skip
         fresh.terminate(sid2)
-        time.sleep(3)
         check("stop: the sandbox is ended", fresh.poll(sid2) is not None)
 
         # 5 Modal's own timeout (the wrapper's is longer here on purpose)

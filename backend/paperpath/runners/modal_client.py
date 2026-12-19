@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -114,20 +115,50 @@ def stop_argv(rid: str) -> list[str]:
     return ["sh", "-c", f"kill -TERM $(cat {VOL}/runs/{remote.check_run(rid)}/wrapper.pid)"]
 
 
-def signal(cl: Adapter, sandbox_id: str, argv: list[str], wait_s: float = 20.0) -> None:
-    """Run a command that may end the sandbox, like Stop's SIGTERM to the wrapper (the main process). Modal
-    cuts the exec stream when the sandbox ends under it and the SDK raises that as a connection error: if
-    the sandbox then ends within wait_s, the signal was delivered. Found by the live smoke run (M9a-3)."""
-    try:
-        cl.exec(sandbox_id, argv)
-    except ModalError:
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < wait_s:
-            with contextlib.suppress(ModalError):
-                if cl.poll(sandbox_id) is not None:
-                    return
-            time.sleep(0.5)
-        raise
+EXEC_WAIT_S = 15.0  # the longest Stop waits on its exec before relying on the terminate fallback
+
+
+def signal(
+    cl: Adapter, sandbox_id: str, argv: list[str], wait_s: float = 20.0, exec_wait_s: float | None = None
+) -> bool:
+    """Run a command that may end the sandbox, like Stop's SIGTERM to the wrapper (the main process).
+    Returns whether it was delivered as far as we can tell; never blocks for longer than exec_wait_s + wait_s.
+
+    Found by the live smoke runs (M9a-3, M9a-4): Modal cuts the exec stream when the sandbox ends under it,
+    and the SDK raises that as a connection error (so: if the sandbox then ends within wait_s, the signal
+    was delivered); and exec, which goes straight to the sandbox's worker, can hang for the whole run
+    without the command ever running. So the exec runs in a thread and is given up on after exec_wait_s:
+    the caller then ends the sandbox through Modal's API (Sandbox.terminate), which doesn't need it."""
+    out: dict[str, BaseException | None] = {}
+
+    def go() -> None:
+        try:
+            cl.exec(sandbox_id, argv)
+            out["err"] = None
+        except BaseException as e:  # handed to the caller's thread
+            out["err"] = e
+
+    th = threading.Thread(target=go, name="modal-signal", daemon=True)
+    th.start()
+    limit = EXEC_WAIT_S if exec_wait_s is None else exec_wait_s
+    th.join(limit)
+    if th.is_alive():
+        log.warning(
+            "Modal exec didn't return within %.0f s; ending the sandbox through the API instead", limit
+        )
+        return False
+    err = out.get("err")
+    if err is None:
+        return True
+    if not isinstance(err, ModalError):
+        raise err
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < wait_s:
+        with contextlib.suppress(ModalError):
+            if cl.poll(sandbox_id) is not None:
+                return True
+        time.sleep(0.5)
+    raise err
 
 
 @dataclass

@@ -1129,7 +1129,10 @@ class ModalBackend:
                 return remote.Poll(
                     log_b[offset:].decode("utf-8", errors="replace"), max(offset, len(log_b)), st, False
                 )
-        # ended with no state: Modal's own timeout killed it (Fable 17), or it was ended outside PaperPath
+        # ended with no state: Stop ended it through the API (its exec hung), Modal's own timeout killed it
+        # (Fable 17), or it was ended outside PaperPath
+        if rid in self.stop_at:
+            return remote.Poll(text, size, {"returncode": None, "cancelled": True, "seconds": 0}, False)
         if self.past_deadline(t.ref, slack_s=-60):
             return remote.Poll(text, size, {"returncode": None, "timed_out": True, "seconds": 0}, False)
         self.drv.line(rid, "The sandbox ended without finishing the run (was it stopped on Modal's side?).")
@@ -1137,11 +1140,13 @@ class ModalBackend:
 
     async def signal_stop(self, t: ModalHandle, rid: str) -> None:
         """(6) SIGTERM to the wrapper: it stops the command and writes its state; poll() ends the sandbox if
-        that hasn't happened within 30 s."""
+        that hasn't happened within 30 s. If the exec itself hangs, the sandbox is ended at once."""
         self.stop_at.setdefault(rid, time.monotonic())
         sid = await self._sid(t)
-        if sid:
-            await self.call(modal_client.signal, self.cl(), sid, modal_client.stop_argv(rid))
+        if sid and not await self.call(modal_client.signal, self.cl(), sid, modal_client.stop_argv(rid)):
+            # the exec hung (seen live, M9a-4): end the sandbox through Modal's API now; the run reads
+            # as cancelled because stop_at is set
+            await self.call(self.cl().terminate, sid)
 
     async def pull(self, t: ModalHandle, rid: str, rel: str, dst: Path, max_mb: int | None = None) -> bool:
         """(7) From the Volume: one file, or a folder (files over max_mb stay there and are listed)."""

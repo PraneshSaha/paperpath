@@ -388,3 +388,24 @@ def test_a_budget_that_buys_less_than_the_run_says_when_it_stops(client, world, 
     short = _est(client, "experiment", eid, machine={"gpu": "H100", "cpu": 2, "memory_gib": 8}, budget=0.6)
     assert short["ok"] and short["stops_after_minutes"] is not None
     assert 0 < short["stops_after_minutes"] < 60 and short["total"] <= 0.6
+
+
+def test_stop_ends_the_sandbox_when_the_exec_to_signal_it_hangs(client, world, fake, monkeypatch):
+    """Seen in the live smoke run (M9a-4): the exec that SIGTERMs the wrapper never ran and blocked until the
+    sandbox timed out. Stop must not depend on it: it ends the sandbox through the API and reads as cancelled."""
+    monkeypatch.setattr(fake_modal, "EXEC_HANGS", True)
+    monkeypatch.setattr(modal_client, "EXEC_WAIT_S", 2.0)
+    client.put("/api/runners/modal", json={**TOKEN, "gpu": "", "budget": 2, "monthly_cap": 10})
+    eid = _exp(client, "import time\ntime.sleep(90)\n")
+    rid = _start(client, eid)
+    wait_for(lambda: any("Sandbox" in x for x in client.get(f"/api/impl/runs/{rid}").json()["log"]), 60, 0.3)
+    time.sleep(1)
+    t0 = time.time()
+    assert client.post(f"/api/impl/runs/{rid}/stop").status_code == 200
+    res = _wait_end(client, rid, 60)
+    assert res["status"] == "cancelled" and time.time() - t0 < 20, (
+        res["status"],
+        time.time() - t0,
+        res["log"][-6:],
+    )
+    assert not _alive()
