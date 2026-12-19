@@ -117,8 +117,9 @@ own, then this.
 Found and fixed on the way:
 - m6.sh had no `setSel` helper, so choosing a runner from the select silently did nothing (E2 at first).
 
-**Not yet done: the live gates.** `scripts/modal_smoke.py` and `scripts/runpod_smoke.py`, run by the user with
-their own token and key.
+**Live gates (run by the user, 2026-12-19):** `scripts/runpod_smoke.py` 7/7. `scripts/modal_smoke.py` first
+16/17: the exec carrying Stop's SIGTERM hung for the whole run, so Stop waited until the sandbox timed out.
+Fixed in 38be970 (the exec is given up on after 15 s and the sandbox is ended through Modal's API); rerun 17/17.
 
 | ID | Result | Check | Detail |
 |---|---|---|---|

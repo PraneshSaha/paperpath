@@ -283,8 +283,8 @@ the user approves first (§9.8).
    script.
 4. M9a-4 (§9.10): plan → Fable review → interactive mock → backend + tests → screens → scenario → commit
    → the user runs the two smoke scripts.
-   Status 2026-12-19: built and tested offline (docs/testing/M9a-results.md); the two live smoke scripts are
-   left for the user.
+   Status 2026-12-19: done. Both live smoke scripts passed when the user ran them (runpod_smoke 7/7;
+   modal_smoke 17/17 after the Stop fix 38be970).
 
 ## 9.10 M9a-4: choose the machine (GPU and CPU) per experiment; cheaper Modal; RunPod for experiments
 Asked by the user on 2026-12-18, after M9a-3: "when starting an experiment we should be able to select the
