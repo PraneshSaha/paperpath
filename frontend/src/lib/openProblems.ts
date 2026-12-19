@@ -42,6 +42,7 @@ export interface Assessment {
 }
 export interface Session {
   id: string;
+  discussion_id: string | null;
   path_id: string;
   initial_answer: string;
   status: "debating" | "assessing" | "assessed";
@@ -85,32 +86,49 @@ export const openProblems = {
 export function useStage(pathId: string) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["open-problems", pathId], queryFn: () => openProblems.stage(pathId) });
-  useSSE(() => void qc.invalidateQueries({ queryKey: ["open-problems", pathId] }), ["socratic.done", "socratic.changed", "socratic.error", "job.status"]);
+  useSSE(() => void qc.invalidateQueries({ queryKey: ["open-problems", pathId] }), ["discussion.changed", "socratic.changed", "socratic.error", "job.status"]);
   return q;
 }
 
-/** The opponent's reply as it streams in (cleared when the turn ends), and whether the learner stopped it. */
-export function useOpponentStream(sessionId: string | null) {
+/** The opponent's reply as it streams in (cleared when the turn ends), and whether the learner stopped it.
+ * The debate runs on the discussion engine (M10-3): its turns arrive as `discussion.*` for its discussion;
+ * an assessment that fails says so as `socratic.error` for the session. */
+export function useOpponentStream(session: Pick<Session, "id" | "discussion_id"> | null) {
+  const qc = useQueryClient();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [stopped, setStopped] = useState(false);
   useSSE(
     (e: BusEvent) => {
-      const d = e as BusEvent & { session_id?: string; text?: string; message?: string; cancelled?: boolean };
-      if (!sessionId || d.session_id !== sessionId) return;
-      if (e.type === "socratic.delta") {
+      const d = e as BusEvent & { session_id?: string; discussion_id?: string; text?: string; message?: string; turn?: { speaker: string; status: string } };
+      if (!session) return;
+      if (e.type === "socratic.error") {
+        if (d.session_id !== session.id) return;
+        setText("");
+        setError(d.message ?? "Something went wrong.");
+        return;
+      }
+      if (!session.discussion_id || d.discussion_id !== session.discussion_id) return;
+      if (e.type === "discussion.delta") {
         setError(null);
         setStopped(false);
         setText((t) => t + (d.text ?? ""));
-      } else if (e.type === "socratic.done") {
+      } else if (e.type === "discussion.turn" && d.turn?.speaker === "agent") {
+        if (d.turn.status === "running") {
+          setText("");
+          setError(null);
+          setStopped(false);
+          return;
+        }
         setText("");
-        setStopped(Boolean(d.cancelled));
-      } else if (e.type === "socratic.error") {
+        setStopped(d.turn.status === "cancelled");
+        void qc.invalidateQueries({ queryKey: ["open-problems"] });
+      } else if (e.type === "discussion.error") {
         setText("");
         setError(d.message ?? "Something went wrong.");
       }
     },
-    ["socratic.delta", "socratic.done", "socratic.error"],
+    ["discussion.delta", "discussion.turn", "discussion.error", "socratic.error"],
   );
   return {
     text,

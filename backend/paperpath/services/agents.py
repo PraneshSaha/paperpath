@@ -87,8 +87,9 @@ def tools_ok(cfg: reg.ProviderConfig | None) -> bool:
 
 
 def model_of(c: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
-    """Who runs this agent: its provider, or the Research role's (None: no provider at all)."""
-    pid = a.get("provider_id") or reg.routed_id(reg.get_routing(c), "research")
+    """Who runs this agent: its provider, or its role's (Research; Socratic for the debate's Opponent)."""
+    role = "socratic" if a.get("spec") == "socratic" else "research"
+    pid = a.get("provider_id") or reg.routed_id(reg.get_routing(c), role)
     cfg = reg.get_provider(c, pid) if pid else None
     if cfg is None:
         r = c.execute(
@@ -137,9 +138,11 @@ def _check(c: sqlite3.Connection, agent_id: str | None, f: dict[str, Any]) -> di
         if not handle or handle == "all":
             raise AgentError("The name needs a letter or digit (and can't be “all”).", 422)
         clash = c.execute(
-            "SELECT name FROM agents WHERE deleted_at IS NULL AND id != ? AND (lower(name) = lower(?) OR handle = ?)",
+            "SELECT name, hidden FROM agents WHERE deleted_at IS NULL AND id != ? AND (lower(name) = lower(?) OR handle = ?)",
             (agent_id or "", name, handle),
         ).fetchone()
+        if clash and clash[1]:
+            raise AgentError(f"“{clash[0]}” is taken by the open-problems debate. Pick another name.", 409)
         if clash:
             raise AgentError(f"You already have an agent called {clash[0]} (@{handle}).", 409)
         out["name"], out["handle"] = name, handle

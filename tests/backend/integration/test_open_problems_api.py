@@ -7,6 +7,7 @@ assessment and reveal with +15 points once, and Extend from an open problem into
 from __future__ import annotations
 
 import time
+import zlib
 
 from tests.backend.integration.test_library_reader import wait_idle
 from tests.backend.integration.test_paths_api import ai, build, client  # noqa: F401
@@ -170,3 +171,28 @@ def test_socratic_stop_ask_again_and_reply_after_a_stop(client, ai, settings):
     assert client.post(f"/api/socratic/{sid}/again").status_code == 200
     s = wait_for(lambda: (x := session())["turns"] == 2 and not x["running"] and x)
     assert [t["who"] for t in s["transcript"]] == ["learner", "opponent", "learner", "opponent"]
+
+    # M10-3: the debate is a socratic discussion on the engine, invisible to the generic routes
+    did = s["discussion_id"]
+    assert did and client.get(f"/api/discussions/{did}").status_code == 404
+    assert all(d["id"] != did for d in client.get("/api/discussions").json()["discussions"])
+    assert client.post(f"/api/discussions/{did}/messages", json={"text": "hi"}).status_code == 404
+    conn = open_connection(settings.db_path)
+    rows = conn.execute(
+        "SELECT speaker, status, agent_id FROM discussion_turns WHERE discussion_id = ? ORDER BY seq", (did,)
+    ).fetchall()
+    # stopped opponent turns are kept as cancelled (their tokens count) but not shown
+    assert [r[1] for r in rows if r[0] == "agent"].count("cancelled") == 2
+    assert {r[2] for r in rows if r[0] == "agent"} == {"ag-opponent"}
+    assert conn.execute("SELECT COUNT(*) FROM agent_runs WHERE discussion_id = ?", (did,)).fetchone()[0] >= 4
+    # no conversation store: the last turn is sent the papers, the problems and the tagged transcript
+    run = conn.execute(
+        "SELECT agent_run_id FROM discussion_turns WHERE discussion_id = ? AND status = 'ok' ORDER BY seq DESC LIMIT 1",
+        (did,),
+    ).fetchone()[0]
+    trace = zlib.decompress(
+        conn.execute("SELECT trace_zlib FROM agent_run_traces WHERE run_id = ?", (run,)).fetchone()[0]
+    )
+    conn.close()
+    assert b"the sourced open problems" in trace and b"the path's papers" in trace
+    assert trace.count(b'<turn speaker=\\"Learner\\">') >= 2 and b"tiny datasets" in trace

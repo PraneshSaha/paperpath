@@ -11,7 +11,7 @@ type Listener = (e: BusEvent) => void;
 type StatusListener = (s: SseStatus) => void;
 export type SseStatus = "connecting" | "open" | "reconnecting";
 
-export const EVENT_TYPES = ["job.status", "job.progress", "job.log", "agent.delta", "library.changed", "annotations.changed", "qa.delta", "qa.ref", "qa.done", "qa.error", "path.step", "path.status", "path.changed", "quiz.changed", "review.changed", "habit.changed", "impl.changed", "impl.log", "impl.env", "impl.data", "socratic.delta", "socratic.done", "socratic.error", "socratic.changed", "passes.changed", "steps.changed", "compute.changed", "journal.changed", "agents.changed", "discussion.delta", "discussion.turn", "discussion.changed", "discussion.error", "overflow"] as const;
+export const EVENT_TYPES = ["job.status", "job.progress", "job.log", "agent.delta", "library.changed", "annotations.changed", "qa.delta", "qa.ref", "qa.done", "qa.error", "path.step", "path.status", "path.changed", "quiz.changed", "review.changed", "habit.changed", "impl.changed", "impl.log", "impl.env", "impl.data", "socratic.error", "socratic.changed", "passes.changed", "steps.changed", "compute.changed", "journal.changed", "agents.changed", "discussion.delta", "discussion.turn", "discussion.changed", "discussion.error", "overflow"] as const;
 
 export class EventStream {
   private es: EventSource | null = null;

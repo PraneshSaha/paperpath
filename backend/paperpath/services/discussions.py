@@ -9,6 +9,10 @@ Caps hold whatever happens: a discussion's token cap is summed from `agent_runs`
 cancelled and nested runs included); each turn may use only what is left; a message gets at most 3 rounds
 and 12 agent turns. Everything the agents see (the context, every turn) is untrusted, each turn in its
 own escaped <turn> tag. No tool changes the journal, experiments, runs or the question bank.
+
+The Socratic debate (M10-3) runs on this engine too: a `socratic` discussion with the hidden Opponent as
+its only member. A kind with a hook (`Discussions.hooks`) builds its own spec and deps for each turn and
+hears about every finished turn; the gate, turn limits and assessment stay in services/open_problems.py.
 """
 
 from __future__ import annotations
@@ -93,24 +97,25 @@ def plan(speakers: list[dict[str, Any]], rounds: int) -> list[tuple[dict[str, An
 _D_COLS = "id, title, kind, experiment_id, item_id, path_id, range_from, range_to, preset, token_cap, created_at, updated_at, deleted_at"
 
 
-def _disc(c: sqlite3.Connection, did: str) -> dict[str, Any]:
+def _disc(c: sqlite3.Connection, did: str, *, socratic_ok: bool = False) -> dict[str, Any]:
+    """A discussion. The generic routes never reach a Socratic one (it lives on its path's page)."""
     r = c.execute(f"SELECT {_D_COLS} FROM discussions WHERE id = ?", (did,)).fetchone()
     if r is None or r[12]:
         raise DiscussionError("No such discussion.", 404)
     d = dict(zip([x.strip() for x in _D_COLS.split(",")], r, strict=True))
-    if d["kind"] == "socratic":
+    if d["kind"] == "socratic" and not socratic_ok:
         raise DiscussionError("The Socratic debate lives on its path's open-problems page.", 404)
     return d
 
 
 def members(c: sqlite3.Connection, did: str) -> list[dict[str, Any]]:
     rows = c.execute(
-        "SELECT a.id, a.name, a.handle, a.color, a.speciality, a.provider_id, a.tools_json, a.deleted_at, a.builtin "
+        "SELECT a.id, a.name, a.handle, a.color, a.speciality, a.provider_id, a.tools_json, a.deleted_at, a.builtin, a.spec "
         "FROM discussion_members m JOIN agents a ON a.id = m.agent_id WHERE m.discussion_id = ? ORDER BY m.order_idx",
         (did,),
     ).fetchall()
     return [{"id": r[0], "name": r[1], "handle": r[2], "color": r[3], "speciality": r[4], "provider_id": r[5],
-             "tools": json.loads(r[6] or "[]"), "deleted_at": r[7], "builtin": bool(r[8])} for r in rows]  # fmt: skip
+             "tools": json.loads(r[6] or "[]"), "deleted_at": r[7], "builtin": bool(r[8]), "spec": r[9]} for r in rows]  # fmt: skip
 
 
 def paper_ids(c: sqlite3.Connection, did: str) -> list[int]:
@@ -262,6 +267,31 @@ def create(
     for pid in _papers_for(c, kind, target, rng):
         c.execute("INSERT OR IGNORE INTO discussion_papers(discussion_id, paper_id) VALUES (?,?)", (did, pid))
     return did
+
+
+def create_socratic(c: sqlite3.Connection, path_id: str, title: str) -> str:
+    """The discussion behind a new Socratic session: its path, the hidden Opponent. Caller owns the
+    transaction."""
+    from paperpath.services import prefs
+
+    did = f"ds-{uuid.uuid4().hex[:12]}"
+    now = _now()
+    c.execute(
+        "INSERT INTO discussions(id, title, kind, path_id, token_cap, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (did, title[:200] or "Open problems", "socratic", path_id, int(prefs.get_pref(c, "discussion_token_cap")), now, now),
+    )  # fmt: skip
+    c.execute(
+        "INSERT INTO discussion_members(discussion_id, agent_id, order_idx) VALUES (?, ?, 0)",
+        (did, OPPONENT_ID),
+    )
+    return did
+
+
+OPPONENT_ID = "ag-opponent"
+
+
+def opponent(c: sqlite3.Connection, did: str) -> dict[str, Any]:
+    return next(m for m in members(c, did) if m["id"] == OPPONENT_ID)
 
 
 def listing(
@@ -465,6 +495,7 @@ class Discussions:
         self.tasks: dict[str, asyncio.Task[Any]] = {}
         self.tokens: dict[str, Any] = {}  # the live turn's CancellationToken, per discussion
         self.stopped: set[str] = set()
+        self.hooks: dict[str, Any] = {}  # kind → its turn hook (Socratic registers itself)
 
     def running(self) -> set[str]:
         return {k for k, t in self.tasks.items() if not t.done()}
@@ -489,6 +520,20 @@ class Discussions:
         if used >= d["token_cap"] - MIN_LEFT:
             raise DiscussionError(self._cap_msg(used, d["token_cap"]))
         todo = plan(speakers, rounds)
+        learner = await self._learner_turn(did, text)
+        self._start(did, todo, max(1, min(MAX_ROUNDS, rounds)))
+        return {"turn": learner, "speakers": [a["name"] for a, _ in todo], "not_members": unknown}
+
+    async def say(self, did: str, text: str | None, agent: dict[str, Any]) -> None:
+        """For a kind with a hook (the Socratic debate): the learner's message, if any, then one turn by
+        `agent`. The hook's owner has already checked its own rules."""
+        if did in self.running():
+            raise DiscussionError("Wait for the answer to finish.")
+        if text is not None:
+            await self._learner_turn(did, text)
+        self._start(did, [(agent, 1)], 1)
+
+    async def _learner_turn(self, did: str, text: str) -> dict[str, Any]:
         async with self.rt.db.write() as c:
             seq = c.execute(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM discussion_turns WHERE discussion_id = ?", (did,)
@@ -501,8 +546,7 @@ class Discussions:
             c.execute("UPDATE discussions SET updated_at = ? WHERE id = ?", (_now(), did))
             learner = turn(c, tid)
         self.rt.bus.publish("discussion.turn", discussion_id=did, turn=learner)
-        self._start(did, todo, max(1, min(MAX_ROUNDS, rounds)))
-        return {"turn": learner, "speakers": [a["name"] for a, _ in todo], "not_members": unknown}
+        return learner
 
     @staticmethod
     def _cap_msg(used: int, cap: int) -> str:
@@ -540,7 +584,8 @@ class Discussions:
         bus.publish("discussion.changed", discussion_id=did, running=True)
         try:
             with self.rt.db.read() as c:
-                ctx_text = context(c, Path(self.rt.settings.home), did)
+                kind = _disc(c, did, socratic_ok=True)["kind"]
+                ctx_text = "" if kind in self.hooks else context(c, Path(self.rt.settings.home), did)
             for agent, rnd in todo:
                 if did in self.stopped:
                     break
@@ -575,7 +620,7 @@ class Discussions:
 
         rt, bus = self.rt, self.rt.bus
         with rt.db.read() as c:
-            d = _disc(c, did)
+            d = _disc(c, did, socratic_ok=True)
             cur = c.execute("SELECT deleted_at FROM agents WHERE id = ?", (agent["id"],)).fetchone()
             if cur is None or cur[0]:
                 return True  # deleted since the message was sent: skip it
@@ -601,20 +646,27 @@ class Discussions:
         if left < MIN_LEFT:
             await self._end_turn(did, tid, status="error", error=self._cap_msg(used, d["token_cap"]))
             return False
-        tools_ok = bool(model_info["tools"])
+        hook = self.hooks.get(d["kind"])
+        tools_ok = bool(model_info["tools"]) and hook is None
         tr, omitted = transcript_for(all_turns, agent["id"])
-        deps = DiscussionDeps(
-            discussion=DiscussionCtx(
-                agent=AgentCtx(name=agent["name"], speciality=agent["speciality"]),
-                others=[AgentCtx(name=n) for n in others],
-                kind=d["kind"], about=_ABOUT[d["kind"]], round=rnd, rounds=rounds, later_round=rnd > 1,
-                look_back=d["preset"] == "look_back", tools=tools_ok,
-            ),
-            input=Input(context=ctx_text, transcript=tr, omitted=omitted),  # type: ignore[call-arg]
-            services=rt,
-        )  # fmt: skip
-        deps.learner.name = "the learner"
-        deps.scope = scope
+        spec, role = (hook.spec, hook.role) if hook else ("research_agent", "research")
+        deps: Any
+        if hook is not None:  # the kind builds what its agent is given
+            with rt.db.read() as c:
+                deps = hook.deps(c, d, all_turns)
+        else:
+            deps = DiscussionDeps(
+                discussion=DiscussionCtx(
+                    agent=AgentCtx(name=agent["name"], speciality=agent["speciality"]),
+                    others=[AgentCtx(name=n) for n in others],
+                    kind=d["kind"], about=_ABOUT[d["kind"]], round=rnd, rounds=rounds, later_round=rnd > 1,
+                    look_back=d["preset"] == "look_back", tools=tools_ok,
+                ),
+                input=Input(context=ctx_text, transcript=tr, omitted=omitted),  # type: ignore[call-arg]
+                services=rt,
+            )  # fmt: skip
+            deps.learner.name = "the learner"
+            deps.scope = scope
         calls: dict[str, dict[str, Any]] = {}
 
         def on_event(ev: Any) -> None:
@@ -645,10 +697,10 @@ class Discussions:
             if agent.get("provider_id"):
                 provider_id, model = agent["provider_id"], rt.router.model_for(agent["provider_id"])
             else:
-                provider_id, model = rt.router.for_role("research")
+                provider_id, model = rt.router.for_role(role)
             async with agent_runs.slots(rt):
                 fr = await rt.factory.run(
-                    "research_agent", deps, model=model, provider_id=provider_id, run_id=run_id,
+                    spec, deps, model=model, provider_id=provider_id, run_id=run_id,
                     event_stream_handler=stream, cancellation_token=token,
                     capabilities=ag.capabilities_for(agent["tools"]) if tools_ok else [],
                     usage=usage, total_tokens_limit=left, discussion_id=did,
@@ -668,7 +720,7 @@ class Discussions:
             else:
                 log.warning("discussion %s: %s's turn failed", did, agent["name"], exc_info=True)
                 status, error = "error", agent_runs.error_message(e)
-        await self._end_turn(
+        row = await self._end_turn(
             did,
             tid,
             status=status,
@@ -678,6 +730,8 @@ class Discussions:
             run_id=run_id,
             usage=usage,
         )
+        if hook is not None:
+            await hook.after_turn(did, row)
         if did in self.stopped:
             return False
         # a later turn gets a fresh token (the cancelled one stays cancelled)
@@ -695,7 +749,7 @@ class Discussions:
         tools: list[dict[str, Any]] | None = None,
         run_id: str | None = None,
         usage: Any = None,
-    ) -> None:
+    ) -> dict[str, Any]:
         async with self.rt.db.write() as c:
             run = c.execute(
                 "SELECT input_tokens, output_tokens, cost_usd FROM agent_runs WHERE id = ?", (run_id,)
@@ -713,6 +767,7 @@ class Discussions:
         self.rt.bus.publish("discussion.turn", discussion_id=did, turn=row, tokens=total)
         if status == "error" and error:
             self.rt.bus.publish("discussion.error", discussion_id=did, message=error)
+        return row
 
     # ---- turning talk into work -------------------------------------------------------------------
     async def summary(self, did: str) -> str:

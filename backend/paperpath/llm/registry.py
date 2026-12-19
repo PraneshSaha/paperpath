@@ -424,7 +424,11 @@ def _dev_fake_model(name: str) -> Model:
                 yield word
             return
         if (sv := socratic(messages)) is not None:
-            delay = 0.25 if "slowly" in last_user_text(messages) else 0.02  # "slowly": time to press Stop
+            turns = re.findall(r'<turn speaker="Learner">(.*?)</turn>', last_user_text(messages), re.S)
+            last = turns[-1] if turns else last_user_text(messages)
+            delay = (
+                0.25 if "slowly" in last else 0.02
+            )  # "slowly" in the newest learner turn: time to press Stop
             for word in re.split(r"(?<= )", sv):
                 await asyncio.sleep(delay)
                 yield word

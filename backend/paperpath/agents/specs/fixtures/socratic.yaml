@@ -3,20 +3,33 @@ default:
   path: {title: "R-CNN and fast object detection"}
   debate: {turn: 1, min_turns: 4, max_turns: 8}
   input:
-    answer: "Small objects are still hard because features are downsampled. Real-time detection on phones is unsolved."
     papers:
       - {title: "Feature pyramid networks", year: 2017, summary: "Top-down pathway with lateral connections for multi-scale features."}
     problems:
       - {n: 1, statement: "Small-object detection remains weak.", why_hard: "Downsampling destroys detail."}
+    transcript:
+      - {speaker: Learner, text: "Small objects are still hard because features are downsampled. Real-time detection on phones is unsolved."}
 reply:
   learner: {name: Sam}
   path: {title: "R-CNN and fast object detection"}
-  debate: {turn: 3, min_turns: 4, max_turns: 8}
+  debate: {turn: 2, min_turns: 4, max_turns: 8}
   input:
-    reply: "FPN helps but the highest-resolution level is still coarse for tiny objects."
+    papers:
+      - {title: "Feature pyramid networks", year: 2017, summary: "Top-down pathway with lateral connections for multi-scale features."}
+    problems:
+      - {n: 1, statement: "Small-object detection remains weak.", why_hard: "Downsampling destroys detail."}
+    transcript:
+      - {speaker: Learner, text: "Small objects are still hard because features are downsampled."}
+      - {speaker: Socratic opponent, text: "Feature pyramid networks add high-resolution features. What does that not fix?"}
+      - {speaker: Learner, text: "FPN helps but the highest-resolution level is still coarse for tiny objects."}
 closing:
   learner: {name: Sam}
   path: {title: "R-CNN and fast object detection"}
   debate: {turn: 8, min_turns: 4, max_turns: 8, closing: true}
   input:
-    reply: "I'm done."
+    papers:
+      - {title: "Feature pyramid networks", year: 2017, summary: "Top-down pathway with lateral connections for multi-scale features."}
+    problems:
+      - {n: 1, statement: "Small-object detection remains weak.", why_hard: "Downsampling destroys detail."}
+    transcript:
+      - {speaker: Learner, text: "I'm done."}

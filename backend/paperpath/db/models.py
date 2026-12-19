@@ -485,6 +485,7 @@ class SocraticSessions(SQLModel, table=True):
     points_awarded: float
     created_at: str | None = Field(default=None)
     completed_at: str | None = Field(default=None)
+    discussion_id: str | None = Field(default=None)
 
 
 class ReviewCards(SQLModel, table=True):

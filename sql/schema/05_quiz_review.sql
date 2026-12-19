@@ -19,7 +19,7 @@ CREATE TABLE review_cards (id TEXT PRIMARY KEY, source_kind TEXT, source_id TEXT
 
 CREATE TABLE review_logs (id TEXT PRIMARY KEY, card_id TEXT REFERENCES review_cards(id) ON DELETE CASCADE, rating TEXT, response TEXT, grade REAL, reviewed_at TEXT);
 
-CREATE TABLE socratic_sessions (id TEXT PRIMARY KEY, path_id TEXT REFERENCES paths(id) ON DELETE CASCADE, initial_answer TEXT, conversation_id TEXT REFERENCES conversations(conversation_id) ON DELETE SET NULL, assessment_json TEXT, status TEXT, turns INTEGER NOT NULL DEFAULT 0, transcript_json TEXT, points_awarded REAL NOT NULL DEFAULT 0, created_at TEXT, completed_at TEXT);
+CREATE TABLE socratic_sessions (id TEXT PRIMARY KEY, path_id TEXT REFERENCES paths(id) ON DELETE CASCADE, initial_answer TEXT, conversation_id TEXT REFERENCES conversations(conversation_id) ON DELETE SET NULL, assessment_json TEXT, status TEXT, turns INTEGER NOT NULL DEFAULT 0, transcript_json TEXT, points_awarded REAL NOT NULL DEFAULT 0, created_at TEXT, completed_at TEXT, discussion_id TEXT REFERENCES discussions(id) ON DELETE CASCADE);
 
 CREATE INDEX ix_quiz_attempts_question_id ON quiz_attempts(question_id);
 
@@ -54,6 +54,8 @@ CREATE INDEX ix_review_logs_card ON review_logs(card_id, reviewed_at);
 CREATE INDEX ix_review_logs_card_id_reviewed_at ON review_logs(card_id, reviewed_at);
 
 CREATE INDEX ix_socratic_sessions_conversation_id ON socratic_sessions(conversation_id);
+
+CREATE INDEX ix_socratic_sessions_discussion_id ON socratic_sessions(discussion_id);
 
 CREATE INDEX ix_socratic_sessions_path_id ON socratic_sessions(path_id);
 

@@ -37,14 +37,14 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 2
+    version: 3
     role: socratic
     deps: SocraticDeps
     output: text
-    conversation: socratic
-    fragments: [untrusted_content]
+    fragments: [untrusted_content, untrusted_turns]
+    # M10-3: no conversation store. The papers, the hidden problems and the whole debate (each turn in its
+    # own escaped <turn> tag) are sent on every turn.
     user_template: |
-      {{#if input.answer}}
       <passage note="the path's papers">
       {{#each input.papers}}
       - {{this.title}} ({{this.year}}): {{this.summary}}
@@ -55,11 +55,14 @@ metadata:
       {{this.n}}. {{this.statement}} Why hard: {{this.why_hard}}
       {{/each}}
       </passage>
-      <question note="the learner's first answer: the open problems and why they are hard">
-      {{input.answer}}
-      </question>
-      {{else}}
-      <question note="the learner's reply">
-      {{input.reply}}
-      </question>
+      <transcript note="the debate so far; the learner's first message is their answer: the open problems and why they are hard">
+      {{#if input.omitted}}
+      <turn speaker="PaperPath">({{input.omitted}} earlier turns are left out here.)</turn>
       {{/if}}
+      {{#each input.transcript}}
+      <turn speaker="{{this.speaker}}">
+      {{this.text}}
+      </turn>
+      {{/each}}
+      </transcript>
+      <question>Your turn, opponent: answer the learner's last message.</question>

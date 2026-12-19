@@ -140,7 +140,7 @@ function StartForm({ st, onStarted }: { st: Stage; onStarted: () => void }) {
 
 function Debate({ st, s, onAgain }: { st: Stage; s: Session; onAgain: () => void }) {
   const qc = useQueryClient();
-  const live = useOpponentStream(s.id);
+  const live = useOpponentStream(s);
   const [reply, setReply] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["open-problems", st.path_id] });
