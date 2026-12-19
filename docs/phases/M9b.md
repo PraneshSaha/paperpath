@@ -17,6 +17,18 @@ mock the user approves first (§9b.9).
 - **M9b-2b**: **SSH** sessions. **M9b-2c**: **RunPod** sessions, the dead-man change (§R 3).
 - **M9b-3**: **Modal** sessions, designed only after a live spike the user runs (§R 5, §9b.4).
 
+**Status (2026-12-19)**: M9b-1a built; `scripts/scenarios/m9b.sh` 22/22 headed (run order S F E M O X L);
+m9a still 59/59. As built, differing from the text below:
+- Routes are `GET/PATCH/DELETE /experiments/{eid}/notebook?path=…` and `POST /experiments/{eid}/notebooks`
+  (the path as a query parameter, like the existing `/file` routes), and the page is
+  `/journal/$expId/nb?path=…` (next to the existing `/journal/$expId`).
+- The revision is `metadata.paperpath.rev` in the file; "changed outside" compares the file's hash with the
+  last bytes this server wrote or read, so it is said once per outside change.
+- A notebook missing nbformat 4.5 cell ids gets them written on first open (the ids the browser edits by
+  must be the ids on disk).
+- Notebooks over 5 MB stay out of run snapshots; `sessions/` joins the skipped folders.
+- Read-only cells are coloured by Monaco's `colorize`, set to the page theme (a contrast check in m9b O5).
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

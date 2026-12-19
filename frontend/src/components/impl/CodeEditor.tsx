@@ -21,17 +21,20 @@ import "monaco-editor/editor/contrib/suggest/browser/suggestController";
 import "monaco-editor/editor/contrib/wordHighlighter/browser/wordHighlighter";
 import "monaco-editor/editor/contrib/wordOperations/browser/wordOperations";
 import "monaco-editor/languages/definitions/python/register";
+import "monaco-editor/languages/definitions/markdown/register";
 import EditorWorker from "monaco-editor/editor/editor.worker.start?worker";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 (self as unknown as { MonacoEnvironment: { getWorker: () => Worker } }).MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
 
+const isDark = () => {
+  const t = document.documentElement.dataset.theme;
+  return t === "dark" || (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+};
+
 function useDark(): boolean {
-  const q = () => {
-    const t = document.documentElement.dataset.theme;
-    return t === "dark" || (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  };
+  const q = isDark;
   const [dark, setDark] = useState(q);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -47,21 +50,49 @@ function useDark(): boolean {
   return dark;
 }
 
+/** Python highlighted as HTML (Monaco's own colouring), for code shown without an editor: a notebook's
+ * cells other than the one being edited (docs/phases/M9b.md §9b.5). The text is escaped by Monaco. */
+export function colorize(text: string): Promise<string> {
+  // the token colours come from Monaco's global theme: match the page's, even before any editor mounts
+  monaco.editor.setTheme(isDark() ? "vs-dark" : "vs");
+  return monaco.editor.colorize(text, "python", { tabSize: 4 });
+}
+
 export default function CodeEditor({
   path,
   value,
   readOnly,
   onChange,
   label,
+  autoHeight,
+  language,
+  onShiftEnter,
+  autoFocus,
 }: {
   path: string;
   value: string;
   readOnly?: boolean;
   onChange?: (v: string) => void;
   label: string;
+  /** grow with the text instead of filling the parent (a notebook cell); capped at 640 px */
+  autoHeight?: boolean;
+  language?: "python" | "markdown" | "plaintext";
+  /** Shift+Enter: a notebook's "run this cell and move on" */
+  onShiftEnter?: () => void;
+  autoFocus?: boolean;
 }) {
   const dark = useDark();
+  const [height, setHeight] = useState<number | undefined>(undefined);
+  const shiftEnter = useRef(onShiftEnter);
+  shiftEnter.current = onShiftEnter;
   const mount: OnMount = (ed) => {
+    if (autoHeight) {
+      const fit = () => setHeight(Math.min(ed.getContentHeight(), 640));
+      ed.onDidContentSizeChange(fit);
+      fit();
+    }
+    ed.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => shiftEnter.current?.());
+    if (autoFocus) ed.focus();
     // scenario runs drive the editor the way a paste would (scripts/scenarios/m5.sh)
     (window as unknown as { __ppEditor?: unknown }).__ppEditor = ed;
     ed.getDomNode()?.setAttribute("data-testid", "code-editor");
@@ -73,7 +104,8 @@ export default function CodeEditor({
       // one model per file path: switching tabs keeps each file's undo history
       path={path}
       defaultLanguage="python"
-      language={path.endsWith(".py") ? "python" : "plaintext"}
+      language={language ?? (path.endsWith(".py") ? "python" : "plaintext")}
+      height={autoHeight ? (height ?? 42) : "100%"}
       value={value}
       theme={dark ? "vs-dark" : "vs"}
       onChange={(v) => onChange?.(v ?? "")}
@@ -91,8 +123,9 @@ export default function CodeEditor({
         scrollBeyondLastLine: false,
         automaticLayout: true,
         renderLineHighlight: "line",
-        padding: { top: 10 },
-        wordWrap: "off",
+        padding: { top: autoHeight ? 8 : 10, bottom: autoHeight ? 8 : 0 },
+        wordWrap: language === "markdown" ? "on" : "off",
+        ...(autoHeight ? { scrollbar: { alwaysConsumeMouseWheel: false, vertical: "hidden" as const }, overviewRulerLanes: 0, lineNumbers: "off" as const, glyphMargin: false, folding: false, lineDecorationsWidth: 6 } : {}),
       }}
     />
   );

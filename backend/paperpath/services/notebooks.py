@@ -1,0 +1,410 @@
+"""Notebooks in an experiment folder (docs/phases/M9b.md §9b.1, §9b.6): real .ipynb files (nbformat 4.5).
+
+- The browser never sends a whole notebook: it sends **cell operations by cell id** that the server merges
+  into what's on disk under a per-notebook lock (read → apply → tmp + os.replace), so a source save, an
+  output write (M9b-1b) and an edit made in Jupyter don't overwrite each other.
+- The revision is a counter in the notebook's own metadata (`metadata.paperpath.rev`), bumped on every
+  write here. A file that differs from what this server last wrote was changed outside PaperPath: the
+  view says so (`external`), and operations still merge by cell id.
+- Outputs are untrusted. The view renders them into a small allowlist: text and errors (ANSI stripped,
+  capped), PNG/JPEG/SVG images (base64 checked), HTML inside a CSP'd srcdoc (no scripts, no network
+  loads), Markdown (rendered by the app's Markdown, which never renders raw HTML). Anything else is a note.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import os
+import re
+import uuid
+from pathlib import Path
+from typing import Any
+
+import nbformat as _nbformat
+
+from paperpath.services import experiments as ex
+
+nbformat: Any = _nbformat  # untyped library: one typed handle for this module
+
+MAX_NOTEBOOK = 25 * 1024 * 1024
+MAX_TEXT_OUT = 1_000_000  # one text output, characters
+MAX_IMAGE = 2 * 1024 * 1024  # one image, bytes
+MAX_CELL_OUT = 5 * 1024 * 1024  # all outputs of one cell, as rendered
+MAX_SOURCE = 1_000_000
+MAX_OPS = 500
+_CELL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_IMAGES = ("image/png", "image/jpeg")
+_NEEDS_JS = ("application/javascript", "application/vnd.jupyter.widget-view+json", "text/javascript")
+CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
+
+_locks: dict[str, asyncio.Lock] = {}
+_written: dict[str, str] = {}  # path → sha256 of the bytes this server last wrote
+
+
+class NotebookError(ex.ExperimentError):
+    pass
+
+
+def lock(home: Path, eid: str, rel: str) -> asyncio.Lock:
+    key = str(path(home, eid, rel))
+    if key not in _locks:
+        _locks[key] = asyncio.Lock()
+    return _locks[key]
+
+
+# ---- paths ------------------------------------------------------------------------------------------
+def path(home: Path, eid: str, rel: str) -> Path:
+    """The notebook's file, checked on every use: relative, ≤ 3 folders deep, inside the experiment
+    folder, not a symlink (nor under one)."""
+    root = ex.folder(home, eid)
+    rel = ex.safe_rel(rel, suffixes=(".ipynb",))
+    p = root / rel
+    real_root = root.resolve()
+    cur = p
+    while cur != root:
+        if cur.is_symlink():
+            raise NotebookError("That notebook is a link to somewhere else, so it isn't opened here.")
+        cur = cur.parent
+    if not p.resolve().is_relative_to(real_root):
+        raise NotebookError("That path leaves the experiment folder.")
+    return p
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _ensure_ids(nb: Any) -> bool:
+    """nbformat 4.5 cell ids; a notebook without them gets them (written on the next save)."""
+    changed = False
+    if (nb.nbformat, nb.nbformat_minor) < (4, 5):
+        nb.nbformat_minor = 5
+        changed = True
+    seen: set[str] = set()
+    for cell in nb.cells:
+        cid = cell.get("id")
+        if not isinstance(cid, str) or not _CELL_ID.match(cid) or cid in seen:
+            cell["id"] = _new_id()
+            changed = True
+        seen.add(cell["id"])
+    return changed
+
+
+def _read(p: Path) -> tuple[Any, bytes]:
+    if not p.is_file():
+        raise NotebookError("That notebook doesn't exist.", 404)
+    if p.stat().st_size > MAX_NOTEBOOK:
+        raise NotebookError(
+            f"Notebooks over {MAX_NOTEBOOK // 1024**2} MB aren't opened here: clear some outputs in Jupyter.",
+            413,
+        )
+    raw = p.read_bytes()
+    try:
+        nb = nbformat.reads(raw.decode("utf-8"), as_version=4)
+    except Exception as e:  # nbformat raises several types for a bad file
+        raise NotebookError(
+            f"That file isn't a notebook PaperPath can read ({type(e).__name__}).", 422
+        ) from None
+    return nb, raw
+
+
+def _write(p: Path, nb: Any) -> None:
+    meta = nb.metadata.setdefault("paperpath", {})
+    meta["rev"] = int(meta.get("rev", 0)) + 1
+    text = nbformat.writes(nb)
+    data = text.encode("utf-8")
+    if len(data) > MAX_NOTEBOOK:
+        raise NotebookError("That would make the notebook over 25 MB.", 413)
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, p)
+    _written[str(p)] = _sha(data)
+
+
+# ---- create / read ----------------------------------------------------------------------------------
+def create(home: Path, eid: str, name: str | None = None) -> str:
+    """A new notebook with one empty code cell; `untitled.ipynb` (then -2, -3 …) when no name is given."""
+    base_name = (name or "untitled").strip()
+    if not base_name.endswith(".ipynb"):
+        base_name += ".ipynb"
+    rel = ex.safe_rel(base_name, suffixes=(".ipynb",))
+    root = ex.folder(home, eid)
+    if not root.is_dir():
+        raise NotebookError("That experiment doesn't exist.", 404)
+    stem, n = rel[: -len(".ipynb")], 1
+    while (root / rel).exists():
+        if name:
+            raise NotebookError(f"“{rel}” already exists.", 409)
+        n += 1
+        rel = f"{stem}-{n}.ipynb"
+    p = path(home, eid, rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    nb = nbformat.v4.new_notebook()
+    nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
+    nb.metadata["language_info"] = {"name": "python"}
+    nb.cells = [nbformat.v4.new_code_cell("")]
+    _ensure_ids(nb)
+    _write(p, nb)
+    return rel
+
+
+def view(home: Path, eid: str, rel: str) -> dict[str, Any]:
+    """Call under `lock(...)`: a notebook that needed cell ids gets them written now, so the ids the
+    browser edits by are the ones on disk."""
+    p = path(home, eid, rel)
+    nb, raw = _read(p)
+    if _ensure_ids(nb):
+        external = str(p) in _written and _written[str(p)] != _sha(raw)
+        _write(p, nb)
+        v = _view(p, rel, nb, None)
+        v["external"] = external
+        return v
+    return _view(p, rel, nb, raw)
+
+
+def _view(p: Path, rel: str, nb: Any, raw: bytes | None) -> dict[str, Any]:
+    key = str(p)
+    external = raw is not None and key in _written and _written[key] != _sha(raw)
+    if raw is not None:
+        _written[key] = _sha(raw)  # say it once; later views compare against this
+    return {
+        "path": rel,
+        "rev": int(nb.metadata.get("paperpath", {}).get("rev", 0)),
+        "external": external,
+        "cells": [_cell(c) for c in nb.cells],
+    }
+
+
+def _cell(c: Any) -> dict[str, Any]:
+    t = c.get("cell_type")
+    out: dict[str, Any] = {
+        "id": c["id"],
+        "type": t if t in ("code", "markdown") else "raw",
+        "source": _src(c.get("source")),
+    }
+    if t == "code":
+        out["execution_count"] = c.get("execution_count")
+        out["outputs"] = render_outputs(c.get("outputs") or [])
+    return out
+
+
+def _src(s: Any) -> str:
+    return "".join(s) if isinstance(s, list) else str(s or "")
+
+
+# ---- outputs ----------------------------------------------------------------------------------------
+def _text(s: Any) -> str:
+    return _ANSI.sub("", _src(s))
+
+
+def _cap(s: str, n: int = MAX_TEXT_OUT) -> tuple[str, bool]:
+    return (s, False) if len(s) <= n else (s[:n], True)
+
+
+def _b64(s: Any, limit: int) -> str | None:
+    """A base64 image payload, checked; None when it isn't valid or is too big."""
+    v = re.sub(r"\s+", "", _src(s))
+    if len(v) * 3 // 4 > limit:
+        return None
+    try:
+        base64.b64decode(v, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return v
+
+
+def wrap_html(html: str) -> str:
+    """HTML output for a sandboxed iframe's srcdoc: the CSP comes first, so no scripts run and nothing
+    loads from the network (images only as data: URIs)."""
+    body, cut = _cap(html, MAX_TEXT_OUT)
+    note = "<p style='color:#888'>(cut: the output was over 1 MB)</p>" if cut else ""
+    return (
+        f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{CSP}">'
+        "<meta charset=utf-8><style>body{font:13px system-ui,sans-serif;margin:6px;color:#222;background:#fff}"
+        "table{border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:3px 8px;text-align:right}</style>"
+        f"{body}{note}"
+    )
+
+
+def _bundle(data: dict[str, Any]) -> dict[str, Any]:
+    for mime in _IMAGES:
+        if mime in data:
+            v = _b64(data[mime], MAX_IMAGE)
+            return (
+                {"k": "image", "mime": mime, "b64": v}
+                if v
+                else {"k": "note", "text": "An image over 2 MB (or unreadable) isn't shown."}
+            )
+    if "image/svg+xml" in data:
+        svg = _src(data["image/svg+xml"]).encode("utf-8")
+        if len(svg) > MAX_IMAGE:
+            return {"k": "note", "text": "An SVG over 2 MB isn't shown."}
+        return {"k": "image", "mime": "image/svg+xml", "b64": base64.b64encode(svg).decode()}
+    if "text/html" in data:
+        return {"k": "html", "srcdoc": wrap_html(_src(data["text/html"]))}
+    if "text/markdown" in data:
+        t, cut = _cap(_src(data["text/markdown"]))
+        return {"k": "markdown", "text": t, "cut": cut}
+    if "text/plain" in data:
+        t, cut = _cap(_text(data["text/plain"]))
+        return {"k": "text", "text": t, "cut": cut}
+    if any(m in data for m in _NEEDS_JS):
+        return {"k": "note", "text": "This output needs JavaScript: open the notebook in Jupyter to see it."}
+    kinds = ", ".join(sorted(str(k) for k in data)[:3])
+    return {"k": "note", "text": f"An output of a type PaperPath doesn't show ({kinds[:80]})."}
+
+
+def render_outputs(outputs: list[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    total = 0
+    for o in outputs:
+        t = o.get("output_type")
+        if t == "stream":
+            text, cut = _cap(_text(o.get("text")))
+            r: dict[str, Any] = {
+                "k": "stream",
+                "name": "stderr" if o.get("name") == "stderr" else "stdout",
+                "text": text,
+                "cut": cut,
+            }
+        elif t == "error":
+            tb = "\n".join(_text(x) for x in (o.get("traceback") or []))
+            text, cut = _cap(tb or f"{o.get('ename', 'Error')}: {o.get('evalue', '')}")
+            r = {
+                "k": "error",
+                "ename": str(o.get("ename", ""))[:200],
+                "evalue": _text(o.get("evalue"))[:2000],
+                "text": text,
+                "cut": cut,
+            }
+        elif t in ("execute_result", "display_data"):
+            data = o.get("data") or {}
+            r = _bundle(data if isinstance(data, dict) else {})
+        else:
+            continue
+        size = len(str(r.get("text", ""))) + len(str(r.get("b64", ""))) + len(str(r.get("srcdoc", "")))
+        if total + size > MAX_CELL_OUT:
+            out.append({"k": "note", "text": "More output was cut here: this cell's outputs are over 5 MB."})
+            break
+        total += size
+        out.append(r)
+    return out
+
+
+# ---- cell operations --------------------------------------------------------------------------------
+def apply(home: Path, eid: str, rel: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge cell operations into the notebook on disk. Call under `lock(...)`. An operation on a cell
+    that no longer exists (deleted elsewhere) is refused on its own; the rest still apply."""
+    if len(ops) > MAX_OPS:
+        raise NotebookError("Too many changes at once.", 413)
+    p = path(home, eid, rel)
+    nb, raw0 = _read(p)
+    raw: bytes | None = raw0
+    fixed = _ensure_ids(nb)
+    external = str(p) in _written and _written[str(p)] != _sha(raw0)
+    refused: list[dict[str, Any]] = []
+    inserted: list[str] = []
+    changed = fixed
+    for i, op in enumerate(ops):
+        try:
+            if _one(nb, op, inserted):
+                changed = True
+        except NotebookError as e:
+            refused.append({"index": i, "reason": str(e)})
+    if changed:
+        _write(p, nb)
+        raw = None
+    v = _view(p, rel, nb, raw)
+    v.update(external=external or v["external"], refused=refused, inserted=inserted)
+    return v
+
+
+def _find(nb: Any, cid: Any) -> int:
+    if not isinstance(cid, str):
+        raise NotebookError("A cell id is missing.")
+    for i, c in enumerate(nb.cells):
+        if c["id"] == cid:
+            return i
+    raise NotebookError("That cell isn't in the notebook any more (changed elsewhere).")
+
+
+def _after(nb: Any, after: Any) -> int:
+    return 0 if after is None else _find(nb, after) + 1
+
+
+def _new_cell(kind: str, source: str = "", cid: str | None = None) -> Any:
+    if kind not in ("code", "markdown"):
+        raise NotebookError("A cell is code or Markdown.")
+    c = nbformat.v4.new_code_cell(source) if kind == "code" else nbformat.v4.new_markdown_cell(source)
+    c["id"] = cid if cid and _CELL_ID.match(cid) else _new_id()
+    return c
+
+
+def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
+    kind = op.get("op")
+    if kind == "set_source":
+        i = _find(nb, op.get("id"))
+        src = op.get("source")
+        if not isinstance(src, str) or len(src) > MAX_SOURCE:
+            raise NotebookError("A cell's text must be under 1 MB.")
+        if _src(nb.cells[i].get("source")) == src:
+            return False
+        nb.cells[i]["source"] = src
+        return True
+    if kind == "insert":
+        cid = op.get("id")
+        if isinstance(cid, str) and any(c["id"] == cid for c in nb.cells):
+            return False  # a retry of an insert that already landed
+        at = _after(nb, op.get("after"))
+        cell = _new_cell(
+            str(op.get("type", "code")),
+            str(op.get("source") or "")[:MAX_SOURCE],
+            cid if isinstance(cid, str) else None,
+        )
+        nb.cells.insert(at, cell)
+        inserted.append(cell["id"])
+        return True
+    if kind == "delete":
+        try:
+            i = _find(nb, op.get("id"))
+        except NotebookError:
+            return False  # already gone
+        del nb.cells[i]
+        if not nb.cells:
+            nb.cells.append(_new_cell("code"))
+        return True
+    if kind == "move":
+        i = _find(nb, op.get("id"))
+        cell = nb.cells.pop(i)
+        try:
+            at = _after(nb, op.get("after"))
+        except NotebookError:
+            nb.cells.insert(i, cell)
+            raise
+        nb.cells.insert(at, cell)
+        return at != i
+    if kind == "set_type":
+        i = _find(nb, op.get("id"))
+        old = nb.cells[i]
+        new = str(op.get("type"))
+        if old.get("cell_type") == new:
+            return False
+        cell = _new_cell(new, _src(old.get("source")), old["id"])
+        nb.cells[i] = cell
+        return True
+    raise NotebookError("Unknown change.")
+
+
+def delete(home: Path, eid: str, rel: str) -> None:
+    p = path(home, eid, rel)
+    if p.is_file():
+        p.unlink()
+    _written.pop(str(p), None)

@@ -28,7 +28,10 @@ EDITABLE = (".py", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".cfg", ".s
 MAX_FILE = 1_000_000
 MAX_SNAPSHOT = 50 * 1024 * 1024
 MAX_OUTPUTS = 200 * 1024 * 1024
-SKIP_DIRS = ("runs", "outputs", "__pycache__")
+SKIP_DIRS = ("runs", "outputs", "sessions", "__pycache__")
+MAX_SNAPSHOT_NOTEBOOK = (
+    5 * 1024 * 1024
+)  # bigger notebooks stay out of run snapshots (runs never execute them)
 TIMEOUTS = (600, 1800, 3600, 7200, 21600)
 _PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 _ID = re.compile(r"^exp-[0-9a-f]{12}$")
@@ -269,7 +272,7 @@ def open_folder(home: Path, eid: str) -> None:
 
 
 # ---- files ---------------------------------------------------------------------------------------------
-def safe_rel(path: str) -> str:
+def safe_rel(path: str, suffixes: tuple[str, ...] = EDITABLE) -> str:
     p = PurePosixPath(path.replace("\\", "/"))
     if not p.parts or p.is_absolute() or len(p.parts) > 3:
         raise ExperimentError("File paths must be relative and at most three folders deep.")
@@ -278,8 +281,8 @@ def safe_rel(path: str) -> str:
             raise ExperimentError(f"“{path}” isn't an allowed file name (letters, digits, _ . - only).")
     if p.parts[0] in SKIP_DIRS:
         raise ExperimentError("runs/ and outputs/ are written by runs, not edited here.")
-    if not p.name.endswith(EDITABLE):
-        raise ExperimentError(f"Only {', '.join(EDITABLE)} files can be edited here.")
+    if not p.name.endswith(suffixes):
+        raise ExperimentError(f"Only {', '.join(suffixes)} files can be edited here.")
     return str(p)
 
 
@@ -307,7 +310,8 @@ def files(home: Path, eid: str) -> list[dict[str, Any]]:
         rel = p.relative_to(root).as_posix()
         size = p.stat().st_size
         editable = p.name.endswith(EDITABLE) and size <= MAX_FILE and len(p.relative_to(root).parts) <= 3
-        out.append({"path": rel, "size": size, "editable": editable})
+        nb = p.suffix == ".ipynb" and len(p.relative_to(root).parts) <= 3  # opens on its own page (M9b)
+        out.append({"path": rel, "size": size, "editable": editable, "notebook": nb})
     return out
 
 
@@ -365,7 +369,9 @@ def requirements(home: Path, eid: str) -> tuple[list[str], list[str]]:
 
 def snapshot(src: Path, dst: Path) -> None:
     """The experiment's files for one run (not runs/, outputs/, dot-folders or caches), at most 50 MB."""
-    picked = _walk(src)
+    picked = [
+        p for p in _walk(src) if not (p.suffix == ".ipynb" and p.stat().st_size > MAX_SNAPSHOT_NOTEBOOK)
+    ]
     total = sum(p.stat().st_size for p in picked)
     if total > MAX_SNAPSHOT:
         raise ExperimentError(

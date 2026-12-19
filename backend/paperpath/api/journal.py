@@ -14,6 +14,7 @@ from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
 from paperpath.services import experiments as svc
 from paperpath.services import impl
+from paperpath.services import notebooks as nbs
 
 router = APIRouter(tags=["journal"])
 
@@ -219,6 +220,56 @@ async def delete_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
         svc.delete_file(_home(rt), eid, path)
+    return {"ok": True}
+
+
+# notebooks (docs/phases/M9b.md §9b.1): their own routes, cell operations merged under a lock
+class NewNotebook(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+
+
+@router.post("/experiments/{eid}/notebooks")
+async def new_notebook(eid: str, body: NewNotebook, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        rel = nbs.create(_home(rt), eid, body.name)
+    _changed(rt, eid)
+    return {"path": rel}
+
+
+@router.get("/experiments/{eid}/notebook")
+async def get_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        async with nbs.lock(_home(rt), eid, path):
+            return nbs.view(_home(rt), eid, path)
+
+
+class CellOps(BaseModel):
+    ops: list[dict[str, Any]] = Field(max_length=nbs.MAX_OPS)
+
+
+@router.patch("/experiments/{eid}/notebook")
+async def patch_notebook(eid: str, path: str, body: CellOps, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        async with nbs.lock(_home(rt), eid, path):
+            v = nbs.apply(_home(rt), eid, path, body.ops)
+    rt.bus.publish("notebook.changed", experiment_id=eid, path=v["path"], rev=v["rev"])
+    return v
+
+
+@router.delete("/experiments/{eid}/notebook")
+async def delete_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        async with nbs.lock(_home(rt), eid, path):
+            nbs.delete(_home(rt), eid, path)
+    _changed(rt, eid)
     return {"ok": True}
 
 

@@ -25,6 +25,8 @@ export interface ExpFile {
   path: string;
   size: number;
   editable: boolean;
+  /** an .ipynb: opens on its own page (docs/phases/M9b.md) */
+  notebook: boolean;
 }
 export interface ExpRun {
   id: string;

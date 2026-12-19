@@ -17,6 +17,7 @@ import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
+import { notebooks } from "../../lib/notebooks";
 import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type Experiment, type ExperimentStatus } from "../../lib/journal";
 import { shortTitle } from "../../lib/onward";
 import { isPaid, machineSummary, money, PROVIDER_NAME, runnerLabel, useRunners, type Machine, type Provider, type RunnerKind } from "../../lib/runners";
@@ -220,7 +221,16 @@ function Files({ e }: { e: Experiment }) {
     timer.current = window.setTimeout(() => write.mutate({ path, text: v }), 600);
   };
   const shown = text ?? body.data?.text ?? "";
-  const others = e.files.filter((f) => !f.editable);
+  const notebooksList = e.files.filter((f) => f.notebook);
+  const others = e.files.filter((f) => !f.editable && !f.notebook);
+  const navigate = useNavigate();
+  const newNb = useMutation({
+    mutationFn: () => notebooks.create(e.id),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["journal", "experiment", e.id] });
+      void navigate({ to: "/journal/$expId/nb", params: { expId: e.id }, search: { path: r.path } });
+    },
+  });
   return (
     <Card className="min-w-0" data-testid="experiment-files">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -244,6 +254,19 @@ function Files({ e }: { e: Experiment }) {
                 </button>
               </li>
             ))}
+            {notebooksList.map((f) => (
+              <li key={f.path}>
+                <Link
+                  to="/journal/$expId/nb"
+                  params={{ expId: e.id }}
+                  search={{ path: f.path }}
+                  className="block truncate border-b border-line bg-surface px-2.5 py-1.5 font-mono text-[12.5px] hover:bg-surface-2 last:border-b-0"
+                  data-testid="nb-link"
+                >
+                  {f.path} <span className="font-sans text-[11px] text-muted">notebook ↗</span>
+                </Link>
+              </li>
+            ))}
             {others.map((f) => (
               <li key={f.path} className="truncate border-b border-line px-2.5 py-1.5 font-mono text-[12.5px] text-muted last:border-b-0" title="Not opened here (binary, large or not a text type)">
                 {f.path}
@@ -256,9 +279,14 @@ function Files({ e }: { e: Experiment }) {
               <ErrorText error={create.error} />
             </form>
           ) : (
-            <Button size="sm" variant="ghost" className="self-start" onClick={() => setAdding(true)}>
-              + New file
-            </Button>
+            <div className="flex flex-wrap gap-1">
+              <Button size="sm" variant="ghost" onClick={() => setAdding(true)}>
+                + New file
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => newNb.mutate()} disabled={newNb.isPending} data-testid="new-notebook">
+                + Notebook
+              </Button>
+            </div>
           )}
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
