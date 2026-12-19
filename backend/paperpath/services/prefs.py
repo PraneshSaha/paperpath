@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "day_rollover_hour": 4,
     "reminder_enabled": False,
     "reminder_time": "21:00",
+    "research_checklist": True,  # M10b: the research day card on Today
     # M1 library + reader
     "embedding_backend": "fastembed",  # fastembed | ollama | off (embed.BACKENDS)
     "reader_theme": "light",  # light | sepia | dark
@@ -71,6 +72,7 @@ TYPES: dict[str, Any] = {
     "path_web_search_provider": Annotated[str, Field(min_length=1, max_length=100)] | None,
     "day_rollover_hour": Annotated[_Int, Field(ge=0, le=6)],
     "reminder_enabled": StrictBool,
+    "research_checklist": StrictBool,
     "reminder_time": Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")],
     "embedding_backend": Literal["fastembed", "ollama", "off"],
     "reader_theme": Literal["light", "sepia", "dark"],

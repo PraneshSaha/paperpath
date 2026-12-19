@@ -40,7 +40,9 @@ KIND_LABEL = {
     "path": "Paths",
     "impl": "Implementation",
     "open_problems": "Open problems",
+    "research": "Research",
 }
+RESEARCH_NOTE = " Research checklist points count toward today but don't raise the goal."
 IMPL_POINTS = {1: 4.0, 2: 6.0, 3: 10.0}  # a level's tests all passing, once; half when assisted
 
 
@@ -114,12 +116,12 @@ def why_text(why: dict[str, Any]) -> str:
     if rule == "onboarding":
         return (
             f"You have {why.get('active_days', 0)} active days so far. Until there are {ONBOARDING_DAYS}, "
-            f"the goal is your floor: {g} points."
+            f"the goal is your floor: {g} points." + RESEARCH_NOTE
         )
     if rule == "ease_off":
         return (
             f"Yesterday's goal of {why['prev_goal']:g} was missed, so today's eases off to 90% of it: "
-            f"{why['prev_goal']:g} × 0.9 → {g} (never below the floor of {f})."
+            f"{why['prev_goal']:g} × 0.9 → {g} (never below the floor of {f})." + RESEARCH_NOTE
         )
     s = (
         f"The median of your last 14 active days is {why['median']:g} points. "
@@ -132,7 +134,7 @@ def why_text(why: dict[str, Any]) -> str:
             f". You met the goal on {why['met_of_14']} of the last 14 days and it is near the ceiling, "
             f"so it holds at {g} instead of growing"
         )
-    return s + f". Goal: {g}. After a missed day the goal drops to 90% of the previous one."
+    return s + f". Goal: {g}. After a missed day the goal drops to 90% of the previous one." + RESEARCH_NOTE
 
 
 # ---- days and rollover ------------------------------------------------------------------------------
@@ -164,8 +166,12 @@ def _save_state(c: sqlite3.Connection, s: dict[str, Any]) -> None:
 
 
 def _history(c: sqlite3.Connection, before: str, n: int = 60) -> list[dict[str, Any]]:
+    # research checklist points count toward the day but not toward the goal (docs/phases/M10b.md b.2):
+    # the history the goal grows from, and "active days", leave them out
     rows = c.execute(
-        "SELECT day, points, goal, is_met, is_freeze_used FROM daily_stats WHERE day < ? ORDER BY day DESC LIMIT ?",
+        "SELECT day, points - COALESCE((SELECT SUM(e.points) FROM activity_events e "
+        "WHERE e.day = daily_stats.day AND e.kind = 'research'), 0), goal, is_met, is_freeze_used "
+        "FROM daily_stats WHERE day < ? ORDER BY day DESC LIMIT ?",
         (before, n),
     ).fetchall()
     return [
@@ -363,6 +369,13 @@ def summary(c: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any
                 "points": round(by_kind["open_problems"]["points"], 1)
                 if "open_problems" in by_kind
                 else None,
+            },
+            {
+                "kind": "research",
+                "label": f"Research · {by_kind['research']['count']} of 5"
+                if "research" in by_kind
+                else "Research",
+                "points": round(by_kind["research"]["points"], 1) if "research" in by_kind else None,
             },
             {
                 "kind": "path",

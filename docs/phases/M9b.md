@@ -1,0 +1,264 @@
+# M9b: notebooks on Local / SSH / RunPod / Modal
+
+Part of the M7–M10 plan (docs/phases/M7.md §M9b). The user's request (M7 item 2): "per-paper experiments
+folders … with Jupyter-style notebooks that run on a chosen machine". The user chose M9b next on
+2026-12-19, after M10.
+
+Process: reviewed by Fable before any code (§R, 20 findings folded in); every screen is an interactive
+mock the user approves first (§9b.9).
+
+**Split** (revised after review, §R 19): each part committed and tested before the next.
+- **M9b-1a**: the notebook file and editor, no kernel: its own route, cell-operation saves, safe rendering
+  of the outputs a notebook already has.
+- **M9b-1b**: the supervisor + kernel and the **Local** host (detached, reattach, lost kernel, Restart and
+  run all, Keep alive).
+- **M9b-2a**: refactor + money, no new feature: backends take a *lease* (run or session), `orphans(is_live)`,
+  sessions in the cap / spend / runner removal (§R 1, 2, 4).
+- **M9b-2b**: **SSH** sessions. **M9b-2c**: **RunPod** sessions, the dead-man change (§R 3).
+- **M9b-3**: **Modal** sessions, designed only after a live spike the user runs (§R 5, §9b.4).
+
+## 9b.0 What exists today (read from the code)
+- **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
+  `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`
+  (`api/journal.py:209-214`, a plain `write_text`, `:319-328`); a run snapshots the tree minus `SKIP_DIRS`
+  (`:31`, `:398-401`). The Files card (`routes/journal/Experiment.tsx:186`) is a two-column card with a
+  340 px editor pane (`:232`, `:265`); `CodeEditor` is **Monaco** (`components/impl/CodeEditor.tsx`).
+- **Runner interface** (`runners/base.py`, `services/remote_runs.py`): backends `SshBackend` (`:721`),
+  `RunpodBackend` (`:799`), `ModalBackend` (`:979`), one driver `Remote` (`:1250`). **They are tied to
+  `impl_runs`**: `acquire(rid, spec)` writes the run's ref (`:688-694`, `:828`, `:1023`), `release` reads
+  and writes `impl_runs` (`:902-930`, `:1184-1212`), Modal creates the sandbox in `start` with the wrapper
+  as its command (`:1063-1085`), `estimate_for` takes the run's timeout (`:603-652`). Run ids are baked
+  into validators (`remote.py:107`, `:474`; `runpod._RUN_NAME`, `runpod.py:40`; `modal_client.py:338`;
+  `experiments.run_dir_for`, `:377-381`).
+- **`orphans()` takes no argument** (`:795`, `:932`, `:1214`) and computes "live" from `impl_runs` alone
+  (`:937-941`, `:1221`); Modal ends any sandbox of this install not tagged with a live run (`:1229-1232`).
+  The sweep runs at boot (`runtime.py:113-122`) and from `POST /runners/{provider}/sweep`. M9a.md:68-70
+  specified `orphans(is_live)`; it was never built.
+- **Money**: `committed()` / `month_spent()` sum `impl_runs` (`:382-409`); `reserve()` writes
+  `impl_runs.cost_estimate` (`:416-428`); RunPod clamps to the per-run budget (`runpod.py:172`);
+  `remove_runner` checks live runs, then deletes the runner and its keyring secret (`:130-150`).
+  `PaidConfirmDrawer` is the one paid confirmation (design-system.md:101).
+- **RunPod dead-man** (`runpod.py:53-100`): busy = a `runs/*/wrapper.pid` or a `.heartbeat` newer than
+  120 s, touched only by a connected server (`remote_runs.py:891`, `:1370`); idle limit `PP_IDLE_S` 900 s;
+  its exit pkills `_pp_remote.py`. Pods have no persistent volume (`runpod.py:10`).
+- **Modal** (`modal==1.7.1`): `Adapter.exec` hydrates the sandbox each call and returns nothing
+  (`modal_client.py:299-309`); M9a's live run saw `exec` hang (`:121-131`). SDK: `Sandbox.exec` has no
+  `stdin=` (stdin is `process.stdin.write/write_eof/drain`), `text=False` gives bytes; filesystem reads are
+  exec calls too.
+- **Envs** (`runners/envs.py`): `normalise` adds pytest and `env_hash` hashes the result (`:39-53`);
+  `clean_envs` / `compute_summary` protect levels' and experiments' hashes (`impl.py:1470-1497`).
+- **Not present**: no `nbformat`, `ipykernel`, `jupyter_client` dependency; nothing reads `.ipynb`.
+
+## 9b.1 The notebook file (M9b-1a)
+- A real `.ipynb` (nbformat 4.5) in the experiment folder; it opens in Jupyter too. "+ Notebook" makes
+  `untitled.ipynb` (or the name given) with one empty code cell. Read and written with **`nbformat`**
+  (latest stable on PyPI at build time, pinned). Cells get `id`s on first save if missing.
+- **`.ipynb` is not `EDITABLE`**: it has its own endpoints (`GET/PATCH /experiments/{eid}/notebooks/{path}`)
+  and path check: on every server write the path must resolve inside the folder and not be a symlink.
+  `delete_file` refuses a notebook with a live session.
+- **Cell operations, merged by the server** under a per-notebook lock (read → modify → tmp + `os.replace`):
+  `set_source(cell_id, text)`, `insert(after_id, type)`, `delete(cell_id)`, `move(cell_id, after_id)`,
+  `set_type(cell_id, type)`. The browser never sends the whole file, so a source save and an output write
+  never clash. The **revision** is a server counter of source/structure changes, returned on every save
+  and event; a stale op on a deleted cell is refused per op, not per file.
+- **External edits** (Jupyter, an editor): the server keeps a hash of what it last wrote; if the file
+  differs it re-reads and merges by cell id, then tells the browser to reload ("changed outside PaperPath").
+- **Caps**: text output ≤ 1 MB per cell (cut with a note), image ≤ 2 MB, outputs per cell ≤ 5 MB, file
+  ≤ 25 MB (refused with a sentence). Enforced in the kernel too (§9b.2).
+- **Runs**: snapshots keep notebooks as they are, except a notebook over 5 MB, which is left out with a
+  note in the run log (runs never execute notebooks); `SKIP_DIRS` gains `sessions`.
+- **Rendering** (§9b.6): outputs a notebook already has are shown safely in M9b-1a, before any kernel.
+
+## 9b.2 The supervisor and the kernel (M9b-1b)
+- **Kernel = `ipykernel`** (decision, §R 10): standard Jupyter semantics for `!cmd` and C-level output (fd
+  capture), `%matplotlib inline`, interrupts, rich display, `input()` refused (`allow_stdin=False`). The
+  session env adds `ipykernel` + `jupyter_client` (pinned, latest on PyPI at build time).
+- **`_pp_kernel.py` supervisor** (generated, like `_pp_remote.py`): the process PaperPath starts, detached
+  (`setsid`, own group) on every target, Local included. It starts ipykernel as a **child in its own
+  process group** on localhost and bridges files ↔ ZMQ with `jupyter_client`. It owns idle, deadline,
+  heartbeat and `state.json`. PaperPath never sends a shell `kill` or reads a pid from disk to signal.
+- **Directory** `kernels/<session id>/` (local: the experiment's `.paperpath/kernels/`; remote: under the
+  runner folder):
+  - `state.json`: alive, gen, ready, busy, last_activity, heartbeat (every 10 s), keepalive_until, end
+    reason (`stopped | idle | deadline | crashed`) when it ends. `log.txt` for the supervisor itself.
+  - `gen-<n>/in/<seq>.json`: `execute {seq, batch, cell_id, code}` (≤ 256 KB on every target). Written
+    atomically (tmp + rename). `ctl/<n>.json`: `interrupt | restart | shutdown | keepalive`.
+  - `gen-<n>/out/<seq>.jsonl`: one `ensure_ascii` JSON line per message, each with `seq` and `cell_id`:
+    `stream`, `display {mime bundle}`, `error`, `done {execution_count, status: ok|error|aborted}`.
+- **Restart** = the supervisor kills its child's group and starts a new kernel in `gen-<n+1>/` (stale
+  requests of the old gen are never run). The session, machine and billing go on, Modal included.
+- **Interrupt** = the supervisor sends SIGINT to the kernel through `jupyter_client` (ipykernel only acts
+  while code runs). If the cell hasn't stopped after 10 s the UI offers **Restart**.
+- **Batches**: Run all / Restart and run all send one batch; on an error or interrupt the supervisor writes
+  `done {aborted}` for the rest of the batch (Jupyter's behaviour), so "stops at the first error" holds
+  with PaperPath closed.
+- **Output at the source**: streams coalesced, `\r` collapsed (tqdm), per-cell caps enforced; past the cap
+  the cell's output stops with a note and the cell keeps running.
+- **Timers** (§R 11): idle uses `time.monotonic()` on Local (a Mac waking from sleep doesn't count as idle)
+  and wall clock on paid machines; the idle clock starts when the kernel is ready. The deadline is wall
+  clock. **Keep alive** writes a keepalive (bounded by the deadline); the UI shows the idle countdown in
+  its last 5 minutes and warns at deadline − 10 min. Extending a deadline is not in M9b.
+- **Applying output, idempotently** (§R 7): each request is recorded in `notebook_requests (session, gen,
+  seq, batch, cell_id, state)` **before** its file is written. The reader consumes bytes up to the last
+  newline only; transports return bytes. Finished cells are stamped `metadata.paperpath = {session, gen,
+  seq}`. On reattach the current seq's out file is replayed from byte 0 and *replaces* that cell's
+  outputs, and `in/` / `out/` are reconciled with the table, so a crash between the `.ipynb` write and the
+  DB write neither duplicates nor drops output.
+- **Lost kernel**: no heartbeat past its window, the process/machine gone, and no end in `state.json`. The
+  session ends `lost`; cells run in it are marked **stale** (outputs kept, greyed); queued requests are
+  aborted; the notebook offers **Restart and run all** on a new kernel.
+- **Env scrub**: the kernel's env is built from the wrapper's allowlist (`remote.py:43`), not inherited
+  (no API keys, no `HF_TOKEN`; `HF_TOKEN` in kernels is not in M9b).
+
+## 9b.3 Sessions
+- **Table** `notebook_sessions` (`0018_notebooks.sql`, domain `09_journal`): `id ('nbs-'+12 hex),
+  experiment_id → experiments ON DELETE CASCADE (experiment removal refuses while one is live), notebook,
+  runner_id NOT NULL → runners ON DELETE RESTRICT, kind, status (starting | ready | ended), end_reason,
+  ref_json, env_hash, idle_timeout_s, deadline_at, price_per_hr, cost_estimate, budget_cap, cost_actual,
+  gen, last_seen_at, last_activity_at, started_at, ended_at`. `busy` is not stored (it's the kernel's).
+  A **UNIQUE partial index** on `(experiment_id, notebook) WHERE status != 'ended'` (one live session per
+  notebook, even from two tabs). Plus `notebook_requests` (§9b.2). `journal_entries.session_id` with a FK,
+  an index and a unique index (as `run_id`); `KINDS` gains `session`; `entries()` joins it.
+  `sql/schema/09_journal.sql` and the models regenerated.
+- **Runs and sessions** on one experiment are independent (each paid one has its own machine). The session
+  poller doesn't use `Owner.busy_key`, so it never blocks or replaces a run. `Manager.shutdown` cancels
+  pollers without stopping kernels; `sweep_interrupted` ignores sessions; a boot sweep removes local
+  `kernels/*/` no live session owns (after checking `state.json` says ended).
+- **Environment** (§R 13): a session env is `normalise(reqs + [ipykernel, jupyter_client pins])`, its own
+  hash (exercise envs and Modal images unchanged); a second env per target (a second image on Modal; setup
+  billed on RunPod, said in the drawer). Start kernel goes through the same "install first" gate as runs
+  (`impl.py:977-980`). `clean_envs` and the summary protect live sessions' hashes. `%pip install` →
+  "add it to requirements.txt and restart"; editing `requirements.txt` mid-session shows "restart to use it".
+- **Starting**: Local and SSH free and immediate (Local idle 2 h, no deadline; SSH idle 2 h, deadline
+  12 h). RunPod and Modal through **`PaidConfirmDrawer` in a session mode**: machine, idle timeout
+  (default 30 min), hard deadline (default 4 h, ≤ 24 h, and ≤ the per-run budget ÷ price, shown), "it bills
+  while it's on, idle or not", the worst case = rate × deadline, the month's spend with live sessions.
+- **Working copy**: Local runs in the experiment folder itself. Remote: the run snapshot rule (50 MB) is
+  pushed to `kernels/<id>/work/` at start; **Push files** re-sends changed files (never deletes); **Pull
+  outputs** brings `outputs/` into `sessions/<id>/outputs/` (200 MB); Stop pulls once before release.
+- **Stop**: `shutdown` ctl → 10 s → the supervisor kills its group → pull → release → cost to spend →
+  ended `stopped`. Paid: if the kernel can't be reached, Stop falls back to terminating the machine.
+- **Journal**: an ended session writes one entry (`kind 'session'`: machine, duration, cost, end reason,
+  notebook, cells run / errors, files pulled). **Runs page**: `/runs` and the month's spend union runs and
+  sessions (type "notebook").
+
+## 9b.4 Transport per backend (one `_pp_kcli.py`)
+One small CLI `_pp_kcli.py put | get | state | ctl` (stdin/stdout, bytes) used everywhere: called as a
+function on Local, over ssh on SSH/RunPod, through `exec` on Modal; one set of unit tests covers it.
+- **Local**: in-process; 250 ms while busy, 5 s otherwise.
+- **SSH / RunPod**: one ssh call per poll over the ControlMaster (the poll also touches `.heartbeat`); 500 ms
+  while bytes arrive, backing off to 2 s when none do; 5 s idle.
+- **RunPod dead-man** (§R 3): busy also = a supervisor with no end in `state.json`; it exits a short grace
+  (10 min) after a kernel ends (time to pull); its exit also stops `_pp_kernel.py`. Sessions pass
+  `PP_IDLE_S` as a boot allowance only. Tested with the real `DEADMAN` in `fake_runpod`.
+- **Billing a lost pod** (§R 12): the server stores `last_seen_at` and whether anything was queued; before
+  calling a pod lost it checks the pod; if the kernel was idle when last seen, billing is bounded by
+  `last_activity + idle_timeout + grace`, else by `billed_until`.
+- **Modal (M9b-3, after the spike)**: the sandbox's main process is the supervisor, so Restart is a new
+  kernel in the same sandbox. The sandbox timeout is the confirmed deadline, the supervisor's deadline is
+  the timeout − `MARGIN_S` (as M9a). `state.json` lives on the Volume. Transport: one streaming `exec` of
+  `_pp_kcli get --follow` per busy period, resumed by offset; single-flight (never two execs in flight);
+  cached sandbox handle; after 20 s unreachable the UI says "can't reach the kernel". Adapter gains
+  `exec_io(sandbox_id, argv, stdin: bytes) -> bytes` and a streaming variant; `USES` and `FakeModal.exec`
+  (stdin, stdout, `EXEC_HANGS`) updated. **The spike** (the user runs it; Claude never does): exec latency
+  p50/p95 over ~200 calls while the main process is CPU-bound, stdin write, a 30-minute streaming exec,
+  append + rename on the Volume. If exec is not reliable, M9b-3 is dropped or redesigned, not forced.
+- **Orphans** (M9b-2a): `orphans(is_live)` with `live_handles(c, provider)` reading runs and sessions;
+  sandboxes tagged `{paperpath, session}`, pods named with the session id (`_RUN_NAME` accepts `nbs-…`);
+  sessions reattach **before** the boot sweep; an ended session's machine is swept as before.
+
+## 9b.5 The notebook editor (screen)
+- **Its own full-width route** `/journal/experiments/$id/nb/$path` (the Files card's 340 px pane is too
+  small); the Files card lists notebooks with a "notebook" tag and opens them there; breadcrumb back.
+- **Toolbar**: the kernel pill (`no kernel | starting | idle | busy | lost | unreachable`), machine, for
+  paid ones cost so far and time left; Start kernel…, Run all, Interrupt, Restart, Restart and run all,
+  Stop, Push files / Pull outputs (remote); the idle countdown and **Keep alive** in the last 5 min.
+- **Cells**: **one Monaco editor for the focused cell**, the others as highlighted read-only text (Monaco
+  per cell is too heavy); markdown cells rendered with the app's `Markdown` and edited on double-click;
+  `[n]` counts; Shift+Enter runs and moves on; add / move / delete / change type; queued, running, aborted
+  and stale markers.
+- **Outputs**: text (ANSI stripped, long output folded), errors with traceback, PNG/JPEG, SVG as a data-URI
+  `<img>`, `text/html` in a CSP'd sandboxed iframe (§9b.6). Widgets/JS: "needs JavaScript: open it in
+  Jupyter". Markdown attachments and relative images don't show (said once).
+- Narrow screens: one column; the toolbar wraps.
+
+## 9b.6 Safety and cost rules (stated and tested)
+- **Untrusted output**: HTML goes in `<iframe sandbox="" srcdoc>` whose first element is a CSP meta
+  (`default-src 'none'; img-src data:; style-src 'unsafe-inline'`), so no scripts and no network loads;
+  size-capped. MIME types from an allowlist, base64 validated, unknown → `text/plain`. Markdown through
+  `Markdown` (no raw HTML, no remote images).
+- **Paths and input**: notebook paths re-checked on every write (inside, not a symlink); `seq`, `gen`,
+  offsets integer-checked; session ids match `nbs-[0-9a-f]{12}` everywhere a path is built; everything
+  reaching a shell is `shlex.quote`d.
+- **Money**: paid sessions always confirmed; the estimate is the deadline's worst case, reserved in the
+  insert transaction (`cost_estimate`) and counted by `committed()` / `month_spent()` with runs; the
+  "confirmed total ≥ estimate" and price-slack checks reused; the handle saved before the machine exists;
+  `remove_runner` refuses with a live session; the sweep never touches a live session's machine.
+- **Every session ends**: Stop, idle, deadline, lost, or found ended at boot.
+
+## 9b.7 Tests and acceptance
+- **Unit**: `_pp_kcli` + supervisor with a real ipykernel in the test env (execute, persistence, stream /
+  display / error, `!echo` captured, inline PNG, interrupt, restart into a new gen, batch abort, idle exit
+  (monotonic), deadline exit, keepalive, caps, `input()` refused); the reader (partial lines, non-ASCII,
+  replay from 0 replaces outputs once); nbformat ops, revision counter, external-edit merge, symlink
+  refusal; HTML wrapping (CSP present, unknown MIME → text); the cost bound incl. a lost idle pod;
+  `orphans(is_live)`; the unique live index.
+- **Integration** (fakes): Local end to end (start, run, restart PaperPath mid-cell → reattach, output
+  once; kill the supervisor → lost → stale → Restart and run all); SSH over the user-space sshd fixture;
+  RunPod with the real `DEADMAN` in `fake_runpod` (kernel survives PaperPath closed; pod ends after the
+  kernel's idle end + grace); cap with a live session; `remove_runner` refusal; a boot sweep spares a live
+  session. Modal after the spike.
+- **Headed**: `scripts/scenarios/m9b.sh` per part (1a: open, edit, add/move cells, outputs rendered safely;
+  1b: run, plot, error, interrupt, batch abort, lost + Restart and run all, Keep alive; 2: paid confirm
+  against fakes), 390 and 1280 px.
+- **Live** (the user runs them): the Modal spike; one short session each on RunPod and Modal.
+
+## 9b.8 Not in M9b
+Widgets and JavaScript outputs; other languages' kernels; several kernels per notebook; collaborative
+editing; executing a notebook as a run; syncing remote deletions; extending a deadline; `HF_TOKEN` in
+kernels; `%pip` into the shared env.
+
+## 9b.9 Screens to mock before coding
+The notebook route (toolbar states incl. unreachable and the Keep alive countdown; one focused editor;
+outputs incl. an error, an image, HTML; queued / aborted / stale cells; lost kernel); Start kernel with the
+session mode of `PaidConfirmDrawer`; the journal entry; the Runs row.
+
+## 9b.10 Order of work
+1. Plan → Fable review → fold in (done).
+2. Mock → the user approves.
+3. M9b-1a → tests, m9b.sh → commit. 4. M9b-1b → commit. 5. M9b-2a → 2b → 2c, each committed.
+6. The user runs the Modal spike → M9b-3 designed and reviewed → built.
+
+## §R Review log
+Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
+1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags
+   sessions, reattaches before the sweep (§9b.4).
+2. Backends are tied to `impl_runs` / run ids → lease refactor in M9b-2a; `nbs-` ids accepted by
+   validators; outputs to `sessions/<id>/` (§9b.0, §9b.3).
+3. RunPod dead-man would kill a kernel 15 min after PaperPath closes → dead-man counts supervisors (§9b.4).
+4. Cap, spend and runner removal ignore sessions; per-run budget unaddressed → `cost_estimate`,
+   `budget_cap`, unions, RESTRICT, deadline ≤ budget ÷ price (§9b.3, §9b.6).
+5. Modal `exec` hung in M9a's live run and has no `stdin=` → M9b-3 gated on the user's spike; streaming,
+   single-flight (§9b.4).
+6. Restart vs Modal's main process; SIGINT to a group unsafe → supervisor with the kernel as a child; ctl
+   files; gens (§9b.2).
+7. Duplicates/loss across two stores; mid-line offsets → requests table, replay-and-replace, bytes to last
+   newline, `ensure_ascii` (§9b.2).
+8. mtime revision clashes with output writes; `EDITABLE` bypasses the lock → own endpoints, cell ops,
+   counter, external-edit merge (§9b.1).
+9. Queue semantics → batches with abort (§9b.2).
+10. Custom InteractiveShell misses fd output, inline plots, `input()`, `\r`, caps → **ipykernel** behind the
+    supervisor (§9b.2).
+11. Wall-clock idle after sleep; idle open notebook dies → monotonic on Local, Keep alive, countdown.
+12. Lost pods over-billed; Modal timeout past what was confirmed → last_seen bound; timeout = deadline
+    (§9b.4).
+13. ipython in `normalise` re-hashes everything; cleanup deletes live venvs → session-only list; protect
+    hashes; install gate (§9b.3).
+14. Runs/sessions rule incoherent; busy_key; remove; shutdown → independent; listed fixes (§9b.3).
+15. Migration: unique partial index, ON DELETE, `journal_entries.session_id`, `KINDS` (§9b.3).
+16. `sandbox=""` doesn't block network loads → CSP in `srcdoc`, MIME allowlist (§9b.6).
+17. Symlinks, integer checks, request cap everywhere, env allowlist (§9b.6, §9b.2).
+18. Polling cost; two transports → one `_pp_kcli`, one ssh call per poll, back-off (§9b.4).
+19. Split too coarse → 1a / 1b / 2a / 2b / 2c / 3.
+20. Monaco not CodeMirror; 340 px pane; one paid drawer; `/runs` union → full-width route, one focused
+    editor, `PaidConfirmDrawer` session mode, union (§9b.5, §9b.3).

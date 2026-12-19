@@ -52,6 +52,9 @@ class Runtime:
 
         load_builtin()
         rt.bus = EventBus()
+        from paperpath.services import research
+
+        research.publish = rt.bus.publish  # a checklist tick refreshes Today wherever it happened (M10b)
         rt.worker = Worker(rt.db, rt.bus, runtime=rt)
         await rt.worker.start()
 
@@ -89,6 +92,9 @@ class Runtime:
         return rt
 
     async def stop(self) -> None:
+        from paperpath.services import research
+
+        research.publish = None
         qa_svc = self.parts.get("qa")
         if qa_svc is not None:
             for run_id in list(qa_svc.runs):

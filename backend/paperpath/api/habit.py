@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from paperpath.api.deps import DB, RT
 from paperpath.review import fsrs
-from paperpath.services import prefs, steps, streak
+from paperpath.services import prefs, research, steps, streak
 from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["habit"])
@@ -94,6 +94,7 @@ async def today(db: DB) -> dict[str, Any]:
     async with db.write() as c:
         s = streak.summary(c)
         h = streak.heatmap(c)
+        rd = research.view(c)
     with db.read() as c:
         paths = c.execute(
             "SELECT id, title, status FROM paths WHERE archived_at IS NULL AND status IN ('active','draft') "
@@ -139,7 +140,42 @@ async def today(db: DB) -> dict[str, Any]:
         "path": current,
         "other_paths": others,
         "due": {"review": due, "quizzes": quizzes, "retakes": retakes},
+        "research": rd,
     }
+
+
+class ResearchLine(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/today/research/{item}")
+async def write_research(item: str, body: ResearchLine, rt: RT) -> dict[str, Any]:
+    """Write the real thing from the Today card: a question in Questions (uncertainty), a journal note
+    (learned), an experiment idea (next). Its own service function ticks the item, as anywhere else."""
+    from paperpath.services import experiments as ex
+    from paperpath.services import research_items as items_svc
+
+    if item not in research.WRITABLE:
+        raise HTTPException(422, "That item is ticked by a run, not by writing a line.")
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "Write one line first.")
+    async with rt.db.write() as c:
+        if not research.enabled(c):
+            raise HTTPException(409, "The research checklist is off (Preferences → Habit).")
+        try:
+            if item == "learned":
+                ref = ex.add_note(c, text)
+            else:
+                ref = items_svc.create(
+                    c, kind="question" if item == "uncertainty" else "experiment", text=text
+                )
+        except (ex.ExperimentError, items_svc.ItemError) as e:
+            raise HTTPException(getattr(e, "status", 400), str(e)) from None
+        rd = research.view(c)
+    if item == "learned":
+        rt.bus.publish("journal.changed", experiment_id=None)
+    return {"id": ref, "research": rd}
 
 
 class HabitIn(BaseModel):
@@ -149,6 +185,7 @@ class HabitIn(BaseModel):
     require_quiz_pass: bool
     reminder_enabled: bool
     reminder_time: str
+    research_checklist: bool | None = None  # optional: older clients send the six fields above
 
 
 KEYS = (
@@ -158,6 +195,7 @@ KEYS = (
     "require_quiz_pass",
     "reminder_enabled",
     "reminder_time",
+    "research_checklist",
 )
 
 
@@ -175,7 +213,8 @@ async def put_habit(body: HabitIn, db: DB, rt: RT) -> dict[str, Any]:
         raise HTTPException(422, "Reminder time must be HH:MM.")
     async with db.write() as c:
         for k, v in body.model_dump().items():
-            prefs.put_pref(c, k, v)
+            if v is not None:
+                prefs.put_pref(c, k, v)
     rt.bus.publish("habit.changed")
     with db.read() as c:
         return {k: prefs.get_pref(c, k) for k in KEYS}

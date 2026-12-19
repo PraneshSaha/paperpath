@@ -120,6 +120,10 @@ def create(
             "UPDATE research_items SET status = 'exploring', updated_at = ? WHERE id = ? AND status = 'open'",
             (now, item_id),
         )
+        from paperpath.services import research
+
+        research.tick(c, "next", source="experiment", label=f"Experiment from an idea: {research.short(title)}",
+                      link={"to": "experiment", "id": eid})  # fmt: skip
     d = folder(home, eid)
     d.mkdir(parents=True, exist_ok=False)
     (d / "main.py").write_text(
@@ -472,6 +476,11 @@ def add_note(
             now,
         ),
     )
+    if source is None and discussion_id is None:
+        from paperpath.services import research
+
+        research.tick(c, "learned", source="journal", label=f"Journal: {research.short(text)}",
+                      link={"to": "entry", "id": jid})  # fmt: skip
     return jid
 
 
@@ -494,6 +503,20 @@ def edit_entry(c: sqlite3.Connection, jid: str, body: str) -> None:
         "UPDATE journal_entries SET body_md = ?, updated_at = ? WHERE id = ?",
         (body.strip()[:50_000], _now(), jid),
     )
+    if body.strip():
+        from paperpath.services import research
+
+        e = c.execute(
+            "SELECT j.kind, j.source_json, x.title, j.experiment_id FROM journal_entries j "
+            "LEFT JOIN experiments x ON x.id = j.experiment_id WHERE j.id = ?",
+            (jid,),
+        ).fetchone()
+        if e[0] == "run":  # your note on a run: analysing an experiment
+            research.tick(c, "experiment", source="journal", label=f"{e[2] or 'Experiment'}: your notes on a run",
+                          link={"to": "experiment", "id": e[3]} if e[3] else None)  # fmt: skip
+        elif e[0] == "note" and e[1]:  # a saved agent answer you've now edited
+            research.tick(c, "learned", source="journal", label=f"Journal: {research.short(body)}",
+                          link={"to": "entry", "id": jid})  # fmt: skip
 
 
 def delete_entry(c: sqlite3.Connection, jid: str) -> None:

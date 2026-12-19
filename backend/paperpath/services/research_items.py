@@ -71,6 +71,11 @@ def create(
     )
     for pid in dict.fromkeys([*(paper_ids or []), *([source_paper_id] if source_paper_id else [])]):
         link_paper(c, iid, pid)
+    from paperpath.services import research
+
+    research.tick(c, "uncertainty" if kind == "question" else "next", source="Questions",
+                  label=f"{'Question' if kind == 'question' else 'Experiment idea'}: {research.short(text)}",
+                  link={"to": "item", "id": iid})  # fmt: skip
     return iid
 
 

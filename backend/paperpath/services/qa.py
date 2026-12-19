@@ -186,6 +186,12 @@ class QAService:
         conversation_id = thread[1] if thread else f"pop-{run_id}"
         if req.mode == "thread" and thread is None:
             thread_id, conversation_id = await self._new_thread(req, f, quote, review=review)
+        if req.question.strip() and req.pass_review is None:  # a question you asked: the research checklist
+            from paperpath.services import research
+
+            async with db.write() as c:
+                research.tick(c, "uncertainty", source="Ask", label=f"Asked: {research.short(req.question)}",
+                              link={"to": "paper", "id": req.paper_id})  # fmt: skip
 
         from pydantic_ai import CancellationToken
 

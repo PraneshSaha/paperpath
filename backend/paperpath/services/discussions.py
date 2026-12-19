@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.agents.deps import AgentCtx, DiscussionCtx, DiscussionDeps, DiscussionScope, Input
-from paperpath.services import agent_runs
+from paperpath.services import agent_runs, research
 from paperpath.services import agents as ag
 
 log = logging.getLogger(__name__)
@@ -569,6 +569,10 @@ class Discussions:
             )
             c.execute("UPDATE discussions SET updated_at = ? WHERE id = ?", (_now(), did))
             learner = turn(c, tid)
+            d = c.execute("SELECT title, kind FROM discussions WHERE id = ?", (did,)).fetchone()
+            research.tick(c, "uncertainty", source="debate" if d[1] == "socratic" else "discussion",
+                          label=f"Your turn in “{research.short(d[0], 60)}”",
+                          link={"to": "discussion", "id": did})  # fmt: skip
         self.rt.bus.publish("discussion.turn", discussion_id=did, turn=learner)
         return learner
 
@@ -858,9 +862,14 @@ def to_journal(
     if exp and c.execute("SELECT deleted_at FROM experiments WHERE id = ?", (exp,)).fetchone()[0]:
         exp = None
     try:
-        return ex.add_note(c, body, experiment_id=exp, discussion_id=did, source=source)
+        jid = ex.add_note(c, body, experiment_id=exp, discussion_id=did, source=source)
     except ex.ExperimentError as e:
         raise DiscussionError(str(e), e.status) from None
+    own = not turn_id or body.strip() != t["text"].strip()  # a summary you wrote up, or an answer you edited
+    if own:
+        research.tick(c, "learned", source="journal", label=f"Journal: {research.short(body)}",
+                      link={"to": "entry", "id": jid})  # fmt: skip
+    return jid
 
 
 def sweep_interrupted(c: sqlite3.Connection) -> int:

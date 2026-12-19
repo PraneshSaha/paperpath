@@ -933,6 +933,10 @@ class Manager:
     ) -> None:
         """The owner's hook when any run ends: a level's passing tests earn its points; an experiment keeps
         the run's outputs and gets a journal entry (docs/phases/M9a.md §9.2)."""
+        from paperpath.services import research
+
+        async with self.rt.db.write() as c:  # the research checklist (M10b): built / experiment
+            research.run_finished(c, self.home, owner_kind=owner.kind, owner_id=owner.id, run_id=rid)
         if owner.kind == "level" and kind == "tests" and r is not None:
             await self.award_if_passed(owner.id, r, rep)
         elif owner.kind == "experiment":

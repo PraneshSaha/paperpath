@@ -1,0 +1,214 @@
+# M9c: volumes — named folders you attach to any run or notebook
+
+The user's requests (2026-12-19), while reviewing M9b: "how do we ensure persistence of artifacts — model
+file, checkpoint, output etc — … synced to a local volume once run is done and … seamlessly continue from
+checkpoint — on both modal/runpod", then "I would want more general version where we will be able to
+select the existing local volume and reuse in new run". The user approved the outline ("looks good").
+
+Process: reviewed by Fable before any code (§R, 27 findings folded in); the Volumes page and the attach
+picker are an interactive mock the user approves first. Shared by runs (M9a) and notebook sessions (M9b);
+built after M9b-2a (the lease refactor).
+
+**Split** (§R 26):
+- **M9c-1** (meets the request): managed volumes; clone snapshots; attach read-only / read-write on Local,
+  SSH, RunPod and Modal; interval and final sync with the RunPod fixes (§R 1–4); Continue from; the
+  Volumes list.
+- **M9c-2**: linked folders (read-only), import, the remote-copies UI, Modal versions by sub-path.
+- **M9c-3 or dropped**: `outputs/` through the sync, datasets as volumes. Until then outputs work as today,
+  and the docs say "write big files to a volume".
+
+## c.0 What exists today (read from the code)
+- **Outputs**: the transfer skips files over 200 MB (`remote.py:568-569`, Modal `remote_runs.py:1165`), the
+  experiment keeps 200 MB in total (`experiments.py:30`, `:412-433`), and a pull is killed after 600 s
+  (`remote.py:570`). Then RunPod terminates the pod (no persistent disk, `runpod.py:10`) and Modal removes
+  the run folder from the Volume (`remote_runs.py:1196`). A 1 GB checkpoint is lost on both; a pod that
+  dies mid-run loses everything.
+- **No resume**: nothing passes a previous run's files to a new one.
+- **RunPod dead-man** (`runpod.py:82-100`): after `state.json` exists it exits once older than
+  `PP_GRACE_S` (600 s); with no wrapper alive it exits after 120 s + `IDLE_S` (900 s) without a heartbeat,
+  which is touched only around runs (`remote_runs.py:878-892`, `:1370`) — **not during `push_dataset` or
+  `install_env`** (an existing bug for long uploads, fixed here). The deadline is `min(timeout + SETUP_S,
+  budget / price)` (`runpod.py:171-172`) and only Modal clamps the run's own timeout below it
+  (`remote_runs.py:1054-1056`). `_end` swallows pull errors and then terminates (`:1439-1447`, `:1494`).
+- **Modal**: one Volume per install, mounted at `/pp/vol` (`modal_client.py:29`, `:256-262`); writes in a
+  sandbox reach the client only after commits (background, and at the end; M9a.md:41-42); `read()` loads a
+  whole file into memory (`:318`); `Adapter.create` takes one install Volume (`:179`, `:286`).
+- **Confirmations**: `EnvConfirm` is the package-install confirmation; `PaidConfirmDrawer` (in
+  `RunnerPicker.tsx`) is the paid one; Local and SSH runs start without a confirmation (`impl.py:977`).
+- **This Mac's rsync is openrsync** (protocol 29): `--partial`, `--partial-dir`, `--files-from`,
+  `--link-dest`, `--max-size`; no `--info=progress2`. Pods have rsync 3.x.
+
+## c.1 What a volume is (M9c-1: managed only)
+- A **named folder on this Mac** in `~/.paperpath/volumes/<id>/` (paths always derived from the id). Name:
+  `^[a-z][a-z0-9-]{0,39}$`, unique among live volumes; its env name `PP_VOL_<NAME>` (upper, `-`→`_`) is
+  unique too. Created empty, or from a run's outputs (copied, M9c-1; see c.4).
+- **Manifest**: regular files only (symlinks, devices skipped), each with path, size, mtime_ns, sha256
+  (re-hashed only when size or mtime changed); a file-count cap (100 000) and per-file cap (20 GB).
+- **Versions** (§R 5, 6): a version is a complete, immutable tree plus its manifest, made with **APFS clones**
+  (`cp -c`, probed at runtime; a full copy where clones aren't available). **Never hardlinks** between
+  anything writable and anything else. Kept per run: a **protected pre-run version** and **one version at
+  run end**; mid-run syncs go to a single in-progress staging tree, not new versions. Keep the last N run-end
+  versions (default 3); a version pinned by a live attachment or by "Continue from" is never pruned.
+- **Quota** (§R 8): default 40 GB of managed volumes (a pref), checked **at attach** with a warning, never by
+  refusing a sync back. Every sync checks `shutil.disk_usage` first and stops with a sentence before
+  filling the disk.
+
+## c.2 Attaching
+- Default attachments are saved on the experiment (`experiment_volumes`, like its machine) and shown on the
+  experiment page; the paid confirmation and Start kernel show them again with sizes for that machine.
+- Each attachment is **read-only** (a fixed version) or **read-write** (one writer per volume at a time; a
+  read-only attach of a volume with a live writer gets its last version).
+- **The contract is `PP_VOL_<NAME>`** (an absolute path on the target). On targets where it's possible, a
+  convenience link `volumes/<name>` is created *on the target*, never in the local run folder (`push_run`
+  would ship a Mac symlink). On Modal volumes mount at `/pp/v/<name>`, not inside the install Volume.
+- `PP_RESUME_FROM` is set by "Continue from" (c.5).
+
+## c.3 Moving data (one `VolumeSync` with a lease; per backend)
+| target | to the machine | back (read-write) |
+|---|---|---|
+| Local | read-write: the run works on a **clone** of the pre-run version, which becomes the run-end version (the managed folder is never written by the run); read-only: a clone of the version | — (already local) |
+| SSH | rsync by the manifest's file list into a per-target cache `volumes/<id>/`; read-write runs get a real copy (`cp -a --reflink=auto`); read-only runs a `chmod a-w` hardlink tree of the cache | the sync protocol below, while PaperPath is open |
+| RunPod | rsync straight into the run's folder (no cache), **in parallel with `install_env`**; disk sized from the attached bytes | the same |
+| Modal | the install Volume, `volumes/<id>/v<n>/`, uploaded once by diff against the Volume's real listing, mounted with `with_mount_options(sub_path=…, read_only=…)` (pending the spike's file-count check; else one Volume per volume) | pulled by streaming (`read_file_into_fileobj`) into staging |
+
+**The sync protocol** (§R 7, 24): a small remote helper lists regular files that have been quiet for 60 s
+**by the remote clock**, with size and mtime_ns; those are pulled with `rsync -rt --files-from` (never `-a`,
+never `--inplace`) into a local staging tree; the helper re-stats and any file that changed is dropped;
+every path is checked to resolve inside staging; files are hashed locally; the version is an atomic rename
+of staging. **Deletions**: the run-end version is exactly the remote listing (old versions keep their
+files), so rotating checkpoints don't grow the volume. Timeouts scale with size; transfers resume
+(`--partial-dir`). One live check of the flags against a pod's rsync 3.x.
+- **When**: every 10 minutes (a pref) while PaperPath is open, and at every end. SSH/RunPod sync only while
+  PaperPath is open — stated in the drawer.
+- **Checkpoints that are safe to take**: the template writes `name.tmp` then `os.replace`; directory
+  checkpoints get a `.complete` file last. Continue from picks only complete ones.
+
+**RunPod fixes** (§R 1–4, 16, 17):
+- A heartbeat task runs around **every** transfer (`install_env`, dataset and volume pushes), so long
+  uploads aren't killed by the idle limit (also fixes today's dataset bug).
+- The dead-man treats a `.syncing` marker or a fresh heartbeat as busy after the run ends, bounded by the
+  deadline; the drawer offers "keep the pod up to N min after the run so it can be collected (billed)".
+- **The reserve exists**: the wrapper's timeout = deadline − reserve − now; the budget stop fires at budget −
+  price × reserve; `plan_run(setup_s = SETUP_S + upload estimate + reserve)`; `estimate_for` takes the
+  attached volumes, in both the drawer and the acquire re-check. Upload estimates use a rate measured per
+  runner (a range until there is one).
+- **A failed final sync is not swallowed**: the attachment ends `synced | partial | failed`; with time left
+  it retries within the reserve and holds the pod; the run says what was lost and the age of the last
+  complete version. `billed_until` uses the real release time.
+- Disk: sized from attached bytes (×2 when copied); a CPU pod over its cap is refused with a sentence; SSH
+  checks free space (`probe`'s `free_kb`).
+
+**Modal** (§R 10–15): durable **up to the last commit** (not "as soon as written"); the pull home is a
+persisted per-attachment state resumed at boot, and the read-write lease is held until it's done. A version
+that exists on Modal but isn't downloaded yet is recorded as such, so Modal-to-Modal Continue from needs no
+transfer. Storage: the rate is checked on Modal's pricing page at build time and stored dated in
+`MODAL_RATES`; Volume data is shown on the Volumes page and before `remove_runner` deletes the token.
+FakeModal gains commit semantics (the client sees writes only after a commit; a kill drops uncommitted
+ones), `create(volumes=…)` and sub-path mounts. **The spike** (the user runs it, with M9b's): commit latency
+for a 3 GB file, behaviour at `terminate` and timeout, whether `sync` on the mount forces a commit, the
+Volume file-count limit.
+
+## c.4 Outputs (M9c-1)
+Unchanged except **Keep as a volume**: copies a run's `outputs/` into a new managed volume (a clone where
+possible). Outputs through the sync is M9c-3 or dropped (three copies of GBs otherwise).
+
+## c.5 Continue from a checkpoint
+A run that ended with a read-write volume offers **Continue from `<volume>` v<n>**: a new run of the same
+experiment with it attached read-write and `PP_RESUME_FROM` = the newest *complete* checkpoint
+(`*.pt|*.pth|*.ckpt|*.safetensors`, or a `checkpoint-*/` with `.complete`; the pattern is editable per
+experiment), else the volume root. The template `main.py` and a notebook snippet show save-to
+`PP_VOL_<NAME>` and resume-from `PP_RESUME_FROM`; the user's code decides.
+
+## c.6 Data model (`0019_volumes.sql`)
+- `volumes (id 'vol-'+12 hex, name, env_name, keep_versions, checkpoint_glob, created_at, archived_at)` with
+  partial unique indexes on `name` and `env_name` `WHERE archived_at IS NULL`.
+- `volume_versions (volume_id → CASCADE, n, files, bytes, state local|remote_only, run_id → impl_runs ON
+  DELETE SET NULL, session_id → notebook_sessions ON DELETE SET NULL, pinned, created_at, UNIQUE(volume_id, n))`.
+- `volume_attachments (id PK, run_id → impl_runs ON DELETE CASCADE, session_id → notebook_sessions ON
+  DELETE CASCADE, CHECK exactly one, volume_id → volumes RESTRICT, mount_name, mode ro|rw, version_in,
+  version_out, state active|syncing|released, sync_state synced|partial|failed, last_sync_at,
+  UNIQUE(run_id, volume_id), UNIQUE(session_id, volume_id))`, with a UNIQUE partial index on `(volume_id)
+  WHERE mode = 'rw' AND state != 'released'`.
+- `volume_caches (volume_id → CASCADE, runner_id → runners ON DELETE CASCADE, version, synced_at,
+  UNIQUE(volume_id, runner_id))` (SSH and Modal; RunPod has none). `experiment_volumes (experiment_id,
+  volume_id, mode)`. `experiments.SKIP_DIRS` gains `volumes`. Manifests live beside the versions.
+- **Lease lifecycle** (§R 19): the attachment's sync loop belongs to the lease, not to `follow`, so reattach
+  and sessions share it; states `active → syncing → released`, cleared in `Remote.finish`, the local run's
+  `finally`, session end, and a task after boot (not in `sweep_interrupted`'s transaction). A lock per
+  (target, volume) around cache pushes.
+
+## c.7 Screens (to mock)
+- **Volumes** (a tab in Runs): name, size, versions, last used by, where it's cached; New volume; a volume's
+  versions with the runs that made them, top-level files and sizes, keep N, checkpoint pattern.
+- **On the experiment**: attached volumes (ro/rw); the paid confirmation lists them with the bytes to send
+  for that machine ("on Modal already: nothing to upload" / "RunPod: 3.4 GB, about 6–15 min, billed"),
+  the reserve, and "keep the pod up after the run".
+- **On a run**: "Synced 4 min ago · gridpool-ckpts (staging, 3 files, 3.4 GB)", the run-end sync state;
+  **Continue from …**; **Keep outputs as a volume**.
+
+## c.8 Safety
+- **Names and paths**: volume ids `fullmatch` `vol-[0-9a-f]{12}` before any local or remote path is built;
+  names never reach a shell or a remote path. Pruning a version or removing a remote copy builds the path
+  from the validated literal, prints it, moves it aside, then deletes the single named path; never a
+  recursive delete of a computed path that could be empty (the user's standing `rm -rf` rule). FakeModal
+  keeps "never deletes recursively".
+- **Pulls are untrusted**: `-rt` only, `--files-from` list, staging, every path checked inside it, no
+  symlinks created locally; pushes go by the manifest's file list, so symlinks never leave.
+- **Linked folders (M9c-2)**: read-only only; resolved at link and every attach; refused for `/`, `$HOME`,
+  `~/.paperpath`, `~/.ssh`, `~/Library`, a symlink, or a path inside or containing another volume;
+  `st_dev`/`st_ino` re-checked at attach; the file-count cap applies.
+- **Money**: uploads, the reserve and "keep the pod up" are in the worst-case estimate; Modal storage is
+  shown; RunPod network volumes are not in M9c (the only design that survives a closed laptop without
+  re-uploads; stated in c.9).
+
+## c.9 Not in M9c
+Read-write linked folders; RunPod network volumes; sharing between installs; object storage; two writers;
+outputs through the sync and datasets as volumes (M9c-3 or dropped).
+
+## c.10 Tests and acceptance
+- **Unit**: manifest (incremental hashing, symlinks skipped, caps); clone versions — an in-place overwrite
+  (`open('wb')`) by a run leaves the pre-run version byte-identical; pruning never drops a pinned version;
+  the quiet-file listing and re-stat drop; a rotating-checkpoint run's run-end version has only the
+  latest files; Continue from skips a torn `checkpoint-*/` with no `.complete`; names and env names;
+  path checks on a malicious listing (`../`, symlinks).
+- **Integration**: Local; SSH over the sshd fixture (cache reused, second run sends nothing, interval sync,
+  final sync on Stop); RunPod with the real `DEADMAN` in `fake_runpod` (a final sync longer than the grace;
+  an upload longer than the idle limit; the reserve; a failed final sync reported with the right lease
+  state; a too-small disk refused; the estimate equal in the drawer and at acquire); Modal with FakeModal's
+  commit semantics (uncommitted writes lost on a kill; a restart mid-pull resumes; sub-path read-only mount);
+  Continue from → the new run sees the checkpoint.
+- **Headed**: `scripts/scenarios/m9c.sh` (create, attach, a run writing checkpoints, sync status, Continue
+  from, Keep outputs as a volume; 390 and 1280 px).
+- **Live** (the user runs them): the Modal spike items above; a RunPod and a Modal run that writes a
+  checkpoint, then Continue from it; the rsync flags against a pod.
+
+## c.11 Order of work
+1. Plan → Fable review → fold in (done). 2. Mock → the user approves. 3. After M9b-2a: M9c-1 backend
+(volumes, versions, Local + SSH) → commit; RunPod fixes + sync → commit; Modal (after the spike) →
+commit; UI → commit. 4. M9c-2. 5. Decide M9c-3.
+
+## §R Review log
+Fable, 2026-12-19, read-only. 27 findings; all accepted.
+1–4. RunPod: the dead-man kills the final sync and long uploads; no reserve; a failed sync swallowed then
+     terminated → `.syncing`, heartbeat around transfers, reserve clamps, sync states, real release time.
+5. Hardlinked versions corrupted by in-place writes → APFS clones / real copies; ro hardlinks `a-w`.
+6. Pruning drops the pre-run state in minutes → pre-run + run-end versions, staging mid-run, pins.
+7. Skip-recent too weak, verification undefined → remote quiet listing, staging, re-stat, local hash,
+   `.complete`, tmp + replace; no 30 s trigger.
+8. Deletions; quota refusing a sync → run-end version = remote listing; quota at attach; disk check.
+9. Read-write linked folders have no versions → read-only only.
+10. Modal durability overstated → "up to the last commit"; spike; FakeModal commits.
+11. One live Volume can't hold fixed versions → `v<n>/` sub-paths, mounted read-only.
+12. Nested mounts, adapter gaps → `/pp/v/<name>`, `PP_VOL_*` contract, `create(volumes=)`, `USES`.
+13. Whole-file reads → streaming into staging.
+14. Background pull races release → persisted sync state, lease held, remote-only versions.
+15. Storage cost and orphans → dated rate, shown, sweep lists `ppv-*`, `remove_runner` warns.
+16–17. Disk sizing; upload billed → sized disk, parallel with install, measured rate.
+18. openrsync → flags checked, no progress2, live check on a pod, size-scaled timeouts.
+19. Lease lifecycle → states, owner, lock per target, loop on the lease.
+20–21. Schema → FK'd attachments with a CHECK, partial unique indexes, derived paths, cascades,
+       `experiment_volumes`, SKIP_DIRS.
+22. Datasets entangled → out of M9c-1 (M9c-3 or dropped).
+23–25. Linked paths, untrusted pulls, names and deletions → c.8.
+26. Split → M9c-1 / 2 / 3.
+27. Missing tests → c.10.
