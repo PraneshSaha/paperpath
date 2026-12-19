@@ -120,3 +120,53 @@ def test_open_problems_stage(client, ai, settings):
     assert client.post(f"/api/paths/{pid}/extend", json={"kind": "frontier"}).status_code == 201
     assert client.post(f"/api/paths/{pid}/extend", json={"kind": "deeper", "ref": "99"}).status_code == 404
     wait_idle(client, timeout=60)
+
+
+def test_socratic_stop_ask_again_and_reply_after_a_stop(client, ai, settings):
+    """M10-1: Stop ends the opponent's turn without saving or counting it; Ask again re-runs it on the
+    learner's last message; a reply after a stop joins that message, so the opponent never misses it."""
+    p = build(client)
+    pid = p["id"]
+    client.post(f"/api/paths/{pid}/finalise")
+    wait_idle(client, timeout=60)
+    conn = open_connection(settings.db_path)
+    with conn:
+        conn.execute("UPDATE path_nodes SET status = 'done' WHERE path_id = ? AND is_on_spine = 1", (pid,))
+    conn.close()
+
+    def session() -> dict:
+        return client.get(f"/api/paths/{pid}/open-problems").json()["session"]
+
+    answer = (
+        "Please answer slowly. Small objects are still hard because downsampling loses detail, and detectors "
+        "break under domain shift when the camera changes."
+    )
+    sid = client.post(f"/api/paths/{pid}/open-problems/session", json={"answer": answer}).json()["session_id"]
+    wait_for(lambda: session()["running"], 10, 0.05)
+    time.sleep(0.6)  # some words are out
+    t0 = time.time()
+    assert client.post(f"/api/socratic/{sid}/stop").json()["stopped"] is True
+    s = wait_for(lambda: (x := session()) and not x["running"] and x, 10, 0.1)
+    assert time.time() - t0 < 3
+    assert s["turns"] == 0 and [t["who"] for t in s["transcript"]] == ["learner"]  # nothing kept, not counted
+    assert client.post(f"/api/socratic/{sid}/stop").json()["stopped"] is False  # nothing running
+
+    # a reply now joins the unanswered message; the opponent answers once
+    assert client.post(f"/api/socratic/{sid}/reply", json={"text": "Also: tiny datasets."}).status_code == 200
+    s = wait_for(lambda: (x := session())["turns"] == 1 and not x["running"] and x)
+    assert [t["who"] for t in s["transcript"]] == ["learner", "opponent"]
+    assert (
+        s["transcript"][0]["text"].startswith("Please answer slowly")
+        and "tiny datasets" in s["transcript"][0]["text"]
+    )
+
+    # Ask again is only for an unanswered message
+    assert client.post(f"/api/socratic/{sid}/again").status_code == 409
+    client.post(f"/api/socratic/{sid}/reply", json={"text": "Push back slowly on that, please."})
+    wait_for(lambda: session()["running"], 10, 0.05)
+    time.sleep(0.4)
+    client.post(f"/api/socratic/{sid}/stop")
+    wait_for(lambda: not session()["running"], 10, 0.1)
+    assert client.post(f"/api/socratic/{sid}/again").status_code == 200
+    s = wait_for(lambda: (x := session())["turns"] == 2 and not x["running"] and x)
+    assert [t["who"] for t in s["transcript"]] == ["learner", "opponent", "learner", "opponent"]

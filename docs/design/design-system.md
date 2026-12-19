@@ -83,7 +83,7 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `ProgressPill` | `ui/bits.tsx` | a running job: stage · percent with a thin bar (parse, download) |
 | `EmptyState` | `ui/bits.tsx` | first-run state: what this is, plus the one or two ways to start |
 | `Segmented` | `ui/bits.tsx` | a one-of-N filter or setting (library status, reader theme); buttons with `aria-pressed` |
-| `Markdown` | `ai/markdown.tsx` | model-written text: GFM + KaTeX math (`.md` styles). Never renders raw HTML; links open in a new tab with `noopener`. The renderer is a lazy chunk (plain text shows for the moment it loads); `preloadMarkdown()` warms it once asking is possible |
+| `Markdown` | `ai/markdown.tsx` | model-written text: GFM + KaTeX math (`.md` styles). Never renders raw HTML or loads an image (a model-written image shows as `[Image not loaded · host]`, a link); links open in a new tab with `noopener`. The renderer is a lazy chunk (plain text shows for the moment it loads); `preloadMarkdown()` warms it once asking is possible |
 | `StreamingText` | `ai/markdown.tsx` | an answer while it arrives: Markdown so far + an accent caret, "Thinking…" before the first word; `aria-busy` while streaming, announced once complete |
 | `RefChip` | `ai/refchip.tsx` | a "read this" chip under an answer (`section` / `paper` / `concept`). A button when it does something (a concept chip opens the concept card); otherwise an inert chip whose tooltip says why |
 | `StepLog` | `path/StepLog.tsx` | a background build's steps (`.steps`/`.step`): spinner, ok or error icon, bold numbered label, mono detail line; steps not reached yet are hidden; a `footer` for the next action (Review draft, Retry, Stop) |
@@ -177,7 +177,7 @@ Rules:
 - **Open problems** (`/paths/:id/open-problems`, 960px): breadcrumb to the path, h1, one sentence on
   the stage. Locked → an info `Callout` naming how many spine papers are left and the next one. Then
   the answer card (the question in 15px, a textarea, Start off until a few sentences are written), the
-  debate with a reply card (Reply, I'm done, "Turn n of at most 8"), the assessment card, and the
+  debate with a reply card (Reply, I'm done, "Turn n of at most 8"; Reply becomes Stop while the opponent writes, and Ask again shows when the last message is unanswered), the assessment card, and the
   sourced list ("What the papers say is open", one card per problem: statement, why it's hard, named
   in / attacked by, "you didn't raise this", Build a path for this problem).
 - **Runs** (`/runs`): `Page` with one spend badge per paid provider; one table (when, what: an exercise
@@ -311,6 +311,7 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-19 (M10-1)**: Markdown never loads model-written images; the Socratic debate gains Stop and Ask again (warn callout after a stop).
 - **2026-12-19 (M9a-4)**: `MachinePicker` (one component for the Start drawer, the Run card's Change, the paid confirmation and Compute's defaults); the confirmation gains the picker, a per-run limit for both providers, "stops after N min" when the limit buys less than the time limit, and "at most" wording for Modal.
 - **2026-12-18 (M9a-2)**
   - Added `PaperSearch` (shared library search; Questions' Link paper uses it), `StartExperimentDrawer`,

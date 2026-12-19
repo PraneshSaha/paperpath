@@ -76,6 +76,8 @@ export const openProblems = {
   start: (pathId: string, answer: string) => post<{ session_id: string }>(`/paths/${enc(pathId)}/open-problems/session`, { answer }),
   reply: (sid: string, text: string) => post<{ ok: boolean }>(`/socratic/${enc(sid)}/reply`, { text }),
   done: (sid: string) => post<{ ok: boolean }>(`/socratic/${enc(sid)}/done`),
+  stop: (sid: string) => post<{ stopped: boolean }>(`/socratic/${enc(sid)}/stop`),
+  again: (sid: string) => post<{ ok: boolean }>(`/socratic/${enc(sid)}/again`),
   extend: (pathId: string, kind: ExtendKind, ref?: string) =>
     post<{ id: string; job_id: string; topic: string }>(`/paths/${enc(pathId)}/extend`, { kind, ref }),
 };
@@ -87,26 +89,38 @@ export function useStage(pathId: string) {
   return q;
 }
 
-/** The opponent's reply as it streams in (cleared when the turn ends). */
+/** The opponent's reply as it streams in (cleared when the turn ends), and whether the learner stopped it. */
 export function useOpponentStream(sessionId: string | null) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [stopped, setStopped] = useState(false);
   useSSE(
     (e: BusEvent) => {
-      const d = e as BusEvent & { session_id?: string; text?: string; message?: string };
+      const d = e as BusEvent & { session_id?: string; text?: string; message?: string; cancelled?: boolean };
       if (!sessionId || d.session_id !== sessionId) return;
       if (e.type === "socratic.delta") {
         setError(null);
+        setStopped(false);
         setText((t) => t + (d.text ?? ""));
-      } else if (e.type === "socratic.done") setText("");
-      else if (e.type === "socratic.error") {
+      } else if (e.type === "socratic.done") {
+        setText("");
+        setStopped(Boolean(d.cancelled));
+      } else if (e.type === "socratic.error") {
         setText("");
         setError(d.message ?? "Something went wrong.");
       }
     },
     ["socratic.delta", "socratic.done", "socratic.error"],
   );
-  return { text, error, clearError: () => setError(null) };
+  return {
+    text,
+    error,
+    stopped,
+    clearError: () => {
+      setError(null);
+      setStopped(false);
+    },
+  };
 }
 
 export const RUBRIC: { key: "coverage" | "depth" | "evidence" | "calibration" | "originality"; label: string }[] = [

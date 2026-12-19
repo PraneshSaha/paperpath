@@ -94,7 +94,7 @@ class CheckIn(BaseModel):
 @router.post("/review/{card_id}/check")
 async def check(card_id: str, body: CheckIn, db: DB, rt: RT) -> dict[str, Any]:
     """Reveal the back, grade the answer (agent for free text) and suggest a rating."""
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     with db.read() as c:
         card = fsrs.get(c, card_id)

@@ -19,14 +19,13 @@ import json
 import logging
 import re
 import sqlite3
-import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from paperpath.agents.deps import DebateCtx, Input, OpenProblemsDeps, PathCtx, SocraticDeps
-from paperpath.services import paper_text, streak
+from paperpath.services import agent_runs, paper_text, streak
 
 log = logging.getLogger(__name__)
 
@@ -277,12 +276,21 @@ def _papers_ctx(c: sqlite3.Connection, path_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _pending_input(transcript: list[dict[str, Any]]) -> dict[str, str]:
+    """The opponent's input for the learner's last message: the first one is the answer (papers go with
+    it), later ones are replies."""
+    learner = [t for t in transcript if t["who"] == "learner"]
+    key = "answer" if len(learner) == 1 and len(transcript) == 1 else "reply"
+    return {key: transcript[-1]["text"]}
+
+
 class Socratic:
     """Runs opponent turns in the background and streams them on the bus (one per session at a time)."""
 
     def __init__(self, rt: Any) -> None:
         self.rt = rt
         self.tasks: dict[str, asyncio.Task[Any]] = {}
+        self.tokens: dict[str, Any] = {}  # the live opponent turn's CancellationToken, per session
 
     def running(self) -> set[str]:
         return {k for k, t in self.tasks.items() if not t.done()}
@@ -330,14 +338,44 @@ class Socratic:
             raise OPError("This session is over.")
         if sid in self.running():
             raise OPError("Wait for the opponent to finish.")
+        tr = list(s["transcript"])
+        if tr and tr[-1]["who"] == "learner":  # the opponent never answered it (stopped or failed): join them
+            tr[-1] = {"who": "learner", "text": tr[-1]["text"] + "\n\n" + text}
+        else:
+            tr.append({"who": "learner", "text": text})
         async with self.rt.db.write() as c:
-            c.execute(
-                "UPDATE socratic_sessions SET transcript_json = ? WHERE id = ?",
-                (json.dumps([*s["transcript"], {"who": "learner", "text": text}]), sid),
-            )
-        self._turn(sid, {"reply": text})
+            c.execute("UPDATE socratic_sessions SET transcript_json = ? WHERE id = ?", (json.dumps(tr), sid))
+        self._turn(sid, _pending_input(tr))
+
+    async def again(self, sid: str) -> None:
+        """Ask again: re-run the opponent on the learner's last message (after a Stop or a failure)."""
+        with self.rt.db.read() as c:
+            s = _session(c, sid)
+        if s["status"] != "debating":
+            raise OPError("This session is over.")
+        if sid in self.running():
+            raise OPError("Wait for the opponent to finish.")
+        if not s["transcript"] or s["transcript"][-1]["who"] != "learner":
+            raise OPError("The opponent has already answered. Reply to go on.")
+        self._turn(sid, _pending_input(s["transcript"]))
+
+    async def stop(self, sid: str) -> bool:
+        """Stop the opponent's turn. Nothing of it is kept and it doesn't count; Ask again re-runs it."""
+        task = self.tasks.get(sid)
+        tok = self.tokens.get(sid)
+        if task is None or task.done() or tok is None:
+            return False
+        await agent_runs.cancel(tok, task)
+        return True
+
+    async def stop_all(self) -> None:
+        for sid in list(self.running()):
+            await self.stop(sid)
 
     def _turn(self, sid: str, inp: dict[str, str]) -> None:
+        from pydantic_ai import CancellationToken
+
+        self.tokens[sid] = CancellationToken()  # before the task starts, so an early Stop still reaches it
         self.tasks[sid] = asyncio.create_task(self._run_turn(sid, inp), name=sid)
 
     async def _run_turn(self, sid: str, inp: dict[str, str]) -> None:
@@ -355,36 +393,18 @@ class Socratic:
             input=Input(answer=inp.get("answer", ""), reply=inp.get("reply", ""), papers=papers,  # type: ignore[call-arg]
                         problems=[{"n": x["n"], "statement": x["statement"], "why_hard": x["why_hard"]} for x in hidden]),
         )  # fmt: skip
-        pending: list[str] = []
-        last = [time.perf_counter()]
-        text = [""]
-
-        def flush() -> None:
-            if pending:
-                bus.publish("socratic.delta", session_id=sid, text="".join(pending))
-                pending.clear()
-            last[0] = time.perf_counter()
-
-        async def on_events(_ctx: Any, events: Any) -> None:
-            from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
-
-            async for ev in events:
-                piece = ""
-                if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                    piece = ev.part.content
-                elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
-                    piece = ev.delta.content_delta
-                if piece:
-                    text[0] += piece
-                    pending.append(piece)
-                    if time.perf_counter() - last[0] >= 0.05:
-                        flush()
-            flush()
-
+        stream = agent_runs.TextStream(bus, "socratic.delta", session_id=sid)
+        flush = stream.flush
+        token = self.tokens[sid]
         try:
-            fr = await self.rt.factory.run(
-                "socratic", deps, conversation_id=s["conversation_id"], event_stream_handler=on_events
-            )
+            async with agent_runs.slots(self.rt):
+                fr = await self.rt.factory.run(
+                    "socratic",
+                    deps,
+                    conversation_id=s["conversation_id"],
+                    event_stream_handler=stream,
+                    cancellation_token=token,
+                )
             flush()
             out = str(fr.output).strip()
             async with db.write() as c:
@@ -400,9 +420,20 @@ class Socratic:
             )
             if closing:
                 await self._assess(sid)
-        except Exception as e:
-            from paperpath.services.qa import error_message
+        except (Exception, asyncio.CancelledError) as e:
+            from paperpath.services.agent_runs import error_message
 
+            if agent_runs.is_cancelled(e):  # Stop: the turn isn't saved; the learner's message waits
+                flush()
+                bus.publish(
+                    "socratic.done",
+                    session_id=sid,
+                    turn=s["turns"],
+                    text="",
+                    status="debating",
+                    cancelled=True,
+                )
+                return
             log.warning("socratic turn %s failed", sid, exc_info=True)
             flush()
             bus.publish(
@@ -410,6 +441,8 @@ class Socratic:
                 session_id=sid,
                 message=str(e) if isinstance(e, OPError) else error_message(e),
             )
+        finally:
+            self.tokens.pop(sid, None)
 
     async def done(self, sid: str) -> None:
         """I'm done: straight to the assessment."""
@@ -437,7 +470,7 @@ class Socratic:
         try:
             out = (await self.rt.factory.run("socratic_assess", deps)).output
         except Exception as e:
-            from paperpath.services.qa import error_message
+            from paperpath.services.agent_runs import error_message
 
             async with db.write() as c:
                 c.execute("UPDATE socratic_sessions SET status = 'debating' WHERE id = ?", (sid,))

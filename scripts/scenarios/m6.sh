@@ -300,8 +300,17 @@ Q)  # the open-problems stage
   waitJs 30 'qa("[data-testid=turn-opponent]").length===1'
   check Q4 "the opponent answers with one pointed challenge (streamed in), and the sourced list stays hidden" '
     const o=qa("[data-testid=turn-opponent]"); return [o.length===1 && /\?/.test(o[0].innerText) && !q("[data-testid=op-reveal]"), norm(o[0]?.innerText).slice(0,160)];'
-  fill '[data-testid=op-reply]' "FPN's finest level still has a stride of 4, so a tiny object covers a pixel or two there, because the backbone downsampled it before the pyramid was built."
-  click '[data-testid=op-send]'; waitJs 30 'qa("[data-testid=turn-opponent]").length===2'
+  # M10-1: Stop while the opponent writes ("slowly" makes the dev model write slowly), then Ask again
+  fill '[data-testid=op-reply]' "FPN's finest level still has a stride of 4, so a tiny object covers a pixel or two there, because the backbone downsampled it before the pyramid was built. Answer slowly."
+  click '[data-testid=op-send]'; waitJs 20 'q("[data-testid=turn-streaming]") && q("[data-testid=op-stop]")'
+  shot Q4b-writing
+  click '[data-testid=op-stop]'; waitJs 10 'q("[data-testid=op-stopped]")'
+  shot Q4b-stopped
+  check Q4b "Stop while the opponent writes: the turn is dropped, not counted, and Ask again is offered" '
+    return [qa("[data-testid=turn-opponent]").length===1 && !q("[data-testid=turn-streaming]") && !!q("[data-testid=op-again]") && !!q("[data-testid=op-send]") && /Turn 1 of at most 8/.test(document.body.innerText), norm(txt("[data-testid=op-stopped]"))];'
+  click '[data-testid=op-again]'; waitJs 60 'qa("[data-testid=turn-opponent]").length===2'
+  check Q4c "Ask again: the opponent answers the same message; the stop notice is gone" '
+    return [qa("[data-testid=turn-opponent]").length===2 && qa("[data-testid=turn-me]").length===2 && !q("[data-testid=op-stopped]") && !q("[data-testid=op-again]"), norm(qa("[data-testid=turn-opponent]")[1]?.innerText).slice(0,120)];'
   fill '[data-testid=op-reply]' "Probably the domain-shift one gets worse: 50 images can't re-fit the features, though I think fine-tuning only the head would help a bit."
   click '[data-testid=op-send]'; waitJs 30 'qa("[data-testid=turn-opponent]").length===3'
   check Q5 "three turns each way, in order, with the turn count" '
@@ -333,7 +342,7 @@ X)  # Extend…
   go "/paths/$(PATHID)"; sleep 2
   click '[data-testid=extend]'; sleep 0.6
   check X3 "the parent lists its extension, and Extend offers fresh papers, a deeper stage, a weak concept and an open problem" '
-    const items=qa("[role=menuitem]").map(b=>norm(b.innerText)); return [items.length===4 && /Extensions:/.test(txt("[data-testid=lineage]")), items.join(" | ")];'
+    const items=qa("[role=menuitem]").map(b=>norm(b.innerText)); const has=(re)=>items.some(i=>re.test(i)); return [has(/^Fresh papers/) && has(/^Go deeper on a stage/) && has(/^A concept you.re weak on/) && has(/^From an open problem/) && /Extensions:/.test(txt("[data-testid=lineage]")), items.join(" | ")];'
   shot X3-extend-menu
   js 'btnByText("Go deeper on a stage…").click(); return "ok";' >/dev/null; sleep 0.8
   js 'q("[data-testid=extend-pick] button").click(); return "ok";' >/dev/null; sleep 3

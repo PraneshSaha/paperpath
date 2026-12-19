@@ -23,6 +23,9 @@ export function Markdown({ children, className }: { children: string; className?
         rehypePlugins={rehype}
         skipHtml
         components={{
+          // a model-written image is never fetched: its URL could carry what the model read (your journal,
+          // a paper) to another site (docs/phases/M10.md §10.1, Fable 2). It shows as a link instead.
+          img: ({ src, alt }) => <BlockedImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} />,
           a: ({ href, children: c }) =>
             href && /^\/(?!\/)/.test(href) ? (
               <AppLink href={href}>{c}</AppLink>
@@ -56,3 +59,22 @@ function AppLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 export default Markdown;
+
+function BlockedImage({ src, alt }: { src: string; alt: string }) {
+  let host = "";
+  try {
+    host = new URL(src).host;
+  } catch {
+    host = "";
+  }
+  const label = `Image not loaded${alt ? `: ${alt}` : ""}`;
+  return host ? (
+    <a className="md-img-blocked" href={src} target="_blank" rel="noopener noreferrer" title={src} data-testid="md-img-blocked">
+      [{label} · {host}]
+    </a>
+  ) : (
+    <span className="md-img-blocked" data-testid="md-img-blocked">
+      [{label}]
+    </span>
+  );
+}

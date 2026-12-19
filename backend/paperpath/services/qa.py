@@ -29,15 +29,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from paperpath.agents.deps import Anchor, PaperCtx, QARunState, ReaderQADeps, ReviewCtx
-from paperpath.services import paper_text
+from paperpath.services import agent_runs, paper_text
+from paperpath.services.agent_runs import error_message
 
 log = logging.getLogger(__name__)
 
 AGENT = "reader_qa"
 SCOPE = "thread"
-MAX_RUNS = 4
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
-FLUSH_S = 0.05
 POPOVER_TTL = timedelta(days=1)
 
 
@@ -88,52 +87,12 @@ class _Run:
     agent_run_id: str | None = None
 
 
-# ---- errors ---------------------------------------------------------------------------------------
-def error_message(e: BaseException) -> str:
-    """Plain sentence for anything a run can fail with."""
-    from pydantic_ai.exceptions import (
-        ModelHTTPError,
-        OutputTokenLimitExceeded,
-        UnexpectedModelBehavior,
-        UsageLimitExceeded,
-    )
-
-    from paperpath.llm.registry import ProviderError
-
-    if isinstance(e, ProviderError):
-        return str(e)
-    if isinstance(e, UsageLimitExceeded):
-        return "This question needed more steps than allowed. Try a narrower question."
-    if isinstance(e, ModelHTTPError):
-        if e.status_code in (401, 403):
-            return "The AI provider refused the request. Check its API key in Preferences → AI providers."
-        if e.status_code == 429:
-            return "The AI provider is limiting requests right now. Try again in a minute."
-        if e.status_code >= 500:
-            return "The AI provider is having trouble right now. Try again shortly."
-        return (
-            "The AI provider couldn't handle this request. Try again, or pick another model in Preferences."
-        )
-    if isinstance(e, TimeoutError | asyncio.TimeoutError):
-        return "The AI provider took too long to answer. Try again."
-    if isinstance(e, ConnectionError | OSError) or type(e).__module__.startswith("httpx"):
-        return "Couldn't reach the AI provider. Is it running? (For Ollama, start it with `ollama serve`.)"
-    if isinstance(e, OutputTokenLimitExceeded):  # before its parent, UnexpectedModelBehavior
-        return (
-            "The model ran out of room before it finished answering. Try again, or ask a narrower question."
-        )
-    if isinstance(e, UnexpectedModelBehavior):
-        return "The model gave an answer PaperPath couldn't use. Try again, or pick another model in Preferences."
-    return "Something went wrong while answering. The details are in PaperPath's log."
-
-
 # ---- service --------------------------------------------------------------------------------------
 class QAService:
     def __init__(self, rt: Any) -> None:
         self.rt = rt
         self.runs: dict[str, _Run] = {}
         self.finished: OrderedDict[str, _Run] = OrderedDict()  # recent popovers, for Continue in thread
-        self.slots = asyncio.Semaphore(MAX_RUNS)
 
     # -- availability ---------------------------------------------------------------------------
     def availability(self) -> dict[str, Any]:
@@ -375,40 +334,22 @@ class QAService:
 
         bus = self.rt.bus
         t0 = time.perf_counter()
-        pending: list[str] = []
-        last = [time.perf_counter()]
 
-        def flush() -> None:
-            if pending:
-                bus.publish("qa.delta", run_id=run.run_id, text="".join(pending))
-                pending.clear()
-            last[0] = time.perf_counter()
+        def piece(p: str) -> None:
+            run.text += p
 
-        async def on_events(_ctx: Any, events: Any) -> None:
-            from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
-
-            async for ev in events:
-                piece = ""
-                if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                    piece = ev.part.content
-                elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
-                    piece = ev.delta.content_delta
-                if piece:
-                    run.text += piece
-                    pending.append(piece)
-                    if time.perf_counter() - last[0] >= FLUSH_S:
-                        flush()
-            flush()
+        stream = agent_runs.TextStream(bus, "qa.delta", on_piece=piece, run_id=run.run_id)
+        flush = stream.flush
 
         try:
-            async with self.slots:
+            async with agent_runs.slots(self.rt):
                 fr = await self.rt.factory.run(
                     AGENT,
                     deps,
                     conversation_id=run.conversation_id,
                     run_id=run.run_id,  # agent_runs.id = the id the UI and qa.* events use
                     attachments=attachments,
-                    event_stream_handler=on_events,
+                    event_stream_handler=stream,
                     cancellation_token=run.token,
                 )
             flush()
@@ -477,15 +418,7 @@ class QAService:
         run = self.runs.get(run_id)
         if run is None:
             return False
-        run.token.cancel()
-        task = run.task
-        if task is not None:
-            try:  # a subprocess provider may not see the token until its next event: cancel the task too
-                await asyncio.wait_for(asyncio.shield(task), timeout=2)
-            except TimeoutError:
-                task.cancel()
-            except BaseException:
-                pass
+        await agent_runs.cancel(run.token, run.task)
         return True
 
     async def to_thread(self, run_id: str) -> str:

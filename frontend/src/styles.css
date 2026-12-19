@@ -115,6 +115,7 @@
 
 /* ---- AI answers (M2): model-written Markdown, the streaming caret, thread pins ---- */
 .md { font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.md-img-blocked { color: var(--muted); font-size: 12.5px; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 0.6em; }

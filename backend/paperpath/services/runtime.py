@@ -87,6 +87,8 @@ class Runtime:
         if qa_svc is not None:
             for run_id in list(qa_svc.runs):
                 await qa_svc.cancel(run_id)
+        if "socratic" in self.parts:
+            await self.parts["socratic"].stop_all()
         if "impl" in self.parts:
             await self.parts["impl"].shutdown()
         if "tensorboard" in self.parts:

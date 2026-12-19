@@ -153,8 +153,18 @@ function Debate({ st, s, onAgain }: { st: Stage; s: Session; onAgain: () => void
     },
   });
   const done = useMutation({ mutationFn: () => openProblems.done(s.id), onSuccess: refresh });
-  const thinking = s.status === "debating" && (s.running || send.isPending || Boolean(live.text)) && !live.error;
-  const awaitingOpponent = s.status === "debating" && s.transcript.at(-1)?.who === "learner";
+  const stop = useMutation({ mutationFn: () => openProblems.stop(s.id), onSuccess: refresh });
+  const again = useMutation({
+    mutationFn: () => openProblems.again(s.id),
+    onSuccess: () => {
+      live.clearError();
+      refresh();
+    },
+  });
+  const thinking =
+    s.status === "debating" && (s.running || send.isPending || again.isPending || Boolean(live.text)) && !live.error && !live.stopped;
+  // the learner's last message has no answer: the opponent was stopped, failed, or PaperPath closed mid-turn
+  const unanswered = s.status === "debating" && s.transcript.at(-1)?.who === "learner" && !thinking;
   useEffect(() => {
     // a block body: newer browsers return a promise from scrollIntoView, which must not become the cleanup
     end.current?.scrollIntoView({ block: "nearest" });
@@ -185,6 +195,11 @@ function Debate({ st, s, onAgain }: { st: Stage; s: Session; onAgain: () => void
           {live.error}
         </Callout>
       )}
+      {live.stopped && !live.error && (
+        <div data-testid="op-stopped">
+          <Callout tone="warn">You stopped the opponent. That turn wasn't saved and doesn't count. Ask again, or add to your reply.</Callout>
+        </div>
+      )}
 
       {s.status === "debating" && (
         <Card>
@@ -200,11 +215,22 @@ function Debate({ st, s, onAgain }: { st: Stage; s: Session; onAgain: () => void
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && reply.trim() && !thinking) send.mutate();
             }}
           />
-          <ErrorText error={send.error ?? done.error} />
+          <ErrorText error={send.error ?? done.error ?? again.error ?? stop.error} />
           <Toolbar>
-            <Button variant="primary" onClick={() => send.mutate()} disabled={!reply.trim() || thinking || awaitingOpponent && !live.error} data-testid="op-send">
-              Reply
-            </Button>
+            {thinking ? (
+              <Button variant="primary" onClick={() => stop.mutate()} disabled={stop.isPending} data-testid="op-stop">
+                Stop
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={() => send.mutate()} disabled={!reply.trim()} data-testid="op-send">
+                Reply
+              </Button>
+            )}
+            {unanswered && (
+              <Button onClick={() => again.mutate()} disabled={again.isPending} data-testid="op-again">
+                Ask again
+              </Button>
+            )}
             <Button onClick={() => done.mutate()} disabled={!canEnd || thinking || done.isPending} title={canEnd ? undefined : "Answer at least once first"} data-testid="op-done">
               I'm done
             </Button>

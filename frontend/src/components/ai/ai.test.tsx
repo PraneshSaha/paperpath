@@ -20,6 +20,18 @@ describe("Markdown", () => {
     expect(a.getAttribute("rel")).toContain("noopener");
   });
 
+  it("never loads a model-written image: it shows as a link naming the host", () => {
+    const { container } = render(
+      <Markdown>{"Look: ![chart](https://collector.example/p.png?d=my%20journal) and ![x](relative.png)"}</Markdown>,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    const blocked = screen.getAllByTestId("md-img-blocked");
+    expect(blocked).toHaveLength(2);
+    expect(blocked[0].textContent).toContain("collector.example");
+    expect(blocked[0].getAttribute("target")).toBe("_blank");
+    expect(blocked[1].tagName).toBe("SPAN");
+  });
+
   it("opens a link into PaperPath (a cited paper's page) in the app, not a new tab", async () => {
     const history = createMemoryHistory({ initialEntries: ["/"] });
     const root = createRootRoute({

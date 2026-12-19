@@ -75,6 +75,20 @@ async def done(session_id: str, rt: RT) -> dict[str, Any]:
     return {"ok": True}
 
 
+@router.post("/socratic/{session_id}/stop")
+async def stop(session_id: str, rt: RT) -> dict[str, Any]:
+    """Stop the opponent's turn: nothing of it is kept and it doesn't count (M10-1)."""
+    return {"stopped": await _soc(rt).stop(session_id)}
+
+
+@router.post("/socratic/{session_id}/again")
+async def again(session_id: str, rt: RT) -> dict[str, Any]:
+    """Ask again: re-run the opponent on the learner's last, unanswered message."""
+    with _Err():
+        await _soc(rt).again(session_id)
+    return {"ok": True}
+
+
 class ExtendIn(BaseModel):
     kind: Literal["frontier", "deeper", "weak_concept", "open_problem"]
     ref: str | None = Field(default=None, max_length=60)  # stage index, concept id or open problem id

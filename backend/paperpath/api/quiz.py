@@ -102,7 +102,7 @@ class SubmitIn(BaseModel):
 
 @router.post("/quiz/{quiz_id}/submit")
 async def submit(quiz_id: str, body: SubmitIn, db: DB, rt: RT) -> dict[str, Any]:
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     try:
         out = await svc.submit(db, quiz_id, body.answers, _run_agent(rt))

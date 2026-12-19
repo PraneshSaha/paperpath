@@ -164,7 +164,7 @@ async def set_timeout(level_id: str, body: TimeoutIn, rt: RT) -> dict[str, Any]:
 
 
 async def _agent_call(fn: Any) -> dict[str, Any]:
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     try:
         out: dict[str, Any] = await fn

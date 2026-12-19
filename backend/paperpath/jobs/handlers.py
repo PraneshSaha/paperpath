@@ -206,7 +206,7 @@ async def path_regenerate_stage(ctx: JobContext) -> dict[str, Any]:
 async def quiz_gen(ctx: JobContext) -> dict[str, Any]:
     """Write an end-of-paper quiz (M4). A failure is saved on the quiz as a sentence, with Retry."""
     from paperpath.services import quiz as qsvc
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     quiz_id = str(ctx.payload["quiz_id"])
     rt = ctx.runtime
@@ -234,7 +234,7 @@ async def impl_author(ctx: JobContext) -> dict[str, Any]:
     from pathlib import Path
 
     from paperpath.services import impl
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     level_id = str(ctx.payload["level_id"])
     rt = ctx.runtime
@@ -263,7 +263,7 @@ async def impl_author(ctx: JobContext) -> dict[str, Any]:
 async def open_problems(ctx: JobContext) -> dict[str, Any]:
     """Build step 9 (M6): the sourced open problems of a finalised path, hidden until the Socratic stage."""
     from paperpath.services import open_problems as op
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     path_id = str(ctx.payload["path_id"])
     rt = ctx.runtime
@@ -291,7 +291,7 @@ async def open_problems(ctx: JobContext) -> dict[str, Any]:
 async def pass_dimensions(ctx: JobContext) -> dict[str, Any]:
     """Propose pass 2's dimensions for a path (M7): the first set, or "Propose more" as suggestions."""
     from paperpath.services import passes
-    from paperpath.services.qa import error_message
+    from paperpath.services.agent_runs import error_message
 
     path_id = str(ctx.payload["path_id"])
     rt = ctx.runtime
