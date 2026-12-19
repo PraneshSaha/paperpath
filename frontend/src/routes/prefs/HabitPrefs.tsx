@@ -79,6 +79,20 @@ export function HabitPrefs() {
         </dl>
       </Card>
 
+      <Card role="region" aria-labelledby="rd-pref-h">
+        <CardHeader title={<h2 id="rd-pref-h">Research checklist</h2>} />
+        <CheckboxField
+          label="Show the research day checklist on Today"
+          checked={draft.research_checklist}
+          onChange={(v) => set({ research_checklist: v })}
+        />
+        <p className="text-[13px] text-muted">
+          Five research habits, ticked by what you do in PaperPath (runs, the journal, discussions, Questions); 3 points each, up to
+          15 a day. They count toward the day's goal but don't raise it. Off hides the card and stops new research points; past days
+          keep theirs.
+        </p>
+      </Card>
+
       <Card role="region" aria-labelledby="quiz-h">
         <CardHeader title={<h2 id="quiz-h">Paper quizzes</h2>} />
         <div className="flex flex-wrap items-center gap-2 text-[13px]">

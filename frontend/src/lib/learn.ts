@@ -206,6 +206,32 @@ export interface Today {
     quizzes: { node_id: string; path_id: string; title: string; status: QuizStatus; quiz_id: string }[];
     retakes: { node_id: string; path_id: string; title: string; status: string }[];
   };
+  research: ResearchDay;
+}
+
+/** The research day checklist (docs/phases/M10b.md): ticked only by work done in the app. */
+export type ResearchItemId = "built" | "uncertainty" | "experiment" | "learned" | "next";
+export interface ResearchLink {
+  to: "experiment" | "level" | "discussion" | "item" | "entry" | "paper" | "path";
+  id: string | number;
+}
+export interface ResearchItem {
+  id: ResearchItemId;
+  label: string;
+  ticked: boolean;
+  source: string | null;
+  text: string | null;
+  link: ResearchLink | null;
+  at: string | null;
+  writable: boolean;
+}
+export interface ResearchDay {
+  on: boolean;
+  done: number;
+  points: number;
+  max: number;
+  items: ResearchItem[];
+  experiment: { id: string; title: string } | null;
 }
 
 export interface HabitSettings {
@@ -215,12 +241,15 @@ export interface HabitSettings {
   require_quiz_pass: boolean;
   reminder_enabled: boolean;
   reminder_time: string;
+  research_checklist: boolean;
 }
 
 export const habit = {
   today: () => get<Today>("/today"),
   settings: () => get<HabitSettings>("/settings/habit"),
   save: (s: HabitSettings) => put<HabitSettings>("/settings/habit", s),
+  writeResearch: (item: ResearchItemId, text: string) =>
+    post<{ id: string; research: ResearchDay }>(`/today/research/${item}`, { text }),
 };
 
 const HABIT_EVENTS = ["habit.changed", "review.changed", "quiz.changed", "path.changed", "path.status"] as const;
