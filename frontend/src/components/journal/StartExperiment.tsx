@@ -18,10 +18,22 @@ import { ErrorText, Field } from "../ui/field";
 import { QueryState } from "../ui/state";
 import { Toolbar } from "../ui/toolbar";
 
-export function StartExperimentDrawer({ open, itemId, onClose }: { open: boolean; itemId?: string | null; onClose: () => void }) {
+/** `prefill` (a discussion turn, M10): the title and hypothesis to start from; never a command or files. */
+export function StartExperimentDrawer({
+  open,
+  itemId,
+  onClose,
+  prefill,
+}: {
+  open: boolean;
+  itemId?: string | null;
+  onClose: () => void;
+  prefill?: { title: string; hypothesis: string; papers: PaperBrief[]; from?: string };
+}) {
+  const description = itemId ? "From your experiment idea. Everything here can be changed later." : prefill?.from ? `From ${prefill.from}. Everything here can be changed later.` : "A folder you edit and run, with its own journal.";
   return (
-    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title="Start an experiment" description={itemId ? "From your experiment idea. Everything here can be changed later." : "A folder you edit and run, with its own journal."}>
-      {open && (itemId ? <FromIdea key={itemId} itemId={itemId} onClose={onClose} /> : <ExperimentForm onClose={onClose} />)}
+    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title="Start an experiment" description={description}>
+      {open && (itemId ? <FromIdea key={itemId} itemId={itemId} onClose={onClose} /> : <ExperimentForm onClose={onClose} title={prefill?.title} hypothesis={prefill?.hypothesis} papers={prefill?.papers} />)}
     </Drawer>
   );
 }

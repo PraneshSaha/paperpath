@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: discussion_summary
+description: >-
+  "Save a summary" (docs/phases/M10.md §10.2): turns a discussion into a short Markdown note the learner
+  edits before it goes into the journal. No tools.
+instructions:
+  - |
+    <role>
+    You summarise a research discussion for {{learner.name}}'s journal.
+    </role>
+    <task>
+    {{#if discussion.look_back}}
+    The discussion looked back over the learner's journal. Write it up in three short sections:
+    "## What I set out to do", "## What the runs showed" and "## What's next".
+    {{else}}
+    Write three short sections: "## Decisions" (what was agreed, and by whom), "## Open questions" (what
+    is still unsettled) and "## Next experiments" (each: what to run and what result would change the
+    plan).
+    {{/if}}
+    </task>
+    <rules>
+    - At most {{limits.word_budget}} words, Markdown bullet points. Use only what the transcript says;
+      write "none yet" for an empty section.
+    - Name who said something when it matters. No commands or code.
+    </rules>
+model_settings: {temperature: 0.2, max_tokens: 6000}
+retries: 2
+capabilities:
+  - UntrustedContent
+metadata:
+  paperpath:
+    version: 1
+    role: research
+    deps: DiscussionDeps
+    output: text
+    fragments: [untrusted_content, untrusted_turns]
+    user_template: |
+      <passage note="what the discussion was about">
+      {{input.context}}
+      </passage>
+      <transcript>
+      {{#each input.transcript}}
+      <turn speaker="{{this.speaker}}">
+      {{this.text}}
+      </turn>
+      {{/each}}
+      </transcript>
+      <question>Summarise this discussion.</question>
+    limits: {word_budget: 300}

@@ -230,9 +230,10 @@ class DiscussionCtx(BaseModel):
     agent: AgentCtx = AgentCtx()
     others: list[AgentCtx] = []
     kind: str = ""  # experiment | question | journal
-    title: str = ""
+    about: str = ""  # set by PaperPath: "an experiment", "a question from the learner's question bank", …
     round: int = 1
     rounds: int = 1
+    later_round: bool = False  # round 2+: answer the other agents
     look_back: bool = False
     tools: bool = True  # False: this model can't use tools, so the agent was given none
 

@@ -39,6 +39,8 @@ DEFAULTS: dict[str, Any] = {
     "library_ignored_sha256": [],  # watched-folder files you removed from the library: not re-imported
     "grobid_enabled": False,
     "grobid_url": "http://localhost:8070",
+    # M10 discussions: tokens one discussion may use in all, across every agent turn, search and summary
+    "discussion_token_cap": 300_000,
     "ranking_weights": {
         "relevance": 0.35,
         "citations": 0.20,
@@ -76,6 +78,7 @@ TYPES: dict[str, Any] = {
     "library_ignored_sha256": list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]],
     "grobid_enabled": StrictBool,
     "grobid_url": Annotated[str, Field(pattern=r"^https?://\S+$", max_length=300)],
+    "discussion_token_cap": Annotated[_Int, Field(ge=20_000, le=5_000_000)],
     "ranking_weights": dict[
         Literal["relevance", "citations", "influence", "centrality", "coverage"], _Weight
     ],

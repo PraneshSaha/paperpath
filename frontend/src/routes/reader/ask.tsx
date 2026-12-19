@@ -1,4 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
+import { DiscussionList } from "../../components/discussion/DiscussionList";
+import { useDiscussions } from "../../lib/discussions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MessagesSquare, Pencil, Square, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -203,6 +205,7 @@ function ThreadList({ paperId }: { paperId: number }) {
           ))}
         </ul>
       )}
+      <PaperDiscussions paperId={paperId} />
       <div className="mt-auto flex flex-col gap-1">
         {av.data && !av.data.ok && <SetupAI />}
         <Composer placeholder="Ask about this paper…" onSend={(q) => start.mutate(q)} running={start.isPending} disabled={Boolean(reason)} disabledReason={reason} />
@@ -368,5 +371,17 @@ function TurnView({ turn, onJumpPage }: { turn: Turn; onJumpPage: (p: number) =>
       {turn.refs.length > 0 && <Refs refs={turn.refs} onJumpPage={onJumpPage} />}
       <ModelLine model={turn.model} provider={turn.provider} />
     </div>
+  );
+}
+
+/** Discussions that include this paper (M10): listed under the Ask threads, when there are any. */
+function PaperDiscussions({ paperId }: { paperId: number }) {
+  const q = useDiscussions({ paper_id: paperId });
+  if (!q.data?.discussions.length) return null;
+  return (
+    <section className="flex flex-col gap-1.5" aria-label="Discussions with this paper" data-testid="paper-discussions">
+      <h3 className="text-[13px]">Discussions with this paper</h3>
+      <DiscussionList filter={{ paper_id: paperId }} />
+    </section>
   );
 }

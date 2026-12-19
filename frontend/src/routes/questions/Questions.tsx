@@ -4,7 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
 import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
+import { useDiscussions, type DiscussionRow } from "../../lib/discussions";
 import { ExtendQuestionDrawer } from "../../components/path/Onward";
 import { PaperSearch } from "../../components/PaperSearch";
 import { useToast } from "../../components/toast";
@@ -22,6 +24,7 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const short = (t: string) => t.split(":")[0];
 
 export function QuestionsPage() {
+  const talks = useDiscussions({ kind: "question" }).data?.discussions ?? [];
   const [status, setStatus] = useState<"all" | ItemStatus>("all");
   const [kind, setKind] = useState<"all" | ItemKind>("all");
   const [pathId, setPathId] = useState("");
@@ -74,7 +77,7 @@ export function QuestionsPage() {
       <QueryState pending={q.isPending} error={q.error}>
         <div className="flex flex-col gap-2.5" data-testid="bank-list">
           {items.length ? (
-            items.map((i) => <ItemCard key={i.id} item={i} onExtend={() => setExtending(i.id)} onStart={() => setStarting(i.id)} />)
+            items.map((i) => <ItemCard key={i.id} item={i} talks={talks.filter((t) => t.item_id === i.id)} onExtend={() => setExtending(i.id)} onStart={() => setStarting(i.id)} />)
           ) : (
             <Card>
               <p className="m-0 text-muted">
@@ -154,8 +157,9 @@ function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () =
   );
 }
 
-function ItemCard({ item, onExtend, onStart }: { item: ResearchItem; onExtend: () => void; onStart: () => void }) {
+function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talks: DiscussionRow[]; onExtend: () => void; onStart: () => void }) {
   const refresh = useRefresh();
+  const [discuss, setDiscuss] = useState(false);
   const [notesOpen, setNotesOpen] = useState(Boolean(item.notes));
   const [notes, setNotes] = useState(item.notes);
   const [linking, setLinking] = useState(false);
@@ -228,6 +232,9 @@ function ItemCard({ item, onExtend, onStart }: { item: ResearchItem; onExtend: (
             Start experiment
           </Button>
         )}
+        <Button size="sm" onClick={() => setDiscuss(true)} data-testid="item-discuss">
+          Discuss…
+        </Button>
         <Button size="sm" variant="ghost" onClick={() => setNotesOpen((v) => !v)} aria-expanded={notesOpen}>
           Notes
         </Button>
@@ -246,6 +253,17 @@ function ItemCard({ item, onExtend, onStart }: { item: ResearchItem; onExtend: (
           </Button>
         )}
       </div>
+      {talks.length > 0 && (
+        <span className="flex flex-wrap items-baseline gap-x-2 text-[13px] text-muted" data-testid="item-discussions">
+          Discussions:
+          {talks.map((t) => (
+            <Link key={t.id} to="/discussions/$id" params={{ id: t.id }} className="text-accent hover:underline">
+              {t.title} ({t.turns} turn{t.turns === 1 ? "" : "s"})
+            </Link>
+          ))}
+        </span>
+      )}
+      <DiscussDrawer open={discuss} onClose={() => setDiscuss(false)} kind="question" itemId={item.id} title={item.text.length <= 80 ? item.text : undefined} heading={item.kind === "experiment" ? "Discuss this idea" : "Discuss this question"} />
       {linking && <LinkPaper item={item} onDone={() => (setLinking(false), refresh())} />}
       {notesOpen && (
         <textarea

@@ -1,0 +1,15 @@
+default:
+  learner: {name: Sam}
+  discussion: {kind: experiment, about: an experiment}
+  input:
+    context: "Experiment ex-1: GridPool on a 1k-image subset."
+    transcript:
+      - {speaker: Sam, text: "Is the 4x4 grid really enough?"}
+      - {speaker: Skeptic, text: "Run three seeds before you believe the 0.31."}
+look_back:
+  learner: {name: Sam}
+  discussion: {kind: journal, about: "the learner's journal", look_back: true}
+  input:
+    context: "Journal 2026-12-12 to 2026-12-19: three runs of ex-1."
+    transcript:
+      - {speaker: Reviewer, text: "What did you set out to do this week?"}

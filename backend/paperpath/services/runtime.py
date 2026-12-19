@@ -61,8 +61,10 @@ class Runtime:
         async with rt.db.write() as c:
             if impl.sweep_interrupted(c):
                 log.info("marked exercise runs interrupted by the last shutdown")
-            from paperpath.services import steps
+            from paperpath.services import discussions, steps
 
+            if discussions.sweep_interrupted(c):
+                log.info("marked discussion turns interrupted by the last shutdown as cancelled")
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         rt.parts["impl"] = impl.Manager(rt)
@@ -93,6 +95,8 @@ class Runtime:
                 await qa_svc.cancel(run_id)
         if "socratic" in self.parts:
             await self.parts["socratic"].stop_all()
+        if "discussions" in self.parts:  # running turns end as cancelled; nothing resumes by itself
+            await self.parts["discussions"].stop_all()
         if "impl" in self.parts:
             await self.parts["impl"].shutdown()
         if "tensorboard" in self.parts:

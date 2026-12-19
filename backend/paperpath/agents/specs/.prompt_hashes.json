@@ -1,4 +1,8 @@
 {
+  "discussion_summary": {
+    "version": 1,
+    "hash": "3d241afbddff1e7a"
+  },
   "impl_author": {
     "version": 1,
     "hash": "8732f5312f96f659"
@@ -70,6 +74,10 @@
   "reader_web_search": {
     "version": 1,
     "hash": "2bf5043d54bd6ae9"
+  },
+  "research_agent": {
+    "version": 1,
+    "hash": "0e2412239b0a8756"
   },
   "review_grade": {
     "version": 1,

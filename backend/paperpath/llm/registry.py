@@ -43,6 +43,7 @@ ROLES = (
     "grader",
     "impl",
     "socratic",
+    "research",
 )
 # a role left unset goes to its parent, then to the default provider. The path builder's model steps
 # can each have their own model; unset, they all use the Path builder's.
@@ -362,6 +363,8 @@ def _dev_fake_model(name: str) -> Model:
             return ModelResponse(parts=[TextPart(val)])
         if (s := socratic(messages)) is not None:
             return ModelResponse(parts=[TextPart(s)])
+        if (rr := research(messages, info)) is not None:
+            return rr
         reqs = [m for m in messages if isinstance(m, ModelRequest)]
         if reqs and "Search the web for the research papers" in str(reqs[-1].instructions or ""):
             from paperpath.llm.dev_fakes import web_scout  # the web step answers in text
@@ -379,7 +382,47 @@ def _dev_fake_model(name: str) -> Model:
             return None
         return socratic_turn(ins, last_user_text(messages))
 
+    def research(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse | None:
+        """A discussion agent or its summary (M10), keyed on the spec's marker, ahead of the search and
+        cite branches. "use the journal" makes one journal_entries call first."""
+        from paperpath.llm import dev_fakes as df
+
+        reqs = [m for m in messages if isinstance(m, ModelRequest)]
+        ins = str(reqs[-1].instructions or "") if reqs else ""
+        user = last_user_text(messages)
+        if df.SUMMARY_MARKER in ins:
+            return ModelResponse(parts=[TextPart(df.discussion_summary(ins, user))])
+        if df.RESEARCH_MARKER not in ins:
+            return None
+        got = [
+            p
+            for p in since_user(messages)
+            if isinstance(p, ToolReturnPart) and p.tool_name == "journal_entries"
+        ]
+        if (
+            not got
+            and "use the journal" in user.lower()
+            and any(t.name == "journal_entries" for t in info.function_tools)
+        ):
+            return ModelResponse(
+                parts=[ToolCallPart("journal_entries", {"since": "2000-01-01", "until": "2100-01-01"})]
+            )
+        return ModelResponse(
+            parts=[TextPart(df.research_turn(ins, user, str(got[-1].content) if got else None))]
+        )
+
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> Any:
+        if (rr := research(messages, info)) is not None:
+            for part in rr.parts:
+                if isinstance(part, ToolCallPart):
+                    yield {0: DeltaToolCall(name=part.tool_name, json_args=json.dumps(part.args))}
+                    return
+            text = "".join(p.content for p in rr.parts if isinstance(p, TextPart))
+            delay = 0.2 if "Still thinking." in text else 0.01  # "slowly": time to press Stop
+            for word in re.split(r"(?<= )", text):
+                await asyncio.sleep(delay)
+                yield word
+            return
         if (sv := socratic(messages)) is not None:
             delay = 0.25 if "slowly" in last_user_text(messages) else 0.02  # "slowly": time to press Stop
             for word in re.split(r"(?<= )", sv):

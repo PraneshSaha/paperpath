@@ -832,3 +832,34 @@ HANDLERS = {
     "OpenProblemsOut": open_problems,
     "SocraticAssessment": socratic_assessment,
 }
+
+
+RESEARCH_MARKER = "a research agent in a PaperPath discussion"
+SUMMARY_MARKER = "You summarise a research discussion"
+
+
+def research_turn(instructions: str, user: str, journal: str | None) -> str:
+    """The dev research agent (M10): names itself and the previous speaker, so a test can read the order.
+    `journal` is what its journal tool returned, when it called it."""
+    name = (re.search(r"You are (.+?), a research agent", instructions) or [None, "Agent"])[1]
+    speakers = re.findall(r'<turn speaker="([^"]+)">', user)
+    prev = next((s for s in reversed(speakers) if s != "PaperPath"), "nobody")
+    m = re.search(r"This is round (\d+) of (\d+)", instructions)
+    head = f"**{name}** (round {m[1]}, after {prev})" if m else f"**{name}** (after {prev})"
+    body = [f"{head}: the weakest point is the single seed; run it three times before trusting the number."]
+    if journal is not None:
+        n = len(re.findall(r"^- ", journal, re.M))
+        body.append(f"I checked the journal: {n} entr{'y' if n == 1 else 'ies'} in range.")
+    if "slowly" in user.lower():
+        body.append(" ".join(["Still thinking."] * 30))
+    return " ".join(body)
+
+
+def discussion_summary(instructions: str, user: str) -> str:
+    speakers = sorted(set(re.findall(r'<turn speaker="([^"]+)">', user)) - {"PaperPath"})
+    if "What I set out to do" in instructions:
+        return ("## What I set out to do\n- Test a smaller pooling grid.\n\n## What the runs showed\n"
+                "- One run, one seed: not enough yet.\n\n## What's next\n- Three seeds of the 4x4 grid.")  # fmt: skip
+    return (f"## Decisions\n- Run three seeds first (agreed by {', '.join(speakers) or 'nobody'}).\n\n"
+            "## Open questions\n- Is 4x4 enough for small objects?\n\n"
+            "## Next experiments\n- 4x4 vs 7x7, three seeds each: a gap over 1 mAP changes the plan.")  # fmt: skip

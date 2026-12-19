@@ -311,6 +311,14 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-19 (M10-2)**: discussions. Agent colours are tokens `--agent-1`…`--agent-8` (both themes);
+  `AgentDot`/`Faces` (`.av-dot`, `.faces`) are the one way to show an agent. Transcript turns are `.dturn`
+  (`.me` for the learner, `.bub`, `.hd`); tool calls fold in `.dtools`; list rows are `.drow`
+  (`DiscussionList`, used by the Journal's Discussions tab, the experiment page, the reader's Threads tab);
+  the token meter is `.tokbar`. `Composer` gains `mentions` (an @ listbox: arrows, Enter/Tab, Esc),
+  `footer`, `onDraft` and `label`; every composer stays this one component. `DiscussDrawer` starts every
+  kind of discussion; `StartExperimentDrawer` takes a `prefill`. Preferences → Agents puts "Your agents"
+  and "Discussion limits" above the definitions catalogue, which now folds.
 - **2026-12-19 (M10a)**: `PaperSteps` gains `PrimarySteps` (Passes n/5 › Quiz › Implement k/K › Finish; buttons in the
   reader, links elsewhere; `.psteps.primary`, `Dots`/`.pdot`). The reader header always has a **Passes** button with
   the five dots; a primary paper opens on the Passes tab (n/5 on the tab), passes go in order (`PassAccordion

@@ -15,6 +15,7 @@ import uuid
 import zlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,9 @@ from paperpath.agents.factory.definition import AgentDefinition
 from paperpath.agents.factory.loader import SPECS_DIR, load_all
 from paperpath.agents.factory.registry import TypeRegistry
 from paperpath.agents.factory.render import compile_typed, render
+
+# the discussion a run belongs to, for runs started inside it (a turn's web search): its token cap counts them
+CURRENT_DISCUSSION: ContextVar[str | None] = ContextVar("current_discussion", default=None)
 
 log = logging.getLogger(__name__)
 
@@ -213,6 +217,9 @@ class AgentFactory:
         d, agent, user_msg = self._prepare(agent_id, deps)
         if model is None:
             provider_id, model = self.router.for_role(d.meta.role)
+        discussion_id = (
+            discussion_id or CURRENT_DISCUSSION.get()
+        )  # nested runs (a turn's web search) count too
         conversation = await self._load_conversation(d, conversation_id)
         run_id = run_id or str(uuid.uuid4())
         t0 = time.perf_counter()

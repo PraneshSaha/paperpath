@@ -3,6 +3,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
+import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { Composer, EntryItem, RUN_LABEL, RUN_TONE } from "../../components/journal/Entry";
 import { PaperSearch } from "../../components/PaperSearch";
@@ -76,6 +78,10 @@ function Body({ e }: { e: Experiment }) {
         <div className="flex min-w-0 flex-col gap-4">
           <RunCard e={e} />
           <Runs e={e} />
+          <Card className="min-w-0 gap-2" data-testid="experiment-discussions">
+            <h2>Discussions</h2>
+            <DiscussionList filter={{ experiment_id: e.id }} showAbout={false} empty="None yet. “Discuss…” asks your agents about this experiment." />
+          </Card>
         </div>
       </div>
     </>
@@ -88,6 +94,7 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
   const navigate = useNavigate();
   const [linking, setLinking] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [discuss, setDiscuss] = useState(false);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["journal"] });
   const link = useMutation({ mutationFn: ({ id, on }: { id: number; on: boolean }) => journal.link(e.id, id, on), onSuccess: () => (setLinking(false), refresh()) });
   const open = useMutation({ mutationFn: () => journal.open(e.id) });
@@ -120,6 +127,10 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
           </select>
         </div>
         <Toolbar>
+          <Button size="sm" variant="primary" onClick={() => setDiscuss(true)} data-testid="discuss-experiment">
+            Discuss…
+          </Button>
+          <DiscussDrawer open={discuss} onClose={() => setDiscuss(false)} kind="experiment" experimentId={e.id} title={e.title} />
           <Button size="sm" variant="ghost" onClick={() => open.mutate()} title={e.folder}>
             Open folder
           </Button>

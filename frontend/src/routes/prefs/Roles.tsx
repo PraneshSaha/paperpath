@@ -19,6 +19,7 @@ const ROLE_LABEL: Record<string, [string, string]> = {
   grader: ["Quiz & review grading", "Runs often: a cheaper model is fine if it passes Test"],
   impl: ["Implementation exercises", "Code-heavy"],
   socratic: ["Socratic opponent", "Open-problems debate: hardest reasoning"],
+  research: ["Research agents", "Your agents in discussions, unless an agent has its own model; and discussion summaries"],
 };
 
 /** What a role should warn about: the routed provider's last Test result, and subscription logins. */

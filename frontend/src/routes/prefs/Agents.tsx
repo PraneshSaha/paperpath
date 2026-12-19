@@ -7,6 +7,7 @@ import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { get, type AgentInfo, type AgentPreview } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { MyAgents } from "./MyAgents";
 
 export function Agents() {
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => get<AgentInfo[]>("/agents") });
@@ -19,8 +20,12 @@ export function Agents() {
   });
   const a = agents.data?.find((x) => x.id === current);
   return (
+    <div className="flex flex-col gap-4">
+    <MyAgents />
+    <details className="flex flex-col gap-3" data-testid="agent-definitions">
+    <summary className="cursor-pointer text-[13px] font-medium text-muted">Agent definitions: every prompt PaperPath uses, rendered</summary>
     <QueryState pending={agents.isPending} error={agents.error}>
-    <div className="grid grid-cols-[240px_minmax(0,1fr)] gap-4 max-[760px]:grid-cols-1">
+    <div className="mt-3 grid grid-cols-[240px_minmax(0,1fr)] gap-4 max-[760px]:grid-cols-1">
       <ul className="card flex flex-col gap-0.5 self-start p-2" aria-label="Agents">
         {agents.data?.map((x) => (
           <li key={x.id}>
@@ -74,5 +79,7 @@ export function Agents() {
       )}
     </div>
     </QueryState>
+    </details>
+    </div>
   );
 }

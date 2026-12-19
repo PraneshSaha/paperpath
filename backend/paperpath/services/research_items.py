@@ -198,11 +198,13 @@ def items(
 
 
 def source_label(key: str | None) -> str | None:
-    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'."""
+    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'; 'ds:…' → 'Discussion'."""
     if not key:
         return None
     if key.startswith("op:"):
         return "Open problem"
+    if key.startswith("ds:"):  # a turn in a discussion (M10)
+        return "Discussion"
     if len(key) > 1 and key[0] == "p" and key[1].isdigit():
         return f"Pass {key[1]}"
     return None

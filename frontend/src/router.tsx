@@ -79,7 +79,14 @@ const questionsPage = createRoute({
 const journalPage = createRoute({
   getParentRoute: () => root,
   path: "/journal",
+  validateSearch: (s: Record<string, unknown>): { tab?: "discussions" } => (s.tab === "discussions" ? { tab: "discussions" } : {}),
   component: lazyRouteComponent(() => import("./routes/journal/Journal"), "JournalPage"),
+});
+// A discussion with your research agents (M10)
+const discussionPage = createRoute({
+  getParentRoute: () => root,
+  path: "/discussions/$id",
+  component: lazyRouteComponent(() => import("./routes/discussions/Discussion"), "DiscussionPage"),
 });
 const experimentPage = createRoute({
   getParentRoute: () => root,
@@ -152,6 +159,7 @@ export const routeTree = root.addChildren([
   passesPage,
   questionsPage,
   journalPage,
+  discussionPage,
   experimentPage,
   quizPage,
   implementPage,

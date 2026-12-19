@@ -1,8 +1,10 @@
 /** The research journal (docs/phases/M9a.md §9.2): notes and finished runs across experiments and papers,
  * grouped by day, with your experiments beside them. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
+import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
+import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { Composer, EntryItem } from "../../components/journal/Entry";
 import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
 import { EmptyState, Segmented } from "../../components/ui/bits";
@@ -23,6 +25,9 @@ export function JournalPage() {
   const [show, setShow] = useState<Show>("all");
   const [exp, setExp] = useState("");
   const [starting, setStarting] = useState(false);
+  const [discussing, setDiscussing] = useState(false);
+  const tab = useSearch({ from: "/journal" }).tab ?? "entries";
+  const navigate = useNavigate();
   const exps = useQuery({ queryKey: ["journal", "experiments"], queryFn: journal.experiments });
   const ents = useQuery({
     queryKey: ["journal", "entries", show, exp],
@@ -36,7 +41,10 @@ export function JournalPage() {
       title="Journal"
       subtitle="Your experiments and notes, across papers and paths."
       badges={
-        <span className="ml-auto">
+        <span className="ml-auto flex flex-wrap gap-2">
+          <Button onClick={() => setDiscussing(true)} data-testid="discuss-entries">
+            Discuss these entries…
+          </Button>
           <Button variant="primary" onClick={() => setStarting(true)} data-testid="new-experiment">
             New experiment
           </Button>
@@ -45,6 +53,18 @@ export function JournalPage() {
     >
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="min-w-0 gap-4" data-testid="journal-timeline">
+          <nav className="tabs -mt-1" aria-label="Journal">
+            <button type="button" className={tab === "entries" ? "on" : undefined} aria-current={tab === "entries" ? "page" : undefined} onClick={() => void navigate({ to: "/journal", search: {} })}>
+              Entries
+            </button>
+            <button type="button" className={tab === "discussions" ? "on" : undefined} aria-current={tab === "discussions" ? "page" : undefined} onClick={() => void navigate({ to: "/journal", search: { tab: "discussions" } })} data-testid="tab-discussions">
+              Discussions
+            </button>
+          </nav>
+          {tab === "discussions" ? (
+            <DiscussionList empty="No discussions yet. Start one with “Discuss these entries…”, or from an experiment or a question." />
+          ) : (
+          <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Segmented
               label="Show"
@@ -82,6 +102,8 @@ export function JournalPage() {
               <p className="m-0 text-[13px] text-muted">{show === "all" && !exp ? "Nothing yet. Write a note, or start an experiment: its runs land here." : "Nothing matches."}</p>
             )}
           </QueryState>
+          </>
+          )}
         </Card>
         <section className="flex flex-col gap-2.5" aria-label="Experiments">
           <h2>Experiments</h2>
@@ -108,6 +130,7 @@ export function JournalPage() {
         </section>
       </div>
       <StartExperimentDrawer open={starting} onClose={() => setStarting(false)} />
+      <DiscussDrawer open={discussing} onClose={() => setDiscussing(false)} kind="journal" />
     </Page>
   );
 }

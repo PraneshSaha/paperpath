@@ -28,12 +28,17 @@ def slots(rt: Any) -> asyncio.Semaphore:
 class TextStream:
     """An event_stream_handler for factory.run that publishes the text as it's written:
     `bus.publish(event, text=<batch>, **ids)` about every FLUSH_S. `text` holds everything so far;
-    `on_piece` (optional) sees each piece too."""
+    `on_piece` (optional) sees each piece too, `on_event` every stream event (tool calls, results)."""
 
     def __init__(
-        self, bus: Any, event: str, on_piece: Callable[[str], None] | None = None, **ids: Any
+        self,
+        bus: Any,
+        event: str,
+        on_piece: Callable[[str], None] | None = None,
+        on_event: Callable[[Any], None] | None = None,
+        **ids: Any,
     ) -> None:
-        self.bus, self.event, self.ids, self.on_piece = bus, event, ids, on_piece
+        self.bus, self.event, self.ids, self.on_piece, self.on_event = bus, event, ids, on_piece, on_event
         self.text = ""
         self._pending: list[str] = []
         self._last = time.perf_counter()
@@ -48,6 +53,8 @@ class TextStream:
         from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
 
         async for ev in events:
+            if self.on_event is not None:
+                self.on_event(ev)
             piece = ""
             if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
                 piece = ev.part.content
