@@ -435,8 +435,16 @@ def collect_outputs(home: Path, eid: str, rid: str) -> dict[str, Any]:
 
 # ---- journal -------------------------------------------------------------------------------------------
 def add_note(
-    c: sqlite3.Connection, body: str, *, experiment_id: str | None = None, paper_id: int | None = None
+    c: sqlite3.Connection,
+    body: str,
+    *,
+    experiment_id: str | None = None,
+    paper_id: int | None = None,
+    discussion_id: str | None = None,
+    source: dict[str, Any] | None = None,
 ) -> str:
+    """A journal note. One saved from a discussion keeps where it came from (`source`: agent, model,
+    discussion title), so it reads "from Skeptic in '…'" (M10)."""
     text = (body or "").strip()
     if not text:
         raise ExperimentError("Write something first.")
@@ -450,8 +458,19 @@ def add_note(
     jid = _id("je")
     now = _now()
     c.execute(
-        "INSERT INTO journal_entries(id, experiment_id, paper_id, kind, body_md, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-        (jid, experiment_id, paper_id, "note", text[:50_000], now, now),
+        "INSERT INTO journal_entries(id, experiment_id, paper_id, kind, body_md, discussion_id, source_json, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            jid,
+            experiment_id,
+            paper_id,
+            "note",
+            text[:50_000],
+            discussion_id,
+            json.dumps(source) if source else None,
+            now,
+            now,
+        ),
     )
     return jid
 
@@ -500,11 +519,20 @@ def entries(
     experiment_id: str | None = None,
     kind: str | None = None,
     paper_id: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
     limit: int = 200,
 ) -> list[dict[str, Any]]:
-    """Newest first; run facts read live. Entries of removed experiments are hidden."""
+    """Newest first; run facts read live. Entries of removed experiments are hidden. `since` / `until` are
+    ISO dates, both inclusive (a journal range, M10)."""
     where = ["(e.id IS NULL OR e.deleted_at IS NULL)"]
     args: list[Any] = []
+    if since:
+        where.append("j.created_at >= ?")
+        args.append(since[:10])
+    if until:
+        where.append("j.created_at < date(?, '+1 day')")
+        args.append(until[:10])
     if experiment_id:
         where.append("j.experiment_id = ?")
         args.append(experiment_id)
@@ -520,7 +548,8 @@ def entries(
         args += [paper_id, paper_id]
     rows = c.execute(
         "SELECT j.id, j.kind, j.body_md, j.created_at, j.updated_at, j.experiment_id, e.title, j.paper_id, p.title, "
-        "r.id, r.status, r.started_at, r.ended_at, r.cost_actual, r.result_json, r.log_path, rn.name, rn.kind "
+        "r.id, r.status, r.started_at, r.ended_at, r.cost_actual, r.result_json, r.log_path, rn.name, rn.kind, "
+        "j.discussion_id, j.source_json "
         "FROM journal_entries j LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
         "LEFT JOIN impl_runs r ON r.id = j.run_id LEFT JOIN runners rn ON rn.id = r.runner_id "
         f"WHERE {' AND '.join(where)} ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?",
@@ -536,7 +565,8 @@ def entries(
                    "log_tail": _log_tail(home, r[15])}  # fmt: skip
         out.append({"id": r[0], "kind": r[1], "body": r[2], "created_at": r[3], "updated_at": r[4],
                     "experiment": {"id": r[5], "title": r[6]} if r[5] else None,
-                    "paper": {"id": r[7], "title": r[8]} if r[7] else None, "run": run})  # fmt: skip
+                    "paper": {"id": r[7], "title": r[8]} if r[7] else None, "run": run,
+                    "discussion_id": r[18], "source": json.loads(r[19]) if r[19] else None})  # fmt: skip
     return out
 
 
@@ -588,6 +618,10 @@ def export_md(c: sqlite3.Connection, home: Path, eid: str) -> str:
             lines += [f"### {when} · run {r['id']} ({', '.join(facts)})", ""]
             if r["log_tail"]:
                 lines += ["```", *r["log_tail"], "```", ""]
+        elif x["source"]:
+            src = x["source"]
+            who = f"from {src.get('agent')}" if src.get("agent") else "summary"
+            lines += [f"### {when} · note ({who} in “{src.get('discussion', 'a discussion')}”)", ""]
         else:
             lines += [f"### {when} · note", ""]
         if x["body"]:

@@ -252,12 +252,21 @@ async def journal(
     experiment_id: str | None = None,
     kind: str | None = None,
     paper_id: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         return {
             "entries": svc.entries(
-                c, _home(rt), experiment_id=experiment_id, kind=kind, paper_id=paper_id, limit=limit
+                c,
+                _home(rt),
+                experiment_id=experiment_id,
+                kind=kind,
+                paper_id=paper_id,
+                since=since,
+                until=until,
+                limit=limit,
             )
         }
 

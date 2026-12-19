@@ -48,14 +48,22 @@ def _parsed_file(rt: Any, paper_id: int) -> dict[str, Any] | None:
 
 
 def _file(ctx: RunContext[Any]) -> dict[str, Any]:
-    f = _parsed_file(_rt(ctx), _paper_id(ctx))
+    return file_of(_rt(ctx), _paper_id(ctx))
+
+
+def file_of(rt: Any, paper_id: int) -> dict[str, Any]:
+    f = _parsed_file(rt, paper_id)
     if f is None:
         raise ModelRetry("This paper's text isn't available (it has no parsed PDF).")
     return f
 
 
 def _secs(f: dict[str, Any], ctx: RunContext[Any]) -> list[dict[str, Any]]:
-    with _rt(ctx).db.read() as c:
+    return _sections(_rt(ctx), f)
+
+
+def _sections(rt: Any, f: dict[str, Any]) -> list[dict[str, Any]]:
+    with rt.db.read() as c:
         return paper_text.sections(c, int(f["id"]))
 
 
@@ -77,8 +85,11 @@ def fts_query(text: str) -> str:
 # ---- paper.* ------------------------------------------------------------------------------------
 def get_outline(ctx: RunContext[Any]) -> str:
     """List the open paper's sections in order, with the page each starts on (1-based)."""
-    f = _file(ctx)
-    secs = _secs(f, ctx)
+    return outline_text(_rt(ctx), _file(ctx))
+
+
+def outline_text(rt: Any, f: dict[str, Any]) -> str:
+    secs = _sections(rt, f)
     if not secs:
         return f"No outline was found. The paper has {f.get('page_count') or '?'} pages; use get_page_text."
     return "\n".join(
@@ -89,8 +100,11 @@ def get_outline(ctx: RunContext[Any]) -> str:
 
 def get_section(ctx: RunContext[Any], section: str) -> str:
     """Return the text of one section of the open paper, by number ("3.2") or title ("Method")."""
-    f = _file(ctx)
-    secs = _secs(f, ctx)
+    return section_text_of(_rt(ctx), _file(ctx), section)
+
+
+def section_text_of(rt: Any, f: dict[str, Any], section: str) -> str:
+    secs = _sections(rt, f)
     s = paper_text.find_section(secs, section)
     if s is None:
         titles = ", ".join(x["title"] for x in secs[:30]) or "none"
@@ -171,10 +185,24 @@ def search_paper(ctx: RunContext[Any], query: str, k: int = 5) -> str:
     return "\n\n---\n\n".join(f"[§ {sec}, page {page + 1}]\n{text[:900]}" for page, sec, text in found)
 
 
+def passages_text(rt: Any, f: dict[str, Any], paper_id: int, query: str, k: int = 5) -> str:
+    """Passages of a paper for a query, each with a link to its page in the reader (discussions)."""
+    found = _passages(rt, f, query, max(1, min(int(k), 8)))
+    if not found:
+        return "No passages matched. Try other words, or read a section."
+    return "\n\n---\n\n".join(
+        f"[§ {sec}, page {page + 1}, link {passage_link(paper_id, page)}]\n{text[:900]}"
+        for page, sec, text in found
+    )
+
+
 def _bib_entry(ctx: RunContext[Any], marker: str) -> Any:
     """The open paper's reference-list entry for a marker ("12", "[12]") or words in it, or None:
     (marker, raw text, resolved title, year, arXiv id, resolved paper id)."""
-    f = _parsed_file(_rt(ctx), _paper_id(ctx))
+    paper = getattr(ctx.deps, "paper", None)
+    if paper is None or paper.paper_id is None:
+        return None
+    f = _parsed_file(_rt(ctx), int(paper.paper_id))
     if f is None:
         return None
     m = marker.strip().strip("[]").strip()
@@ -207,8 +235,11 @@ def get_reference(ctx: RunContext[Any], marker: str) -> str:
 
 def get_abstract(ctx: RunContext[Any]) -> str:
     """Return the open paper's title, year, authors and abstract."""
-    pid = _paper_id(ctx)
-    with _rt(ctx).db.read() as c:
+    return abstract_text(_rt(ctx), _paper_id(ctx))
+
+
+def abstract_text(rt: Any, pid: int) -> str:
+    with rt.db.read() as c:
         r = c.execute(
             "SELECT title, year, authors_json, abstract FROM papers WHERE id = ?", (pid,)
         ).fetchone()
@@ -237,8 +268,11 @@ def library_search(ctx: RunContext[Any], query: str) -> str:
 
 def get_annotations(ctx: RunContext[Any]) -> str:
     """The learner's highlights and notes on the open paper (what they marked and wrote)."""
-    pid = _paper_id(ctx)
-    with _rt(ctx).db.read() as c:
+    return annotations_text(_rt(ctx), _paper_id(ctx))
+
+
+def annotations_text(rt: Any, pid: int) -> str:
+    with rt.db.read() as c:
         rows = c.execute(
             "SELECT page, tag, quote_exact, note_md FROM annotations WHERE paper_id = ? AND kind <> 'thread' "
             "AND COALESCE(is_orphaned, 0) = 0 ORDER BY page, created_at LIMIT 40",
@@ -606,6 +640,7 @@ async def web_search(ctx: RunContext[Any], query: str) -> str:
     from paperpath.agents.web_search import searcher
 
     rt = _rt(ctx)
+    source = "the paper" if getattr(ctx.deps, "paper", None) is not None else "the discussion"
     s = searcher(
         rt.factory,
         "reader_web_search",
@@ -614,11 +649,11 @@ async def web_search(ctx: RunContext[Any], query: str) -> str:
         reply="reply with what you found and the links you found it at",
     )
     if s.run is None:
-        return f"Web search isn't available ({s.reason}). Answer from the paper and what you know."
+        return f"Web search isn't available ({s.reason}). Answer from {source} and what you know."
     try:
         return await s.run(BaseDeps(input=Input(question=query[:500])))
     except ValueError as e:
-        return f"The web search found nothing usable ({e}). Answer from the paper and what you know."
+        return f"The web search found nothing usable ({e}). Answer from {source} and what you know."
 
 
 # ---- capabilities -------------------------------------------------------------------------------

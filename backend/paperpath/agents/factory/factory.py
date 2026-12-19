@@ -174,8 +174,8 @@ class AgentFactory:
         deps.limits = d.meta.limits
         return d, self.get(agent_id), self._user_message(d, deps)
 
-    def _limits(self, d: AgentDefinition) -> UsageLimits:
-        return UsageLimits(request_limit=d.meta.limits.request_limit or 20)
+    def _limits(self, d: AgentDefinition, total_tokens: int | None = None) -> UsageLimits:
+        return UsageLimits(request_limit=d.meta.limits.request_limit or 20, total_tokens_limit=total_tokens)
 
     # -- running -------------------------------------------------------------------------------
     async def run(
@@ -192,6 +192,10 @@ class AgentFactory:
         cancellation_token: Any = None,
         web_search: bool = False,
         follow_up: tuple[list[Any], str] | None = None,
+        capabilities: Sequence[Any] = (),
+        usage: RunUsage | None = None,
+        total_tokens_limit: int | None = None,
+        discussion_id: str | None = None,
     ) -> FactoryRun:
         """Run an agent to completion.
 
@@ -201,6 +205,10 @@ class AgentFactory:
         own web search (pydantic-ai's native WebSearchTool) for this run; check `web_search_for` first.
         `follow_up` = (earlier messages, a new user message): continue that exchange instead of starting
         over (used to tell a model that only announced a search to go ahead).
+        `capabilities` are added to the spec's for this run only (a discussion agent's allowed tool groups);
+        the spec's own (UntrustedContent, ToolCallBudget) still wrap them. `usage` is a RunUsage the caller
+        owns: it keeps the tokens of a run that fails or is cancelled, and is what gets recorded.
+        (Not with a conversation, which carries its own usage.) `total_tokens_limit` caps this run; `discussion_id` is recorded on the run (the discussion's cap).
         """
         d, agent, user_msg = self._prepare(agent_id, deps)
         if model is None:
@@ -209,8 +217,18 @@ class AgentFactory:
         run_id = run_id or str(uuid.uuid4())
         t0 = time.perf_counter()
         status, error, result = "ok", None, None
+        # a conversation carries its own usage (pydantic-ai refuses both); runs without one count into ours
+        if conversation is None and usage is None:
+            usage = RunUsage()
         try:
-            kwargs: dict[str, Any] = {"deps": deps, "model": model, "usage_limits": self._limits(d)}
+            kwargs: dict[str, Any] = {
+                "deps": deps,
+                "model": model,
+                "usage_limits": self._limits(d, total_tokens_limit),
+            }
+            if conversation is None:
+                kwargs["usage"] = usage
+            extra: list[Any] = list(capabilities)
             if conversation is not None:
                 kwargs["conversation"] = conversation
             if event_stream_handler is not None:
@@ -221,7 +239,9 @@ class AgentFactory:
                 from pydantic_ai.capabilities import NativeTool
                 from pydantic_ai.native_tools import WebSearchTool
 
-                kwargs["capabilities"] = [NativeTool(WebSearchTool())]
+                extra.append(NativeTool(WebSearchTool()))
+            if extra:
+                kwargs["capabilities"] = extra
             prompt: Any = [user_msg, *attachments] if attachments else (user_msg or None)
             if follow_up is not None:
                 kwargs["message_history"], prompt = follow_up
@@ -247,7 +267,7 @@ class AgentFactory:
                     raise
                 log.warning("%s: %s; trying once more", agent_id, f"{type(e).__name__}: {e}"[:300])
                 await asyncio.sleep(RETRY_PAUSE_S)
-                result = await agent.run(prompt, **kwargs)
+                result = await agent.run(prompt, **kwargs)  # the same usage object: both attempts count
             saved: list[Any] = []
             if conversation is not None and self.conversations is not None:
                 saved = await self.conversations.save(result, scope=d.meta.conversation)
@@ -263,7 +283,10 @@ class AgentFactory:
             status, error = _failed(e)
             raise
         finally:
-            await self._record(d, run_id, provider_id, model, result, status, error, t0)
+            await self._record(
+                d, run_id, provider_id, model, result, status, error, t0,
+                usage=usage if conversation is None else None, discussion_id=discussion_id,
+            )  # fmt: skip
 
     def web_search_for(self, agent_id: str) -> Any:
         """The router's WebSearchInfo for this agent's role, or None when the router can't tell."""
@@ -320,10 +343,14 @@ class AgentFactory:
         status: str,
         error: str | None,
         t0: float,
+        *,
+        usage: RunUsage | None = None,
+        discussion_id: str | None = None,
     ) -> None:
-        usage = getattr(result, "usage", None) if result is not None else None
-        if usage is not None and not isinstance(usage, RunUsage) and callable(usage):
-            usage = usage()  # older/streamed result types expose usage() as a method
+        if usage is None:
+            usage = getattr(result, "usage", None) if result is not None else None
+            if usage is not None and not isinstance(usage, RunUsage) and callable(usage):
+                usage = usage()  # older/streamed result types expose usage() as a method
         trace = None
         if result is not None and hasattr(result, "all_messages"):
             try:
@@ -340,11 +367,13 @@ class AgentFactory:
             "status": status,
             "input_tokens": getattr(usage, "input_tokens", None),
             "output_tokens": getattr(usage, "output_tokens", None),
-            "cost_usd": None,
+            "cost_usd": _reported_cost(result),
             "duration_ms": int((time.perf_counter() - t0) * 1000),
             "error": error,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
+        if discussion_id is not None:
+            row["discussion_id"] = discussion_id
         try:
             await self.recorder.record(row, trace)
         except Exception:
@@ -361,6 +390,21 @@ class AgentFactory:
 
 
 RETRY_PAUSE_S = 2.0
+
+
+def _reported_cost(result: Any) -> float | None:
+    """The cost a provider reported on its responses (Claude Code does), summed; None when none did."""
+    if result is None or not hasattr(result, "all_messages"):
+        return None
+    try:
+        costs = [
+            float(c)
+            for m in result.all_messages()
+            if (c := (getattr(m, "provider_details", None) or {}).get("cost_usd")) is not None
+        ]
+    except Exception:
+        return None
+    return round(sum(costs), 6) if costs else None
 
 
 def worth_retrying(e: BaseException) -> bool:

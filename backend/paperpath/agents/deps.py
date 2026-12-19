@@ -23,6 +23,7 @@ NAMESPACES = (
     "quiz",
     "exercise",
     "debate",
+    "discussion",
     "review",
     "input",
     "limits",
@@ -210,3 +211,42 @@ class PassDimensionsDeps(BaseDeps):
     """Proposes pass 2's dimensions for a path. Paper titles, abstracts and the learner's existing dimension
     names are UNTRUSTED and live under `input`: input.topic, input.papers [{title, year, abstract}],
     input.existing [names]."""
+
+
+# ---- research agents and discussions (M10) ---------------------------------------------------------
+class AgentCtx(BaseModel):
+    """Trusted: one discussion member. `speciality` is the learner's own text (their instructions to this
+    agent); it is rendered as data, never as template syntax."""
+
+    name: str = ""
+    speciality: str = ""
+
+
+class DiscussionCtx(BaseModel):
+    """Trusted facts of a discussion set by PaperPath (docs/phases/M10.md §10.2). Everything the agents
+    discuss (the context, the transcript, other agents' words) is UNTRUSTED and lives under `input`:
+    input.context, input.transcript [{speaker, text}], input.omitted, input.tool_notes."""
+
+    agent: AgentCtx = AgentCtx()
+    others: list[AgentCtx] = []
+    kind: str = ""  # experiment | question | journal
+    title: str = ""
+    round: int = 1
+    rounds: int = 1
+    look_back: bool = False
+    tools: bool = True  # False: this model can't use tools, so the agent was given none
+
+
+class DiscussionScope:
+    """Per-turn state for discussion tools (not a template namespace): the papers the agents may read in
+    full, and the discussion for the run records."""
+
+    def __init__(self, discussion_id: str = "", paper_ids: tuple[int, ...] = ()) -> None:
+        self.discussion_id = discussion_id
+        self.paper_ids = paper_ids
+
+
+class DiscussionDeps(BaseDeps):
+    discussion: DiscussionCtx = DiscussionCtx()
+    qa: Any = Field(default_factory=QARunState, exclude=True, json_schema_extra={"hidden": True})
+    scope: Any = Field(default_factory=DiscussionScope, exclude=True, json_schema_extra={"hidden": True})

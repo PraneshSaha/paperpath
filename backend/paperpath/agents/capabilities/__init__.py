@@ -7,6 +7,14 @@ Toolsets are wrapped in named capabilities because raw toolsets are not spec-ser
 from __future__ import annotations
 
 from paperpath.agents.capabilities.budget import ToolCallBudget
+from paperpath.agents.capabilities.discussion import (
+    CitedPaperTools,
+    DiscussionLibraryTools,
+    DiscussionPaperTools,
+    JournalTools,
+    LookupTools,
+    WebSearchTools,
+)
 from paperpath.agents.capabilities.probe import ProbeTools
 from paperpath.agents.capabilities.reader import (
     GraphTools,
@@ -28,12 +36,23 @@ CUSTOM_CAPABILITIES = (
     ReadingTools,
     ResearchTools,
     ScholarSearchTools,
+    JournalTools,
+    DiscussionPaperTools,
+    DiscussionLibraryTools,
+    LookupTools,
+    CitedPaperTools,
+    WebSearchTools,
 )
 
 __all__ = [
     "CUSTOM_CAPABILITIES",
+    "CitedPaperTools",
+    "DiscussionLibraryTools",
+    "DiscussionPaperTools",
     "GraphTools",
+    "JournalTools",
     "LibraryTools",
+    "LookupTools",
     "PaperTools",
     "ProbeTools",
     "ReadingTools",
@@ -41,4 +60,5 @@ __all__ = [
     "ScholarSearchTools",
     "ToolCallBudget",
     "UntrustedContent",
+    "WebSearchTools",
 ]
