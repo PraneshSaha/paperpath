@@ -1,8 +1,8 @@
 #!/bin/zsh
 # M10-2 acceptance (docs/phases/M10.md §10.8 Headed): your agents, discussions on an experiment, a question
 # and the journal, @mentions and rounds, Stop, turning talk into work, a paper's discussions in the reader,
-# and the layout at 390 and 1280 px. Driven through a real, headed browser against the dev model.
-# Usage: m10.sh <section>   run order: S G E T J Q L R W Z
+# a Look back with the Reviewer and its write-up (M10-4), and the layout at 390 and 1280 px. Driven through a real, headed browser against the dev model.
+# Usage: m10.sh <section>   run order: S G E T J Q L B R W Z
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), PDFS (fixture PDFs), HOMEDIR (the scratch server's data folder), BASE.
 set -u
 source "${0:A:h}/lib.sh"
@@ -171,6 +171,34 @@ L)  # the journal over dates, and the Discussions tab
   go "/journal?tab=discussions"; sleep 2
   shot L3-discussions-tab
   check L3 "the Journal's Discussions tab lists all three, newest first" 'const r=qa("[data-testid=discussion-list] .drow").map(e=>norm(e.innerText)); return [r.length===3 && /^Journal/.test(r[0]), r.map(x=>x.slice(0,24)).join(" | ")];'
+  ;;
+
+B)  # Look back (M10-4): the Reviewer leads, opens with a question, and "Write it up" drafts a journal note
+  go /journal; sleep 2
+  click '[data-testid=look-back]'; sleep 1
+  check B1 "the Look back drawer: the Reviewer leads (not a checkbox), others are optional, Start Look back" '
+    const d=q("[role=dialog]"); const boxes=qa("[role=dialog] input[data-agent]");
+    return [/Look back/.test(txt("[role=dialog] h2")) && /Reviewer/.test(d.innerText) && /doesn.t lecture/.test(d.innerText) && /Also invite \(optional\)/.test(d.innerText)
+      && !q("[role=dialog] input[data-agent=reviewer]") && boxes.every(b=>!b.checked) && btnByText("Start Look back") && !btnByText("Start Look back").disabled, boxes.map(b=>b.dataset.agent).join()];'
+  shot B1-look-back-drawer
+  click '[data-testid=start-discussion]'; sleep 2
+  idle 60
+  shot B2-opening
+  check B2 "the Reviewer opens with a question about the entries; the header counts them; Answer the Reviewer…" '
+    const a=agentTurns(); return [a.length===1 && a[0].dataset.speaker==="Reviewer" && /\?/.test(a[0].innerText) && /^Look back: /.test(txt("h1")) && /entr(y|ies) · \d+ experiment/.test(txt("[data-testid=counts]"))
+      && box().placeholder==="Answer the Reviewer…" && /Look back/.test(txt("header > span")) && !!btnByText("Write it up…"), txt("h1")+" · "+txt("[data-testid=counts]")];'
+  say "I set out to test the 4x4 grid; one seed wasn't enough."
+  idle 60
+  check B3 "your answer goes to the Reviewer, who answers" 'const a=agentTurns(); return [a.length===2 && a[1].dataset.speaker==="Reviewer" && a[1].dataset.status==="ok", a.map(e=>e.dataset.speaker).join()];'
+  js 'btnByText("Write it up…").click(); return 1;' >/dev/null
+  waitJs 20 'q("[role=dialog] textarea[aria-label=Summary]")'
+  shot B4-write-it-up
+  check B4 "Write it up drafts what you set out to do, what the runs showed and what is next, for you to edit" 'const v=q("[role=dialog] textarea[aria-label=Summary]")?.value||""; return [/What I set out to do/.test(v) && /What the runs showed/.test(v) && /What.s next/.test(v) && /write-up/.test(txt("[role=dialog]")), v.slice(0,50)];'
+  click '[data-testid=save-summary]'; sleep 1.2
+  go "/journal?tab=discussions"; sleep 2
+  check B5 "saved: the Look back is listed as written up, and the note is in the journal" '
+    const r=qa("[data-testid=discussion-list] .drow").map(e=>norm(e.innerText)).find(x=>/^Look back/.test(x)); const es=(await api("/journal")).body.entries;
+    return [!!r && /written up/.test(r) && es.some(e=>e.source&&e.source.summary&&/What I set out to do/.test(e.body)), r||"none"];'
   ;;
 
 R)  # the paper's discussions in the reader's Threads tab

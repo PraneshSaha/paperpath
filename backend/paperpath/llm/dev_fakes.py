@@ -844,6 +844,10 @@ def research_turn(instructions: str, user: str, journal: str | None) -> str:
     name = (re.search(r"You are (.+?), a research agent", instructions) or [None, "Agent"])[1]
     speakers = re.findall(r'<turn speaker="([^"]+)">', user)
     prev = next((s for s in reversed(speakers) if s != "PaperPath"), "nobody")
+    if "Nobody has spoken yet: you open it" in instructions:  # a Look back's opening question
+        n = len(re.findall(r"^- \d{4}-\d\d-\d\d", user, re.M))  # dated entry lines, not paper lines
+        return (f"**{name}** (opening): you wrote {n} entr{'y' if n == 1 else 'ies'} in this range. What did you set out "
+                "to do, and did the runs answer it?")  # fmt: skip
     m = re.search(r"This is round (\d+) of (\d+)", instructions)
     head = f"**{name}** (round {m[1]}, after {prev})" if m else f"**{name}** (after {prev})"
     body = [f"{head}: the weakest point is the single seed; run it three times before trusting the number."]

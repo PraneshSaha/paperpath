@@ -26,6 +26,7 @@ export function JournalPage() {
   const [exp, setExp] = useState("");
   const [starting, setStarting] = useState(false);
   const [discussing, setDiscussing] = useState(false);
+  const [lookingBack, setLookingBack] = useState(false);
   const tab = useSearch({ from: "/journal" }).tab ?? "entries";
   const navigate = useNavigate();
   const exps = useQuery({ queryKey: ["journal", "experiments"], queryFn: journal.experiments });
@@ -44,6 +45,9 @@ export function JournalPage() {
         <span className="ml-auto flex flex-wrap gap-2">
           <Button onClick={() => setDiscussing(true)} data-testid="discuss-entries">
             Discuss these entries…
+          </Button>
+          <Button onClick={() => setLookingBack(true)} data-testid="look-back">
+            Look back…
           </Button>
           <Button variant="primary" onClick={() => setStarting(true)} data-testid="new-experiment">
             New experiment
@@ -131,6 +135,7 @@ export function JournalPage() {
       </div>
       <StartExperimentDrawer open={starting} onClose={() => setStarting(false)} />
       <DiscussDrawer open={discussing} onClose={() => setDiscussing(false)} kind="journal" />
+      <DiscussDrawer open={lookingBack} onClose={() => setLookingBack(false)} kind="journal" lookBack />
     </Page>
   );
 }

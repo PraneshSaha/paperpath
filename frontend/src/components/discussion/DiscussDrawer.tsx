@@ -1,6 +1,7 @@
 /** "Discuss…" (docs/phases/M10.md §10.2): start a discussion about an experiment, a question, or the journal
  * over dates. Picks who joins (default Skeptic and Methodologist), says what the agents are given and the
- * token cap, then opens the discussion. */
+ * token cap, then opens the discussion. With `lookBack` (M10-4) it starts a Look back: the Reviewer leads
+ * and opens with a question; other agents are optional. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -20,6 +21,7 @@ const GIVEN: Record<DiscussionKind, string[]> = {
   journal: ["Every journal entry in the range, oldest first, runs included", "The papers linked to those entries"],
 };
 
+const REVIEWER = "ag-reviewer";
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const daysBack = (n: number) => iso(new Date(Date.now() - (n - 1) * 86_400_000));
 
@@ -31,6 +33,7 @@ export function DiscussDrawer({
   itemId,
   title: t0 = "",
   heading,
+  lookBack = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -39,16 +42,17 @@ export function DiscussDrawer({
   itemId?: string;
   title?: string;
   heading?: string;
+  lookBack?: boolean;
 }) {
-  const label = heading ?? (kind === "experiment" ? "Discuss this experiment" : kind === "question" ? "Discuss this question" : "Discuss these entries");
+  const label = lookBack ? "Look back" : (heading ?? (kind === "experiment" ? "Discuss this experiment" : kind === "question" ? "Discuss this question" : "Discuss these entries"));
   return (
-    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title={label} description="Your agents talk it through with you. Nothing they say is saved unless you save it.">
-      {open && <Form kind={kind} experimentId={experimentId} itemId={itemId} t0={t0} onClose={onClose} />}
+    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title={label} description={lookBack ? "Review what you did over these dates, with questions rather than answers." : "Your agents talk it through with you. Nothing they say is saved unless you save it."}>
+      {open && <Form kind={kind} experimentId={experimentId} itemId={itemId} t0={t0} lookBack={lookBack} onClose={onClose} />}
     </Drawer>
   );
 }
 
-function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKind; experimentId?: string; itemId?: string; t0: string; onClose: () => void }) {
+function Form({ kind, experimentId, itemId, t0, lookBack, onClose }: { kind: DiscussionKind; experimentId?: string; itemId?: string; t0: string; lookBack: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast((s) => s.show);
@@ -60,8 +64,8 @@ function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKin
   const [from, setFrom] = useState(daysBack(7));
   const [to, setTo] = useState(iso(new Date()));
   useEffect(() => {
-    if (picked === null && defs.data) setPicked(defs.data.member_ids);
-  }, [defs.data, picked]);
+    if (picked === null && defs.data) setPicked(lookBack ? [] : defs.data.member_ids);
+  }, [defs.data, picked, lookBack]);
   useEffect(() => {
     if (range !== "custom") {
       setFrom(daysBack(Number(range)));
@@ -69,12 +73,14 @@ function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKin
     }
   }, [range]);
   const chosen = picked ?? [];
-  const agents = (ags.data?.agents ?? []).filter((a) => a.id !== "ag-reviewer" || kind === "journal");
+  const reviewer = (ags.data?.agents ?? []).find((a) => a.id === REVIEWER);
+  const agents = (ags.data?.agents ?? []).filter((a) => (lookBack ? a.id !== REVIEWER : a.id !== REVIEWER || kind === "journal"));
   const start = useMutation({
     mutationFn: () =>
       discussions.create({
         kind,
-        member_ids: agents.filter((a) => chosen.includes(a.id)).map((a) => a.id),
+        member_ids: [...(lookBack ? [REVIEWER] : []), ...agents.filter((a) => chosen.includes(a.id)).map((a) => a.id)],
+        preset: lookBack ? "look_back" : undefined,
         experiment_id: experimentId,
         item_id: itemId,
         range_from: kind === "journal" ? from : undefined,
@@ -92,7 +98,7 @@ function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKin
   return (
     <>
       <Field label="Title" htmlFor="ds-title" hint={kind === "journal" ? "Leave empty to name it after the dates." : "Leave empty to use the experiment's or question's own."}>
-        <input id="ds-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={kind === "journal" ? "Journal, …" : t0 || "What's this discussion about?"} />
+        <input id="ds-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={lookBack ? "Look back: …" : kind === "journal" ? "Journal, …" : t0 || "What's this discussion about?"} />
       </Field>
       {kind === "journal" && (
         <div className="flex flex-col gap-2">
@@ -119,8 +125,13 @@ function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKin
           )}
         </div>
       )}
+      {lookBack && (
+        <Callout tone="info">
+          The <b>{reviewer?.name ?? "Reviewer"}</b> asks you questions about these entries (what you set out to do, what the runs showed, what changed your mind, what's next) and doesn't lecture. When you're ready, <b>Write it up</b> drafts a journal note for you to edit.
+        </Callout>
+      )}
       <div className="flex flex-col gap-1">
-        <span className="text-[12.5px] font-medium">Who joins</span>
+        <span className="text-[12.5px] font-medium">{lookBack ? "Also invite (optional)" : "Who joins"}</span>
         <div className="flex flex-col overflow-hidden rounded-[var(--radius-control)] border border-line" role="group" aria-label="Who joins">
           {agents.map((a) => (
             <label key={a.id} className="flex cursor-pointer items-start gap-2.5 border-b border-line bg-surface px-3 py-2 text-[13px] last:border-b-0">
@@ -156,8 +167,8 @@ function Form({ kind, experimentId, itemId, t0, onClose }: { kind: DiscussionKin
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="primary" disabled={!chosen.length || start.isPending} onClick={() => start.mutate()} data-testid="start-discussion">
-          Start discussion
+        <Button variant="primary" disabled={(!lookBack && !chosen.length) || start.isPending} onClick={() => start.mutate()} data-testid="start-discussion">
+          {lookBack ? "Start Look back" : "Start discussion"}
         </Button>
       </Toolbar>
     </>

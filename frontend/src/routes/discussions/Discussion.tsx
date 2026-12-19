@@ -13,6 +13,7 @@ import { Callout } from "../../components/ui/callout";
 import { Card } from "../../components/ui/card";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText } from "../../components/ui/field";
+import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { addressed, discussions, fmtTokens, turnsFor, useDiscussion, useMyAgents, type Discussion as D } from "../../lib/discussions";
@@ -78,7 +79,7 @@ function Body({ d, live, onClearError, err }: { d: D; live: Record<string, strin
           )}
           <Composer
             label="Message"
-            placeholder="Write to everyone, or @mention an agent…"
+            placeholder={d.preset === "look_back" ? "Answer the Reviewer…" : "Write to everyone, or @mention an agent…"}
             onSend={(t) => send.mutate(t)}
             onStop={() => stop.mutate()}
             running={d.running}
@@ -152,7 +153,9 @@ function Header({ d, onSummary }: { d: D; onSummary: () => void }) {
           Journal
         </Link>
         {" / "}
-        {d.kind === "experiment" && d.experiment_id && !d.about.removed ? (
+        {d.preset === "look_back" ? (
+          <span>Look back</span>
+        ) : d.kind === "experiment" && d.experiment_id && !d.about.removed ? (
           <Link to="/journal/$expId" params={{ expId: d.experiment_id }} className="text-accent hover:underline">
             {d.about.label}
           </Link>
@@ -163,13 +166,20 @@ function Header({ d, onSummary }: { d: D; onSummary: () => void }) {
         ) : (
           <span>{d.about.label}</span>
         )}
-        {" / discussion"}
+        {d.preset === "look_back" ? "" : " / discussion"}
       </span>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="min-w-0">{d.title}</h1>
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="min-w-0">{d.title}</h1>
+          {d.counts && (
+            <Pill data-testid="counts">
+              {d.counts.entries} entr{d.counts.entries === 1 ? "y" : "ies"} · {d.counts.experiments} experiment{d.counts.experiments === 1 ? "" : "s"}
+            </Pill>
+          )}
+        </span>
         <Toolbar>
           <Button size="sm" onClick={onSummary} disabled={!hasAgentTurn || d.running} title={hasAgentTurn ? undefined : "Let the agents answer first"}>
-            Save a summary…
+            {d.preset === "look_back" ? "Write it up…" : "Save a summary…"}
           </Button>
           {confirm ? (
             <>
@@ -281,7 +291,12 @@ function Tokens({ d }: { d: D }) {
 
 function SummaryDrawer({ d, open, onClose }: { d: D; open: boolean; onClose: () => void }) {
   return (
-    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title="Save a summary" description="Drafted from the discussion. Edit it; nothing is saved until you press Save.">
+    <Drawer
+      open={open}
+      onOpenChange={(v) => !v && onClose()}
+      title={d.preset === "look_back" ? (d.range_from && d.range_to ? `${d.title.replace(/^Look back: /, "")}` : "Write it up") : "Save a summary"}
+      description={d.preset === "look_back" ? "Drafted from your answers. Edit it; nothing is saved until you press Save." : "Drafted from the discussion. Edit it; nothing is saved until you press Save."}
+    >
       {open && <SummaryForm d={d} onClose={onClose} />}
     </Drawer>
   );
@@ -305,7 +320,9 @@ function SummaryForm({ d, onClose }: { d: D; onClose: () => void }) {
     <>
       {text === null ? <p className="m-0 text-[13px] text-muted">{draft.isError ? "" : "Writing a draft…"}</p> : <textarea rows={16} value={text} onChange={(e) => setText(e.target.value)} className="w-full text-[13.5px]" aria-label="Summary" />}
       <ErrorText error={draft.error ?? save.error} />
-      <span className="text-xs text-muted">Saved as a journal note{d.experiment_id ? " on this experiment" : ""}, marked as a summary of “{d.title}”.</span>
+      <span className="text-xs text-muted">
+        Saved as a journal note{d.experiment_id ? " on this experiment" : ""}, marked as {d.preset === "look_back" ? "the write-up" : "a summary"} of “{d.title}”.
+      </span>
       <Toolbar end>
         <Button variant="ghost" onClick={onClose}>
           Cancel

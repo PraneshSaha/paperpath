@@ -181,3 +181,38 @@ def test_question_and_journal_discussions(client, ai, world):
     )
     kinds = {x["kind"] for x in client.get("/api/discussions").json()["discussions"]}
     assert kinds == {"question", "journal"}
+
+
+def test_look_back(client, ai, world):
+    """M10-4: a Look back is a journal discussion the Reviewer leads: it opens with a question grounded in
+    the entries; "Write it up" drafts the look-back sections; saved, the list says it's written up."""
+    a = _agents(client)
+    with world["conn"] as c:
+        for i, body in enumerate(["Ran 4x4 once.", "4x4 looked fine on one seed."]):
+            c.execute(
+                "INSERT INTO journal_entries(id, kind, body_md, created_at, updated_at) VALUES (?, 'note', ?, ?, ?)",
+                (f"je-lb{i}", body, "2026-12-15T10:00:00+00:00", "2026-12-15T10:00:00+00:00"),
+            )
+    rng = {"kind": "journal", "range_from": "2026-12-13", "range_to": "2026-12-19"}
+    # only for the journal
+    bad = client.post("/api/discussions", json={**rng, "kind": "question", "item_id": "x", "member_ids": [a["Skeptic"]["id"]], "preset": "look_back"})  # fmt: skip
+    assert bad.status_code == 422
+    r = client.post(
+        "/api/discussions", json={**rng, "member_ids": [a["Skeptic"]["id"]], "preset": "look_back"}
+    )
+    did = r.json()["id"]
+    d = _settled(client, did)
+    # the Reviewer is always in, first, and opens; nobody else speaks until the learner does
+    assert [m["name"] for m in d["members"]] == ["Reviewer", "Skeptic"]
+    assert d["title"].startswith("Look back: 13 Dec") and d["preset"] == "look_back"
+    assert [t["agent_name"] for t in d["turns"]] == ["Reviewer"] and "opening" in d["turns"][0]["text"]
+    assert d["counts"]["entries"] >= 2
+    client.post(f"/api/discussions/{did}/messages", json={"text": "@reviewer I set out to test 4x4."})
+    d = _settled(client, did)
+    assert [t["speaker"] for t in d["turns"]] == ["agent", "learner", "agent"]
+    draft = client.post(f"/api/discussions/{did}/summary").json()["text"]
+    assert "What I set out to do" in draft and "What's next" in draft
+    row = lambda: next(x for x in client.get("/api/discussions").json()["discussions"] if x["id"] == did)  # noqa: E731
+    assert row()["written_up"] is False
+    assert client.post(f"/api/discussions/{did}/summary/save", json={"text": draft}).status_code == 200
+    assert row()["written_up"] is True

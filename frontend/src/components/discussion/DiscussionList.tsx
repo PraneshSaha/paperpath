@@ -29,10 +29,11 @@ export function DiscussionList({
             <Faces members={d.members} />
           </span>
           <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted">
-            {KIND[d.kind]}
+            {d.preset === "look_back" ? "Look back" : KIND[d.kind]}
             {showAbout && d.kind !== "journal" && d.about.label !== d.title && <> · {d.about.label}</>}
             {" · "}
-            {d.turns} turn{d.turns === 1 ? "" : "s"} · {dayLabel(d.updated_at)}
+            {d.turns} turn{d.turns === 1 ? "" : "s"}
+            {d.written_up && " · written up"} · {dayLabel(d.updated_at)}
             {d.running && <Pill tone="acc">talking</Pill>}
           </span>
         </Link>

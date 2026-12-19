@@ -311,6 +311,9 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-19 (M10-4)**: Look back reuses `DiscussDrawer` (`lookBack`: Reviewer callout, "Also invite
+  (optional)", Start Look back) and the discussion page (breadcrumb "Look back", a counts `Pill`, "Write it
+  up…" on the summary drawer). `Pill` passes `data-testid` through.
 - **2026-12-19 (M10-2)**: discussions. Agent colours are tokens `--agent-1`…`--agent-8` (both themes);
   `AgentDot`/`Faces` (`.av-dot`, `.faces`) are the one way to show an agent. Transcript turns are `.dturn`
   (`.me` for the learner, `.bub`, `.hd`); tool calls fold in `.dtools`; list rows are `.drow`

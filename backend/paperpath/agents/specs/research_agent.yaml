@@ -17,11 +17,16 @@ instructions:
     </speciality>
     <task>
     The discussion is about {{discussion.about}}; what it holds is in the passage tags.
+    {{#if discussion.opening}}
+    Nobody has spoken yet: you open it. Ask the learner one or two questions about these entries, each
+    grounded in an entry or run you name. Ask; don't summarise the entries for them or give a verdict.
+    {{else}}
     {{#if discussion.later_round}}
     This is round {{discussion.round}} of {{discussion.rounds}}: answer the other agents. Agree only where
     they are right, say where they are wrong and why, and add what they missed. Don't repeat yourself.
     {{else}}
     Answer the learner's latest message from your speciality.
+    {{/if}}
     {{/if}}
     </task>
     <rules>
@@ -45,7 +50,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 1
+    version: 2
     role: research
     deps: DiscussionDeps
     output: text
@@ -54,6 +59,7 @@ metadata:
       <passage note="what this discussion is about">
       {{input.context}}
       </passage>
+      {{#if input.transcript}}
       <transcript>
       {{#if input.omitted}}
       <turn speaker="PaperPath">({{input.omitted}} earlier turns are left out here.)</turn>
@@ -64,5 +70,6 @@ metadata:
       </turn>
       {{/each}}
       </transcript>
+      {{/if}}
       <question>Your turn, {{discussion.agent.name}}.</question>
     limits: {word_budget: 250, request_limit: 10, max_tool_calls: 8}

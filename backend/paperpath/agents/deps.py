@@ -235,6 +235,7 @@ class DiscussionCtx(BaseModel):
     rounds: int = 1
     later_round: bool = False  # round 2+: answer the other agents
     look_back: bool = False
+    opening: bool = False  # nobody has spoken yet: the agent opens (a Look back's Reviewer)
     tools: bool = True  # False: this model can't use tools, so the agent was given none
 
 

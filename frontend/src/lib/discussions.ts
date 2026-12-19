@@ -87,6 +87,7 @@ export interface Discussion {
   preset: string | null;
   token_cap: number;
   about: { label: string; removed: boolean; item_kind?: string | null };
+  counts: { entries: number; experiments: number } | null;
   members: Member[];
   papers: { id: number; title: string; year: number | null }[];
   turns: Turn[];
@@ -106,6 +107,7 @@ export interface DiscussionRow {
   range_to: string | null;
   updated_at: string;
   turns: number;
+  written_up: boolean;
   about: { label: string; removed: boolean };
   members: { id: string; name: string; color: number }[];
   running: boolean;
@@ -121,6 +123,7 @@ export interface NewDiscussion {
   title?: string;
   message?: string;
   rounds?: number;
+  preset?: "look_back";
 }
 
 export type AgentFields = Partial<Pick<MyAgent, "name" | "speciality" | "provider_id" | "tools" | "color">>;

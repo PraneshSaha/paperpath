@@ -34,6 +34,8 @@ from paperpath.services import agents as ag
 log = logging.getLogger(__name__)
 
 KINDS = ("experiment", "question", "journal")
+PRESETS = ("look_back",)  # a journal discussion the Reviewer leads (M10-4)
+REVIEWER_ID = "ag-reviewer"
 MAX_ROUNDS = 3
 MAX_TURNS = 12  # agent turns per message
 MAX_MEMBERS = 6
@@ -190,6 +192,11 @@ def default_title(c: sqlite3.Connection, kind: str, target: str | None, rng: tup
     return f"Journal, {a:%-d %b} – {b:%-d %b %Y}"
 
 
+def _range_label(rng: tuple[str, str]) -> str:
+    a, b = date.fromisoformat(rng[0]), date.fromisoformat(rng[1])
+    return f"{a:%-d %b} – {b:%-d %b %Y}"
+
+
 def _papers_for(
     c: sqlite3.Connection, kind: str, target: str | None, rng: tuple[str, str] | None
 ) -> list[int]:
@@ -224,6 +231,8 @@ def create(
 
     if kind not in KINDS:
         raise DiscussionError("Discuss an experiment, a question or the journal.", 422)
+    if preset is not None and (preset not in PRESETS or kind != "journal"):
+        raise DiscussionError("Look back is for the journal over a range of dates.", 422)
     target: str | None = None
     rng: tuple[str, str] | None = None
     if kind == "experiment":
@@ -245,6 +254,8 @@ def create(
             raise DiscussionError("Pick a range of up to a year, earliest date first.", 422)
         rng = (a.isoformat(), b.isoformat())
     ids = list(dict.fromkeys(member_ids))
+    if preset == "look_back":  # the Reviewer leads, so it's always in and speaks first
+        ids = [REVIEWER_ID, *[i for i in ids if i != REVIEWER_ID]]
     if not ids or len(ids) > MAX_MEMBERS:
         raise DiscussionError(f"Pick 1–{MAX_MEMBERS} agents.", 422)
     ok = {r[0] for r in c.execute(
@@ -253,7 +264,11 @@ def create(
         raise DiscussionError(f"Unknown agent: {', '.join(missing)}.", 422)
     did = f"ds-{uuid.uuid4().hex[:12]}"
     now = _now()
-    t = re.sub(r"\s+", " ", (title or "").strip())[:200] or default_title(c, kind, target, rng)
+    t = re.sub(r"\s+", " ", (title or "").strip())[:200] or (
+        f"Look back: {_range_label(rng)}"
+        if preset == "look_back" and rng
+        else default_title(c, kind, target, rng)
+    )
     c.execute(
         "INSERT INTO discussions(id, title, kind, experiment_id, item_id, range_from, range_to, preset, token_cap, created_at, updated_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -315,7 +330,8 @@ def listing(
         args.append(paper_id)
     rows = c.execute(
         f"SELECT {', '.join('d.' + x.strip() for x in _D_COLS.split(','))}, "
-        "(SELECT COUNT(*) FROM discussion_turns t WHERE t.discussion_id = d.id) "
+        "(SELECT COUNT(*) FROM discussion_turns t WHERE t.discussion_id = d.id), "
+        "EXISTS (SELECT 1 FROM journal_entries j WHERE j.discussion_id = d.id AND json_extract(j.source_json, '$.summary') = 1) "
         f"FROM discussions d WHERE {' AND '.join(where)} ORDER BY d.updated_at DESC LIMIT 200",
         args,
     ).fetchall()
@@ -326,7 +342,7 @@ def listing(
         out.append({"id": d["id"], "title": d["title"], "kind": d["kind"], "preset": d["preset"],
                     "experiment_id": d["experiment_id"], "item_id": d["item_id"],
                     "range_from": d["range_from"], "range_to": d["range_to"], "updated_at": d["updated_at"],
-                    "turns": r[13], "about": _about(c, d),
+                    "turns": r[13], "written_up": bool(r[14]), "about": _about(c, d),
                     "members": [{"id": m["id"], "name": m["name"], "color": m["color"]} for m in ms]})  # fmt: skip
     return out
 
@@ -340,7 +356,15 @@ def view(c: sqlite3.Connection, did: str) -> dict[str, Any]:
     papers = c.execute(
         f"SELECT id, title, year FROM papers WHERE id IN ({','.join('?' * len(pids))}) ORDER BY year, title", pids
     ).fetchall() if pids else []  # fmt: skip
-    return {**d, "about": _about(c, d), "members": ms,
+    counts = None
+    if d["kind"] == "journal":
+        r = c.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT j.experiment_id) FROM journal_entries j LEFT JOIN experiments e ON e.id = j.experiment_id "
+            "WHERE (e.id IS NULL OR e.deleted_at IS NULL) AND j.created_at >= ? AND j.created_at < date(?, '+1 day')",
+            (d["range_from"], d["range_to"]),
+        ).fetchone()
+        counts = {"entries": r[0], "experiments": r[1]}
+    return {**d, "about": _about(c, d), "members": ms, "counts": counts,
             "papers": [{"id": p[0], "title": p[1], "year": p[2]} for p in papers],
             "turns": turns(c, did), "tokens": tokens_used(c, did), "cost_usd": cost_used(c, did)}  # fmt: skip
 
@@ -659,8 +683,9 @@ class Discussions:
                 discussion=DiscussionCtx(
                     agent=AgentCtx(name=agent["name"], speciality=agent["speciality"]),
                     others=[AgentCtx(name=n) for n in others],
-                    kind=d["kind"], about=_ABOUT[d["kind"]], round=rnd, rounds=rounds, later_round=rnd > 1,
-                    look_back=d["preset"] == "look_back", tools=tools_ok,
+                    kind=d["kind"], about=_ABOUT[d["preset"] or d["kind"]], round=rnd, rounds=rounds,
+                    later_round=rnd > 1, look_back=d["preset"] == "look_back", tools=tools_ok,
+                    opening=not any(t["speaker"] == "learner" for t in all_turns),
                 ),
                 input=Input(context=ctx_text, transcript=tr, omitted=omitted),  # type: ignore[call-arg]
                 services=rt,
@@ -809,6 +834,7 @@ _ABOUT = {
     "experiment": "one of the learner's experiments",
     "question": "a question from the learner's question bank",
     "journal": "the learner's research journal over a range of dates",
+    "look_back": "a Look back: the learner reviewing their own research journal over a range of dates",
 }
 
 

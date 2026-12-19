@@ -97,6 +97,7 @@ class NewDiscussion(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     message: str | None = Field(default=None, max_length=20_000)
     rounds: int = Field(default=1, ge=1, le=svc.MAX_ROUNDS)
+    preset: Literal["look_back"] | None = None
 
 
 @router.get("/discussions")
@@ -135,6 +136,10 @@ async def new_discussion(body: NewDiscussion, rt: RT) -> dict[str, Any]:
         out: dict[str, Any] = {"id": did}
         if body.message and body.message.strip():
             out["posted"] = await svc.service(rt).post(did, body.message, body.rounds)
+        elif body.preset == "look_back":  # the Reviewer opens with its first question
+            with rt.db.read() as c:
+                reviewer = svc.members(c, did)[0]
+            await svc.service(rt).say(did, None, reviewer)
     return out
 
 
