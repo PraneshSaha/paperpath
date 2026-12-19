@@ -97,3 +97,46 @@ token; Claude never does). Its logic was checked offline with `--fake <folder>` 
 | M11 | PASS | the spending table now shows the Modal run's cost against its cap | Modal <$0.01 $10.00 · spent 0.0014 |
 | A1280_preferences_compute | PASS | no horizontal scroll at 1280px on /preferences/compute, and nothing spills out of a card | 1280/1280 |
 | A390_preferences_compute | PASS | no horizontal scroll at 390px on /preferences/compute, and nothing spills out of a card | 390/390 |
+
+
+## M9a-4: choose the machine (GPU and CPU) per experiment (2026-12-19)
+Plan §9.10, Fable review (13 findings, all taken), approved mock. Commits: the monthly-cap fix (Fable 1) on its
+own, then this.
+
+- Backend: all tests pass (new: tests/backend/unit/test_machines.py; Modal machine, save-on-Start,
+  budget-shortened and cap tests in test_modal_runs.py; RunPod experiments as CPU and GPU pods with the
+  pod-price check in test_remote_runs.py). Frontend: 103 tests.
+- Headed: m9a.sh S Q X J R D N M G A 59/59 (G is new; M3/M5 updated for the picker and "/hr"); m6.sh E 7/7
+  (new: experiments on RunPod pods); m6.sh S H R P 19/19 (P1/P2 updated for the picker).
+- Mutation checks (each fails a test): no cap reservation at insert; no pod-price check after create; Start not
+  saving the confirmed machine.
+- The live smoke scripts were dry-run against the fakes: modal_smoke.py gains check 8 (a sandbox reserving less
+  than its limit uses memory above the reservation); the new runpod_smoke.py passed 7/7 on the fake RunPod
+  (catalogue, CPU pod body and image, cost = per-vCPU price x vCPUs, SSH and python3, dead-man switch, nothing left).
+
+Found and fixed on the way:
+- m6.sh had no `setSel` helper, so choosing a runner from the select silently did nothing (E2 at first).
+
+**Not yet done: the live gates.** `scripts/modal_smoke.py` and `scripts/runpod_smoke.py`, run by the user with
+their own token and key.
+
+| ID | Result | Check | Detail |
+|---|---|---|---|
+| G1 | PASS | Compute: Modal's default machine is the shared picker: every GPU up to B300 with its own rate, cores and memory, and the price split | 12 GPUs · GPU $0.99/hr + CPU and memory up to $0.47/hr = up to $1.46/hr You pay for what the run uses, from about $1.23/hr for a l |
+| G2 | PASS | saving the default machine: CPU only, 1 core, 2 GiB is what Modal now starts from | {"gpu":"","cpu":1,"memory_gib":2} |
+| G3 | PASS | Start experiment: Where it runs lists the runners; choosing Modal shows the picker preset from the Compute defaults | Where it runs Local Modal pay per second Starts from your defaults in Compute. Each provider keeps its own machine, so switching back restores it. You |
+| G4 | PASS | picking T4 re-prices the machine from the server: the GPU part appears in the split | GPU $0.54/hr + CPU and memory up to $0.19/hr = up to $0.73/hr You pay for what the run uses, from about $0.71/ |
+| G5 | PASS | Create: the experiment runs on Modal with the chosen machine saved; the Run card says it, without the defaults pill | T4 · 1 core · 2 GiB Change · {"modal":{"gpu":"T4","cpu":1,"memory_gib":2}} |
+| G6 | PASS | Change opens the same picker; Save stores 4 GiB for the next runs and the line updates | T4 · 1 core · 4 GiB Change |
+| G7 | PASS | Run… (see cost): the confirmation shows the experiment machine, the split, at most, and that Start saves a change | GPU CPU only T4 · 16 GB · $0.54/hr L4 · 24 GB · $0.74/hr A10 · 24 GB · $0.99/hr L40S · 48 GB · $1.99/hr A100 40 GB · 40 GB · $2.19/hr A100 80 GB · 80  |
+| G8 | PASS | a change in the confirmation, then Cancel: the experiment keeps its machine (estimates never save) | {"gpu":"T4","cpu":1,"memory_gib":4} |
+| G9 | PASS | a per-run limit that buys less than the time limit says when the run stops, and Start stays allowed | stops after 2 min: your per-run limit of $0.05 (the time limit is 30 min) |
+| G10 | PASS | Start saves the confirmed machine (2 cores) and the run keeps it; Change waits while the run is going | {"gpu":"T4","cpu":2,"memory_gib":4} · T4 · 2 cores · 4 GiB Change |
+| G11 | PASS | the run succeeds on that machine and the Runs page names it | T4 · 2 cores · 4 GiB |
+| E1 | PASS | RunPod is offered for experiments now | Local / RunPod |
+| E2 | PASS | Change → CPU pod: CPU types from the live catalogue, vCPUs, memory following the type, a per-pod price | Compute-Optimized · 2 GB per vCPU · $0.03/vCPU/hr / General Purpose · 4 GB per vCPU · $0.046/vCPU/hr · l models, CPU-bound code. CPU pod $0.06/hr Bill |
+| E3 | PASS | the confirmation shows the CPU pod and its price, and nothing is rented yet | GPU pod CPU pod CPU type Compute-Optimized · 2 GB per vCPU · $0.03/vCPU/hr General Purpose · 4 GB per vCPU · $0.046/vCPU/hr vCPUs 2 4 8 16 32 Memory 4 |
+| E4 | PASS | the CPU-pod run succeeds | Runs RunPod · 19/12/2026, 12:17 succeeded 0.5 s <$0.01 |
+| E4b | PASS | RunPod saw a CPU pod (cpu body, the CPU image, no gpu, disk within the cap), now terminated | {'id': 'cpu3c', 'vcpuCount': 2} runpod/base:3.0.0-ubuntu2404 20 |
+| E5 | PASS | switching to a GPU pod in the confirmation lists the GPUs by cloud with prices; the total follows | Rate $0.17/hr · RTX A4000 Longest run 30 min, plus about 15 min to start the pod and install packages At most $0.13 — th |
+| E6 | PASS | the GPU-pod run succeeds; Start saved the GPU machine for the experiment | {"kind":"gpu","gpu_id":"NVIDIA RTX A4000","count":1,"cloud":"SECURE"} |

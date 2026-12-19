@@ -14,13 +14,13 @@ import {
   runnerLabel,
   runners,
   useRunners,
-  type Gpu,
-  type ModalGpu,
+  type Machine,
   type Owner,
   type PaidEstimate,
   type Provider,
   type Runner,
 } from "../../lib/runners";
+import { MachinePicker } from "./MachinePicker";
 import { Button } from "../ui/button";
 import { Callout } from "../ui/callout";
 import { Drawer } from "../ui/drawer";
@@ -143,12 +143,13 @@ export function RunnerPicker({ lv, disabled }: { lv: Level; disabled?: boolean }
   );
 }
 
-const rate = (g: Gpu | ModalGpu, cloud: string | null): number | null => ("rate_hr" in g ? g.rate_hr : cloud === "COMMUNITY" ? g.community : g.secure);
 const longDate = (iso?: string) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "");
 
-/** The paid-run confirmation (docs/phases/M9a.md §9.8.2): one drawer for RunPod and Modal, for an exercise
- * level or an experiment. Shows the rate, the longest run, the most it can cost, the per-run limit, this
- * month, and what happens if PaperPath is closed. The server recomputes the total when the run starts. */
+/** The paid-run confirmation (docs/phases/M9a.md §9.8.2, §9.10): one drawer for RunPod and Modal, for an
+ * exercise level or an experiment. The shared MachinePicker (preset from the experiment, else Compute's
+ * defaults), then the rate, the longest run (or when the per-run limit stops it), the most it can cost, the
+ * per-run limit, this month, and what closing PaperPath does. Estimating never saves; for an experiment, the
+ * machine shown is saved when you press Start. The server re-prices the machine when the run starts. */
 export function PaidConfirmDrawer({
   owner,
   provider,
@@ -164,15 +165,14 @@ export function PaidConfirmDrawer({
   onConfirm: (c: PaidConfirm) => void;
   busy: boolean;
 }) {
-  const [opt, setOpt] = useState<Partial<PaidConfirm>>({});
-  const est = useMutation({ mutationFn: (b: Partial<PaidConfirm>) => runners.estimate(owner, provider, b) });
+  const [opt, setOpt] = useState<{ machine?: Machine; budget?: number }>({});
+  const est = useMutation({ mutationFn: (b: { machine?: Machine; budget?: number }) => runners.estimate(owner, provider, b) });
   const { mutate } = est;
   useEffect(() => {
     mutate(opt);
   }, [mutate, opt]);
   const e: PaidEstimate | undefined = est.data;
   const modal = provider === "modal";
-  const gpuName = e?.gpus.find((g) => g.id === e.gpu_id)?.name ?? e?.gpu_name;
   return (
     <Drawer
       open
@@ -187,7 +187,7 @@ export function PaidConfirmDrawer({
           <Button
             variant="primary"
             disabled={!e || !e.ok || busy || est.isPending}
-            onClick={() => e && onConfirm({ gpu_id: e.gpu_id, count: e.count, cloud: e.cloud, budget: e.budget, total: e.total })}
+            onClick={() => e && onConfirm({ machine: e.machine, budget: e.budget, total: e.total })}
             data-testid="paid-confirm"
           >
             {e ? `Start · at most ${money(e.total)}` : "Start"}
@@ -200,47 +200,43 @@ export function PaidConfirmDrawer({
         <ErrorText error={est.error} />
         {e && (
           <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="GPU" htmlFor="pc-gpu">
-                <select id="pc-gpu" value={e.gpu_id} onChange={(x) => setOpt({ ...opt, gpu_id: x.target.value })} data-testid="pc-gpu">
-                  {e.gpus
-                    .filter((g) => rate(g, e.cloud) != null)
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name} · {money(rate(g, e.cloud))}/h
-                      </option>
-                    ))}
-                </select>
-              </Field>
-              {!modal && (
-                <Field label="Budget for this run (USD)" htmlFor="pc-budget">
-                  <input id="pc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="pc-budget" />
-                </Field>
-              )}
-            </div>
+            <MachinePicker provider={provider} value={e.machine} quote={e} onChange={(m) => setOpt({ ...opt, machine: m })} idPrefix="pc" />
+            {owner.kind === "experiment" && (
+              <span className="text-[12px] text-muted" data-testid="pc-saves">
+                {e.machine_source === "defaults" && !opt.machine ? "Your Compute defaults. " : ""}A machine changed here is saved for this experiment when you press Start. Cancel leaves it as it was.
+              </span>
+            )}
+            <Field label="Per-run limit (USD)" htmlFor="pc-budget" hint="The run is stopped before it costs more.">
+              <input id="pc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="pc-budget" />
+            </Field>
             <dl className="kv" data-testid="paid-numbers">
               <dt>Rate</dt>
-              <dd>
-                {modal && e.rate_s != null ? `$${e.rate_s.toFixed(5)}/s · ` : ""}
-                {money(e.price_per_hr)} per hour ·{" "}
-                {modal ? `${gpuName === "CPU only" ? "CPU only" : gpuName}, 2 CPU cores, 8 GiB` : `${e.count} × ${gpuName} · ${e.cloud === "SECURE" ? "secure" : "community"} cloud`}
+              <dd className="tabular-nums">
+                {modal && e.rate_s != null ? `up to $${e.rate_s.toFixed(5)}/s · up to ${money(e.price_per_hr)}/hr` : `${money(e.price_per_hr)}/hr`} · {e.machine_name}
               </dd>
               <dt>Longest run</dt>
-              <dd>
-                {modal
-                  ? `${minutes(e.run_minutes ?? e.max_minutes)}, the time limit; Modal stops the sandbox ${minutes(Math.max(0, e.max_minutes - (e.run_minutes ?? e.max_minutes)))} after it at the latest`
-                  : `${minutes(e.max_minutes)}, including about 15 min to start the pod and install packages`}
+              <dd data-testid="pc-longest">
+                {e.stops_after_minutes != null ? (
+                  <>
+                    <b className="text-warn">
+                      stops after {minutes(e.stops_after_minutes)}: your per-run limit of {money(e.budget)}
+                    </b>{" "}
+                    (the time limit is {minutes(e.run_minutes ?? e.max_minutes)})
+                  </>
+                ) : modal ? (
+                  `${minutes(e.run_minutes ?? e.max_minutes)}, the time limit; Modal stops the sandbox ${minutes(Math.max(0, e.max_minutes - (e.run_minutes ?? e.max_minutes)))} after it at the latest`
+                ) : (
+                  `${minutes(e.run_minutes ?? e.max_minutes)}, plus about 15 min to start the pod and install packages`
+                )}
               </dd>
               <dt>At most</dt>
               <dd>
                 <strong data-testid="paid-total">{money(e.total)}</strong>
-                {modal ? " (you pay only for the seconds it runs)" : " — the pod is stopped and terminated before it costs more"}
+                {modal ? " (the limits for the whole time; most runs cost less, and PaperPath records this worst case against your cap)" : " — the pod is stopped and terminated before it costs more"}
               </dd>
-              <dt>Per-run limit</dt>
-              <dd>{money(e.budget)}</dd>
               <dt>This month</dt>
               <dd>
-                {money(e.month_spent)} of {money(e.monthly_cap)} on {PROVIDER_NAME[provider]}
+                {money(e.month_spent)} of {money(e.monthly_cap)} on {PROVIDER_NAME[provider]}, counting what live runs could still cost
               </dd>
               <dt>If you close PaperPath</dt>
               <dd>
@@ -261,7 +257,9 @@ export function PaidConfirmDrawer({
                 </a>
                 .
               </Callout>
-            ) : null}
+            ) : (
+              <Callout tone="info">Prices from RunPod's live catalogue just now; the pod's own price is checked when it's created.</Callout>
+            )}
           </>
         )}
       </div>
@@ -287,7 +285,7 @@ export function RemoteStatus({ run }: { run: Run | null }) {
   return (
     <span className="text-[12px] tabular-nums text-muted" data-testid="remote-status">
       {PROVIDER_NAME[r.kind]}
-      {r.gpu ? ` · ${r.gpu}` : ""}
+      {r.machine_name || r.gpu ? ` · ${r.machine_name ?? r.gpu}` : ""}
       {cost != null ? ` · ${money(cost)}${live ? " so far" : ""}` : run.cost_estimate != null ? ` · up to ${money(run.cost_estimate)}` : ""}
       {live && deadline ? ` · stops by ${deadline.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
       {!live ? ended : ""}

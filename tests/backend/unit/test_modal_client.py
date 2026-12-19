@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from paperpath.runners import base, modal_client, runpod
+from paperpath.runners import base, machines, modal_client, runpod
 from paperpath.runners.modal_client import USES, ModalClient, ModalError, message
 
 
@@ -105,6 +105,8 @@ def test_every_sdk_entry_point_gets_the_adapters_client(monkeypatch, tmp_path):
         tags={"paperpath": "abc"},
         timeout=60,
         gpu=None,
+        cpu=(0.125, 0.5),
+        memory=(1024, 2048),
     )
     a.find({"paperpath": "abc"})
     a.poll("sb-1")
@@ -120,14 +122,9 @@ def test_every_sdk_entry_point_gets_the_adapters_client(monkeypatch, tmp_path):
         n for n, kw in entries if kw.get("client") is not r.client
     ]
     create = next(kw for n, kw in r.calls if n == "Sandbox.create")
-    assert create["timeout"] == 60 and create["cpu"] == (
-        modal_client.CPU,
-        modal_client.CPU,
-    )  # request = limit
-    assert (
-        create["memory"] == (modal_client.MEMORY_MIB, modal_client.MEMORY_MIB)
-        and "idle_timeout" not in create
-    )
+    # what the caller chose reaches Modal as (request, limit), unchanged (§9.10.3)
+    assert create["timeout"] == 60 and create["cpu"] == (0.125, 0.5) and create["memory"] == (1024, 2048)
+    assert "idle_timeout" not in create
     assert next(kw for n, kw in r.calls if n == "App.lookup")["create_if_missing"]
 
 
@@ -135,12 +132,20 @@ def test_rates_are_dated_and_recent_and_estimates_bill_the_limits():
     as_of = date.fromisoformat(modal_client.MODAL_RATES["as_of"])
     assert (date.today() - as_of).days <= 120, "Modal's rates are over 120 days old: check modal.com/pricing"
     r = modal_client.MODAL_RATES
-    assert modal_client.rate_per_s("") == pytest.approx(2 * r["cpu_core_s"] + 8 * r["mem_gib_s"])
-    assert modal_client.rate_per_s("A10") > modal_client.rate_per_s("T4") > modal_client.rate_per_s("")
-    with pytest.raises(ValueError):
-        modal_client.rate_per_s("A10G-fake")
+
+    def per_s(gpu: str, cpu: float = 2.0, mem: int = 8) -> float:
+        return machines.modal_rates(machines.modal_machine({"gpu": gpu, "cpu": cpu, "memory_gib": mem}))[
+            "per_s"
+        ]
+
+    # an estimate bills the machine at its limits: the GPU plus the cores and memory chosen
+    assert per_s("", 2.0, 8) == pytest.approx(2 * r["cpu_core_s"] + 8 * r["mem_gib_s"])
+    assert per_s("T4", 1.0, 4) == pytest.approx(r["gpu_s"]["T4"] + r["cpu_core_s"] + 4 * r["mem_gib_s"])
+    assert per_s("A10") > per_s("T4") > per_s("") > per_s("", 0.5, 1)
+    with pytest.raises(machines.MachineError):
+        per_s("A10G-fake")
     # the money rule is shared with RunPod: a small margin, never past the budget
-    _price, max_h, total, why = runpod.plan_run(price_per_gpu=modal_client.rate_per_s("H100") * 3600, count=1,
+    _price, max_h, total, why = runpod.plan_run(price_per_gpu=per_s("H100") * 3600, count=1,
                                                run_timeout_s=3600, budget=1.0, month_spent=0, monthly_cap=50,
                                                setup_s=modal_client.MARGIN_S)  # fmt: skip
     assert total <= 1.0 and max_h < (3600 + modal_client.MARGIN_S) / 3600 and why is None

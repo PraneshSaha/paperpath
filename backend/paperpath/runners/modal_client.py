@@ -26,16 +26,15 @@ log = logging.getLogger(__name__)
 
 APP = "paperpath"
 VOL = "/pp/vol"  # where the install's Volume is mounted in a sandbox
-CPU = 2.0  # cores: request = limit, so the estimate is what's billed (Fable 19)
-MEMORY_MIB = 8192
 MARGIN_S = 120  # the sandbox's own timeout is the run's plus this; the wrapper stops the run first
 GRACE_S = 60  # a sandbox ends right after its main process: bill at most this past the command's end
 
 # Modal's published per-second rates (modal.com/pricing), checked on the date below. A test fails once
 # `as_of` is more than 120 days old, so the table gets looked at again.
-# CPU and memory: the list rates are $0.0000131/core/s and $0.00000222/GiB/s; sandboxes are
-# non-preemptible, which Modal bills at 3x the list rate. The estimate uses the 3x figures, so it can only
-# err high, never low (an unconfirmed reading of the page; see docs/phases/M9a.md §9.6).
+# CPU and memory: the list rates are $0.0000131/core/s and $0.00000222/GiB/s; sandboxes are priced "at the
+# rate of non-preemptible Functions", a 3x multiplier (confirmed on the page 2026-12-18). Modal's docs say
+# GPU sandboxes can be preempted, so their CPU and memory may cost less: 3x errs high, never low.
+# GPU ids are the `gpu=` strings Modal's GPU guide documents (tests/backend/unit/test_modal_client.py).
 NON_PREEMPTIBLE = 3.0
 MODAL_RATES: dict[str, Any] = {
     "as_of": "2026-12-18",
@@ -47,30 +46,27 @@ MODAL_RATES: dict[str, Any] = {
         "L40S": 0.000553,
         "A100-40GB": 0.000608,
         "A100-80GB": 0.000747,
+        "RTX-PRO-6000": 0.000942,
         "H100": 0.001192,
+        "H200": 0.001386,
+        "B200": 0.002081,
+        "B300": 0.002497,
     },
     "cpu_core_s": 0.0000131 * NON_PREEMPTIBLE,
     "mem_gib_s": 0.00000222 * NON_PREEMPTIBLE,
 }
-GPU_NAMES = {"": "CPU only", "T4": "T4", "L4": "L4", "A10": "A10", "L40S": "L40S",
-             "A100-40GB": "A100 40 GB", "A100-80GB": "A100 80 GB", "H100": "H100"}  # fmt: skip
-
-
-def rate_per_s(gpu: str) -> float:
-    """GPU (count 1) + the sandbox's 2 cores and 8 GiB, per second."""
-    if gpu not in MODAL_RATES["gpu_s"]:
-        raise ValueError(f"Modal doesn't offer {gpu!r} here.")
-    return float(
-        MODAL_RATES["gpu_s"][gpu]
-        + CPU * MODAL_RATES["cpu_core_s"]
-        + (MEMORY_MIB / 1024) * MODAL_RATES["mem_gib_s"]
-    )
+GPU_NAMES = {"": "CPU only", "T4": "T4", "L4": "L4", "A10": "A10", "L40S": "L40S", "A100-40GB": "A100 40 GB",
+             "A100-80GB": "A100 80 GB", "RTX-PRO-6000": "RTX PRO 6000", "H100": "H100", "H200": "H200",
+             "B200": "B200", "B300": "B300"}  # fmt: skip
+GPU_MEMORY_GB = {"": 0, "T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80,
+                 "RTX-PRO-6000": 96, "H100": 80, "H200": 141, "B200": 180, "B300": 288}  # fmt: skip
 
 
 def gpu_options() -> list[dict[str, Any]]:
+    """Each GPU with its own hourly rate (the GPU alone: CPU and memory are priced by the machine)."""
     return [
-        {"id": g, "name": GPU_NAMES[g], "rate_hr": round(rate_per_s(g) * 3600, 4)}
-        for g in MODAL_RATES["gpu_s"]
+        {"id": g, "name": GPU_NAMES[g], "memory_gb": GPU_MEMORY_GB[g], "rate_hr": round(p * 3600, 4)}
+        for g, p in MODAL_RATES["gpu_s"].items()
     ]
 
 
@@ -150,7 +146,7 @@ class Adapter(Protocol):
     def build_image(self, packages: list[str]) -> Any: ...
     def upload(self, install: str, local_dir: Path, dest: str, exclude: tuple[str, ...] = ()) -> None: ...
     def create(self, *, install: str, image: Any, args: list[str], workdir: str, tags: dict[str, str],
-               timeout: int, gpu: str | None) -> str: ...  # fmt: skip
+               timeout: int, gpu: str | None, cpu: tuple[float, float], memory: tuple[int, int]) -> str: ...  # fmt: skip
     def find(self, tags: dict[str, str] | None) -> list[SandboxInfo]: ...
     def poll(self, sandbox_id: str) -> int | None: ...
     def exec(self, sandbox_id: str, argv: list[str]) -> None: ...
@@ -251,11 +247,13 @@ class ModalClient:
                     b.put_file(str(p), f"/{dest}/{rel}")
 
     def create(self, *, install: str, image: Any, args: list[str], workdir: str, tags: dict[str, str],
-               timeout: int, gpu: str | None) -> str:  # fmt: skip
+               timeout: int, gpu: str | None, cpu: tuple[float, float], memory: tuple[int, int]) -> str:  # fmt: skip
+        """cpu: (cores reserved, cores at most); memory: (MiB reserved, MiB at most). Modal bills the greater of
+        the reservation and use (docs/phases/M9a.md §9.10.3)."""
         with mapped():
             sb = self.m.Sandbox.create(
                 *args, app=self.app(), image=image, volumes={VOL: self.volume(install)}, workdir=workdir,
-                tags=tags, timeout=timeout, gpu=gpu or None, cpu=(CPU, CPU), memory=(MEMORY_MIB, MEMORY_MIB),
+                tags=tags, timeout=timeout, gpu=gpu or None, cpu=cpu, memory=memory,
                 client=self.client,
             )  # fmt: skip
             return str(sb.object_id)

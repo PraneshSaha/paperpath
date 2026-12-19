@@ -9,7 +9,8 @@ import { Card, CardHeader } from "../../components/ui/card";
 import { ErrorText, Field } from "../../components/ui/field";
 import { Pill } from "../../components/ui/pill";
 import { Toolbar } from "../../components/ui/toolbar";
-import { money, runners, type ModalSettings, type Runner, type RunpodSettings, type SshIn } from "../../lib/runners";
+import { money, runners, type Machine, type ModalMachine, type ModalSettings, type Runner, type RunpodMachine, type RunpodSettings, type SshIn } from "../../lib/runners";
+import { MachinePicker } from "../../components/impl/MachinePicker";
 
 function useRefresh() {
   const qc = useQueryClient();
@@ -195,12 +196,13 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
   const [key, setKey] = useState("");
   const [draft, setDraft] = useState<Partial<RunpodSettings>>({});
   const v = { ...s, ...draft };
-  const gpus = useMutation({ mutationFn: runners.gpus });
+  const [machine, setMachine] = useState<RunpodMachine | null>(null);
   const save = useMutation({
-    mutationFn: () => runners.saveRunpod({ ...draft, ...(key.trim() ? { api_key: key.trim() } : {}) }),
+    mutationFn: () => runners.saveRunpod({ ...draft, ...(machine ?? {}), ...(key.trim() ? { api_key: key.trim() } : {}) }),
     onSuccess: () => {
       setKey("");
       setDraft({});
+      setMachine(null);
       refresh();
       toast("RunPod settings saved");
     },
@@ -213,7 +215,6 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
     },
   });
   const swept = row?.config.last_sweep;
-  const opts = gpus.data?.gpus ?? [];
   return (
     <Card role="region" aria-labelledby="rp-h" data-testid="runpod-runner">
       <CardHeader
@@ -228,7 +229,7 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
         }
       />
       <p className="text-[13.5px] text-muted">
-        Rent a GPU for a level-3 training run. Every run shows its price and the most it can cost before anything starts. The pod is terminated
+        Rent a GPU or CPU pod for experiments and exercises. Every run shows its price and the most it can cost before anything starts. The pod is terminated
         when the run ends, and it switches itself off at the budget's deadline or when PaperPath stops checking on it (a dead-man switch), so
         a crash here can't leave it billing.
       </p>
@@ -241,34 +242,6 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
         <Field label="API key" htmlFor="rp-key" hint={s.has_key ? `Saved (${s.key_hint}). Type a new one to replace it.` : "From runpod.io → Settings → API keys. Stored in your system keychain."}>
           <input id="rp-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={s.has_key ? "••••••••" : ""} data-testid="rp-key" />
         </Field>
-        <Field label="GPU" htmlFor="rp-gpu" hint={opts.length ? "Prices per GPU per hour" : undefined}>
-          <div className="flex gap-2">
-            {opts.length ? (
-              <select id="rp-gpu" value={v.gpu_id} onChange={(e) => setDraft({ ...draft, gpu_id: e.target.value })} className="min-w-0 flex-1">
-                {/* only GPUs this cloud offers (the drawer lists the same), plus the one already chosen */}
-                {opts.filter((g) => (v.cloud === "SECURE" ? g.secure : g.community) != null || g.id === v.gpu_id).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} · {g.memory ?? "?"} GB · {money(v.cloud === "SECURE" ? g.secure : g.community)}/h
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input id="rp-gpu" value={v.gpu_id} onChange={(e) => setDraft({ ...draft, gpu_id: e.target.value })} className="min-w-0 flex-1" spellCheck={false} />
-            )}
-            <Button type="button" size="sm" variant="ghost" onClick={() => gpus.mutate()} disabled={!s.has_key || gpus.isPending} title={s.has_key ? undefined : "Save a key first"}>
-              {gpus.isPending ? "Loading…" : "Prices"}
-            </Button>
-          </div>
-        </Field>
-        <Field label="Cloud" htmlFor="rp-cloud" hint="Secure is dearer and more reliable">
-          <select id="rp-cloud" value={v.cloud} onChange={(e) => setDraft({ ...draft, cloud: e.target.value as "SECURE" | "COMMUNITY" })}>
-            <option value="SECURE">Secure cloud</option>
-            <option value="COMMUNITY">Community cloud</option>
-          </select>
-        </Field>
-        <Field label="GPUs per run" htmlFor="rp-count">
-          <input id="rp-count" type="number" min={1} max={8} value={v.count} onChange={(e) => setDraft({ ...draft, count: Number(e.target.value) })} className="w-24" />
-        </Field>
         <Field label="Budget per run (USD)" htmlFor="rp-budget" hint="The run stops, and the pod is terminated, before it costs more">
           <input id="rp-budget" type="number" min={0.1} step={0.5} value={v.budget} onChange={(e) => setDraft({ ...draft, budget: Number(e.target.value) })} className="w-28" data-testid="rp-budget" />
         </Field>
@@ -276,9 +249,10 @@ export function RunpodRunner({ s, row }: { s: RunpodSettings; row: Runner | unde
           <input id="rp-cap" type="number" min={1} step={5} value={v.monthly_cap} onChange={(e) => setDraft({ ...draft, monthly_cap: Number(e.target.value) })} className="w-28" data-testid="rp-cap" />
         </Field>
       </div>
-      <ErrorText error={save.error ?? gpus.error ?? sweep.error} />
+      <DefaultMachine provider="runpod" enabled={s.has_key} value={machine} onChange={(m) => setMachine(m as RunpodMachine)} what="key" />
+      <ErrorText error={save.error ?? sweep.error} />
       <Toolbar>
-        <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!key.trim() && Object.keys(draft).length === 0)} data-testid="rp-save">
+        <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!key.trim() && !machine && Object.keys(draft).length === 0)} data-testid="rp-save">
           {save.isPending ? "Saving…" : "Save"}
         </Button>
         <Button size="sm" variant="ghost" onClick={() => sweep.mutate()} disabled={!s.has_key || sweep.isPending} title="Terminate PaperPath pods that have no live run" data-testid="rp-sweep">
@@ -342,11 +316,12 @@ export function ModalRunner({ s }: { s: ModalSettings }) {
   const [tid, setTid] = useState("");
   const [sec, setSec] = useState("");
   const [draft, setDraft] = useState<Partial<ModalSettings>>({});
+  const [machine, setMachine] = useState<ModalMachine | null>(null);
   const v = { ...s, ...draft };
   const save = useMutation({
     mutationFn: async () => {
       const out = await runners.saveModal({
-        ...(draft.gpu !== undefined ? { gpu: draft.gpu } : {}),
+        ...(machine ?? {}),
         ...(draft.budget !== undefined ? { budget: draft.budget } : {}),
         ...(draft.monthly_cap !== undefined ? { monthly_cap: draft.monthly_cap } : {}),
         ...(tid.trim() || sec.trim() ? { token_id: tid.trim(), token_secret: sec.trim() } : {}),
@@ -357,6 +332,7 @@ export function ModalRunner({ s }: { s: ModalSettings }) {
       setTid("");
       setSec("");
       setDraft({});
+      setMachine(null);
       refresh();
       toast(test ? (test.ok ? `Modal: ${test.message}` : test.message) : "Modal settings saved");
     },
@@ -401,16 +377,8 @@ export function ModalRunner({ s }: { s: ModalSettings }) {
         </Field>
       </div>
       <span className="text-[12px] text-muted">Create one at modal.com → Settings → API tokens. Stored in your system keychain; never shown again.</span>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Default GPU" htmlFor="md-gpu">
-          <select id="md-gpu" value={v.gpu} onChange={(e) => setDraft({ ...draft, gpu: e.target.value })} data-testid="md-gpu">
-            {s.gpus.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name} · {money(g.rate_hr)}/hr
-              </option>
-            ))}
-          </select>
-        </Field>
+      <DefaultMachine provider="modal" enabled={s.has_token} value={machine} onChange={(m) => setMachine(m as ModalMachine)} what="token" />
+      <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Most a run may cost (USD)" htmlFor="md-budget">
           <input id="md-budget" type="number" min={0.1} step={0.5} value={v.budget} onChange={(e) => setDraft({ ...draft, budget: Number(e.target.value) })} data-testid="md-budget" />
         </Field>
@@ -418,10 +386,10 @@ export function ModalRunner({ s }: { s: ModalSettings }) {
           <input id="md-cap" type="number" min={1} step={5} value={v.monthly_cap} onChange={(e) => setDraft({ ...draft, monthly_cap: Number(e.target.value) })} data-testid="md-cap" />
         </Field>
       </div>
-      <span className="text-[12px] text-muted">Rates include the sandbox's 2 CPU cores and 8 GiB, from Modal's published prices of {s.rates_as_of}.</span>
+      <span className="text-[12px] text-muted">From Modal's published prices of {s.rates_as_of}.</span>
       <ErrorText error={save.error ?? sweep.error} />
       <Toolbar>
-        <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!tid.trim() && !sec.trim() && Object.keys(draft).length === 0)} data-testid="md-save">
+        <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!tid.trim() && !sec.trim() && !machine && Object.keys(draft).length === 0)} data-testid="md-save">
           {save.isPending ? "Testing…" : tid.trim() || sec.trim() ? "Save and test" : "Save"}
         </Button>
         <Button size="sm" variant="ghost" onClick={() => sweep.mutate()} disabled={!s.has_token || sweep.isPending} data-testid="md-sweep">
@@ -435,5 +403,28 @@ export function ModalRunner({ s }: { s: ModalSettings }) {
       </Toolbar>
       <span className="text-[12px] text-muted">Only this PaperPath's sandboxes are ended. Ones started by another install on your account are listed, never touched.</span>
     </Card>
+  );
+}
+
+/** A provider's default machine (docs/phases/M9a.md §9.10.2): what new experiments and exercises start from. */
+function DefaultMachine({
+  provider,
+  enabled,
+  value,
+  onChange,
+  what,
+}: {
+  provider: "modal" | "runpod";
+  enabled: boolean;
+  value: Machine | null;
+  onChange: (m: Machine) => void;
+  what: "key" | "token";
+}) {
+  return (
+    <div className="flex flex-col gap-1.5" data-testid={`${provider}-default-machine`}>
+      <span className="text-[12.5px] font-medium">Default machine</span>
+      <span className="text-[12px] text-muted">For new experiments and for exercises. Each experiment can pick its own.{provider === "runpod" ? " Level 3 training stays on GPU pods." : ""}</span>
+      {enabled ? <MachinePicker provider={provider} value={value} onChange={onChange} idPrefix={`d-${provider}`} /> : <span className="text-[13px] text-muted">Save your {what} first to choose one.</span>}
+    </div>
   );
 }

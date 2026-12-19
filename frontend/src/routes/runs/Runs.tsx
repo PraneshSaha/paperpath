@@ -77,7 +77,7 @@ export function RunsPage() {
                     <td>{r.kind === "train" ? "Train" : r.kind === "command" ? "Command" : "Tests"}</td>
                     <td className="whitespace-nowrap">
                       {r.runner_kind ? runnerLabel({ kind: r.runner_kind, name: r.runner ?? "" }) : (r.runner ?? "Local")}
-                      {r.remote?.gpu && <span className="text-muted"> · {r.remote.gpu}</span>}
+                      {(r.remote?.machine_name ?? r.remote?.gpu) && <span className="text-muted"> · {r.remote?.machine_name ?? r.remote?.gpu}</span>}
                     </td>
                     <td>
                       <Pill tone={TONE[r.status] ?? "neutral"}>{result(r)}</Pill>

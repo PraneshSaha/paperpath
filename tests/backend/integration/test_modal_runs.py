@@ -23,7 +23,7 @@ from tests.backend.integration.test_impl_api import install, level, settle, solu
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 from tests.backend.integration.test_remote_runs import _ready_level, _write
 
-from paperpath.runners import base, fake_modal, modal_client, runpod
+from paperpath.runners import base, fake_modal, machines, modal_client, runpod
 
 TOKEN = {"token_id": fake_modal.TOKEN_ID, "token_secret": fake_modal.TOKEN_SECRET}
 LIVE = ("queued", "provisioning", "running")
@@ -86,7 +86,7 @@ def test_modal_exercise_confirm_run_cost_limits_and_sweep(client, world, fake, t
     # no confirmation, no sandbox
     assert client.post(f"/api/impl/levels/{lid}/run", json={"kind": "tests"}).status_code == 409
     e = _est(client, "level", lid)
-    rate = modal_client.rate_per_s("T4")
+    rate = machines.modal_rates(machines.modal_machine({"gpu": "T4"}))["per_s"]
     assert e["ok"] and e["gpu_id"] == "T4" and e["price_per_hr"] == pytest.approx(rate * 3600, rel=1e-3)
     assert e["total"] <= 2 and e["sandbox_timeout"] >= 60 + modal_client.MARGIN_S - 1, e
     # a confirmation that showed less than the real total starts nothing
@@ -139,9 +139,9 @@ def test_modal_exercise_confirm_run_cost_limits_and_sweep(client, world, fake, t
     fm = fake_modal.FakeModal(fake, fake_modal.TOKEN_ID, fake_modal.TOKEN_SECRET)
     sleep = [sys.executable, "-c", "import time; time.sleep(120)"]
     mine = fm.create(install=install_id, image=None, args=sleep, workdir=str(tmp_path),
-                     tags={"paperpath": install_id, "run": "run-aaaaaaaaaaaa"}, timeout=300, gpu=None)  # fmt: skip
+                     tags={"paperpath": install_id, "run": "run-aaaaaaaaaaaa"}, timeout=300, gpu=None, cpu=(0.125, 1.0), memory=(1024, 1024))  # fmt: skip
     theirs = fm.create(install="f" * 12, image=None, args=sleep, workdir=str(tmp_path),
-                       tags={"paperpath": "f" * 12, "run": "run-bbbbbbbbbbbb"}, timeout=300, gpu=None)  # fmt: skip
+                       tags={"paperpath": "f" * 12, "run": "run-bbbbbbbbbbbb"}, timeout=300, gpu=None, cpu=(0.125, 1.0), memory=(1024, 1024))  # fmt: skip
     sw = client.post("/api/runners/modal/sweep").json()
     assert [x["id"] for x in sw["terminated"]] == [mine] and [x["id"] for x in sw["others"]] == [theirs], sw
     wait_for(lambda: _alive() == [theirs], 10, 0.2)
@@ -246,12 +246,12 @@ def test_modal_experiment_outputs_stop_reattach_and_deadline(client, world, fake
     # closed past the deadline: Modal's own timeout killed it (no state) → timed_out, charged at most to it
     from paperpath.services import remote_runs
 
-    real = remote_runs.modal_estimate
+    real = remote_runs.estimate_for
 
-    async def short(db, owner, body, exclude=None):
-        return {**await real(db, owner, body, exclude), "sandbox_timeout": 3}
+    async def short(db, owner, provider, body, exclude=None):
+        return {**await real(db, owner, provider, body, exclude), "sandbox_timeout": 3}
 
-    monkeypatch.setattr(remote_runs, "modal_estimate", short)
+    monkeypatch.setattr(remote_runs, "estimate_for", short)
     client.put(
         f"/api/experiments/{eid}/file", json={"path": "main.py", "text": "import time\ntime.sleep(90)\n"}
     )
@@ -309,3 +309,82 @@ def test_monthly_cap_counts_what_live_runs_could_still_cost(client, world, fake)
     assert sum(c["op"] == "create" for c in fake_modal.CALLS) <= creates + 1  # b never reached Modal
     client.post(f"/api/impl/runs/{ra.json()['run_id']}/stop")
     _wait_end(client, ra.json()["run_id"], 60)
+
+
+def test_modal_machine_is_chosen_saved_on_start_and_kept_by_the_run(client, world, fake):
+    """§9.10: an estimate never saves (Fable 12); Start saves the confirmed machine; the sandbox reserves
+    little and is capped at the choice (§9.10.3); Change is refused while a run is going and the run keeps the
+    machine it started with (Fable 4); a cheaper total than the machine costs is refused (Fable 3)."""
+    client.put("/api/runners/modal", json={**TOKEN, "gpu": "A10", "budget": 5, "monthly_cap": 20})
+    eid = _exp(client, "import time\nprint('hi', flush=True)\ntime.sleep(8)\n")
+    # no machine saved: Compute's defaults, labelled as such
+    e0 = _est(client, "experiment", eid)
+    assert e0["machine_source"] == "defaults" and e0["machine"]["gpu"] == "A10", e0
+    # choosing in the drawer prices that machine, splits GPU and the rest, and saves nothing
+    pick = {"gpu": "T4", "cpu": 1, "memory_gib": 4}
+    e1 = _est(client, "experiment", eid, machine=pick)
+    assert e1["machine"] == {"gpu": "T4", "cpu": 1.0, "memory_gib": 4} and e1["machine_source"] == "chosen"
+    assert (
+        e1["price_per_hr"] == pytest.approx(e1["gpu_hr"] + e1["rest_hr"], abs=1e-3)
+        and e1["least_hr"] < e1["price_per_hr"]
+    )
+    assert e1["total"] < e0["total"]
+    assert client.get(f"/api/experiments/{eid}").json()["machines"] == {}  # Cancel: nothing changed
+    # a confirmation whose total is below its machine's cost starts nothing
+    cheap = {"machine": {"gpu": "H100", "cpu": 16, "memory_gib": 64}, "budget": 5, "total": e1["total"]}
+    r = client.post(f"/api/experiments/{eid}/run", json={"confirm": cheap})
+    assert _wait_end(client, r.json()["run_id"])["status"] == "failed"
+    assert not [c for c in fake_modal.CALLS if c["op"] == "create"]
+    # Start saves the confirmed machine, and the sandbox gets it: reserved < limit
+    r = client.post(
+        f"/api/experiments/{eid}/run", json={"confirm": {"machine": pick, "budget": 5, "total": e1["total"]}}
+    )
+    assert r.status_code == 200, r.text
+    rid = r.json()["run_id"]
+    assert client.get(f"/api/experiments/{eid}").json()["machines"]["modal"] == e1["machine"]
+    create = wait_for(lambda: next((c for c in fake_modal.CALLS if c["op"] == "create"), None), 60, 0.2)
+    assert create["gpu"] == "T4" and create["cpu"][1] == 1.0 and create["memory"][1] == 4 * 1024
+    assert create["cpu"][0] <= create["cpu"][1] and create["memory"][0] < create["memory"][1]
+    # Change while it runs is refused; the run keeps its own machine
+    bad = client.put(
+        f"/api/experiments/{eid}/machine",
+        json={"provider": "modal", "machine": {"gpu": "", "cpu": 0.5, "memory_gib": 1}},
+    )
+    assert bad.status_code == 409
+    assert client.get(f"/api/impl/runs/{rid}").json()["remote"]["machine"] == e1["machine"]
+    assert _wait_end(client, rid)["status"] == "succeeded"
+    # after it ends, Change works and persists; the next estimate uses it
+    ok = client.put(
+        f"/api/experiments/{eid}/machine",
+        json={"provider": "modal", "machine": {"gpu": "", "cpu": 0.5, "memory_gib": 1}},
+    )
+    assert (
+        ok.status_code == 200
+        and client.get(f"/api/experiments/{eid}").json()["machines"]["modal"]["gpu"] == ""
+    )
+    e2 = _est(client, "experiment", eid)
+    assert e2["machine_source"] == "saved" and e2["machine"]["memory_gib"] == 1 and e2["gpu_hr"] == 0
+    # invalid machines are refused at validation, not at start
+    assert (
+        client.put(
+            f"/api/experiments/{eid}/machine", json={"provider": "modal", "machine": {"gpu": "A10G-fake"}}
+        ).status_code
+        == 422
+    )
+    assert client.post("/api/runs/estimate", json={"owner": {"kind": "experiment", "id": eid}, "provider": "modal",
+                                                   "machine": {"cpu": 3}}).status_code == 422  # fmt: skip
+    # forgetting it goes back to Compute's defaults
+    client.put(f"/api/experiments/{eid}/machine", json={"provider": "modal", "machine": None})
+    assert _est(client, "experiment", eid)["machine_source"] == "defaults"
+
+
+def test_a_budget_that_buys_less_than_the_run_says_when_it_stops(client, world, fake):
+    """Fable 2: a per-run limit that buys less than the time limit is said, and the run is still allowed."""
+    client.put("/api/runners/modal", json={**TOKEN, "gpu": "", "budget": 5, "monthly_cap": 20})
+    eid = _exp(client)
+    client.patch(f"/api/experiments/{eid}", json={"timeout_s": 3600})
+    full = _est(client, "experiment", eid, machine={"gpu": "H100", "cpu": 2, "memory_gib": 8})
+    assert full["stops_after_minutes"] is None and full["max_minutes"] >= 60
+    short = _est(client, "experiment", eid, machine={"gpu": "H100", "cpu": 2, "memory_gib": 8}, budget=0.6)
+    assert short["ok"] and short["stops_after_minutes"] is not None
+    assert 0 < short["stops_after_minutes"] < 60 and short["total"] <= 0.6

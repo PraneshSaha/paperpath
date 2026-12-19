@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { summariseRun, type Run } from "./impl";
 import { usableRunners } from "../components/impl/RunnerPicker";
-import { isPaid, minutes, money, runnerLabel, type Runner } from "./runners";
+import { isPaid, machineSummary, minutes, money, runnerLabel, sameMachine, type Runner } from "./runners";
 
 describe("runner helpers", () => {
   it("formats money and durations", () => {
@@ -36,5 +36,20 @@ describe("paid runners (M9a-3)", () => {
     const list = [r("local", "local"), r("modal", "modal", { has_key: false }), r("runpod", "runpod", { has_key: true }), r("old", "ssh", { is_archived: true })];
     expect(usableRunners(list).map((x) => x.id)).toEqual(["local", "runpod"]);
     expect(usableRunners([r("modal", "modal", { has_key: true })]).map((x) => x.id)).toEqual(["modal"]);
+  });
+});
+
+describe("machines (M9a-4)", () => {
+  it("compares machines by value, not key order or number format", () => {
+    expect(sameMachine({ gpu: "T4", cpu: 2, memory_gib: 8 }, { memory_gib: 8, gpu: "T4", cpu: 2.0 })).toBe(true);
+    expect(sameMachine({ gpu: "T4", cpu: 2, memory_gib: 8 }, { gpu: "T4", cpu: 1, memory_gib: 8 })).toBe(false);
+    expect(sameMachine({ kind: "cpu", cpu_id: "cpu3c", vcpu: 2 }, { kind: "gpu", gpu_id: "x", count: 1, cloud: "SECURE" })).toBe(false);
+    expect(sameMachine(null, undefined)).toBe(true);
+    expect(sameMachine(null, { gpu: "", cpu: 1, memory_gib: 1 })).toBe(false);
+  });
+  it("summarises a machine with the server's name, and says the RunPod cloud", () => {
+    expect(machineSummary("modal", { gpu: "T4", cpu: 2, memory_gib: 8 }, "T4 · 2 cores · 8 GiB")).toBe("T4 · 2 cores · 8 GiB");
+    expect(machineSummary("runpod", { kind: "gpu", gpu_id: "NVIDIA RTX A4000", count: 1, cloud: "COMMUNITY" }, "RTX A4000")).toMatch(/RTX A4000 · community/);
+    expect(machineSummary("runpod", { kind: "cpu", cpu_id: "cpu3c", vcpu: 4 })).toMatch(/CPU pod · 4 vCPU/);
   });
 });

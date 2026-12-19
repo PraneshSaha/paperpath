@@ -204,7 +204,9 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
 
     # no confirmation, no pod
     assert client.post(f"/api/impl/levels/{lid}/run", json={"kind": "tests"}).status_code == 409
-    est = client.post(f"/api/impl/levels/{lid}/runpod-estimate", json={}).json()
+    est = client.post(
+        "/api/runs/estimate", json={"owner": {"kind": "level", "id": lid}, "provider": "runpod"}
+    ).json()
     assert est["ok"] and est["price_per_hr"] == 0.17 and est["total"] <= 2 and est["max_minutes"] >= 16, est
     # a confirmation that showed less than the real total is refused
     low = {"gpu_id": est["gpu_id"], "count": 1, "cloud": "SECURE", "budget": 2, "total": 0}
@@ -231,7 +233,9 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
 
     # the monthly cap refuses a run that could cross it
     client.put("/api/runners/runpod", json={"monthly_cap": 0.05})
-    est = client.post(f"/api/impl/levels/{lid}/runpod-estimate", json={}).json()
+    est = client.post(
+        "/api/runs/estimate", json={"owner": {"kind": "level", "id": lid}, "provider": "runpod"}
+    ).json()
     assert not est["ok"] and "month's" in est["reason"]
     client.put("/api/runners/runpod", json={"monthly_cap": 10})
 
@@ -275,3 +279,95 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     assert _api(fr, "GET", f"/pods/{mine}").json()["status"] == "RUNNING"
     assert client.get("/api/runners").json()["runpod"]["has_key"]
     _api(fr, "DELETE", f"/pods/{mine}")
+
+
+def _rp_exp(client, main: str) -> str:
+    eid = client.post(
+        "/api/experiments", json={"title": "RunPod check", "hypothesis": "", "paper_ids": []}
+    ).json()["id"]
+    client.put(f"/api/experiments/{eid}/file", json={"path": "main.py", "text": main})
+    client.put(f"/api/experiments/{eid}/file", json={"path": "requirements.txt", "text": ""})
+    return eid
+
+
+def _rp_est(client, eid: str, **kw) -> dict:
+    r = client.post(
+        "/api/runs/estimate", json={"owner": {"kind": "experiment", "id": eid}, "provider": "runpod", **kw}
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _rp_wait(client, rid: str, timeout: float = 240) -> dict:
+    return wait_for(
+        lambda: (x := client.get(f"/api/impl/runs/{rid}").json())["status"] not in ("queued", "provisioning", "running") and x,
+        timeout, 0.5,
+    )  # fmt: skip
+
+
+def test_runpod_runs_experiments_on_gpu_and_cpu_pods_and_checks_the_pod_price(client, world, fake_runpod):
+    """§9.10.4: experiments on RunPod, as a GPU pod and as a CPU pod (cpu body, CPU image, disk within the cap);
+    the default runner being RunPod still needs a confirmation (Fable 13); a pod priced above the estimate is
+    terminated at once and the run refused (Fable 6)."""
+    fr = fake_runpod
+    client.put("/api/runners/runpod", json={"api_key": "rp_fake_test_key", "budget": 2, "monthly_cap": 10})
+    eid = _rp_exp(client, "from pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\n"
+                          "Path('outputs/r.txt').write_text('ok')\nprint('done', flush=True)\n")  # fmt: skip
+    assert client.post("/api/runners/runpod/default").json()["ok"]  # no runner on the experiment: the default
+    assert client.post(f"/api/experiments/{eid}/run", json={}).status_code == 409  # no confirmation, no pod
+
+    cpu = {"kind": "cpu", "cpu_id": "cpu3c", "vcpu": 2}
+    e = _rp_est(client, eid, machine=cpu)
+    assert (
+        e["ok"]
+        and e["machine"] == cpu
+        and e["price_per_hr"] == pytest.approx(0.06)
+        and "CPU" in e["machine_name"]
+    ), e
+    assert {c["id"] for c in e["cpus"]} >= {"cpu3c"} and e["vcpus"][0] == 2
+    assert client.get(f"/api/experiments/{eid}").json()["machines"] == {}  # estimates never save
+    r = client.post(
+        f"/api/experiments/{eid}/run", json={"confirm": {"machine": cpu, "budget": 2, "total": e["total"]}}
+    )
+    assert r.status_code == 200, r.text
+    res = _rp_wait(client, r.json()["run_id"])
+    assert res["status"] == "succeeded", (res["status"], res["log"][-12:])
+    assert (
+        res["remote"]["kind"] == "runpod" and res["remote"]["terminated"] and res["remote"]["machine"] == cpu
+    )
+    calls = httpx.get(fr["url"] + "/__calls").json()["calls"]
+    body = [c for c in calls if c["method"] == "POST" and c["path"] == "/v2/pods"][-1]["body"]
+    assert (
+        body["cpu"] == {"id": "cpu3c", "vcpuCount": 2}
+        and "gpu" not in body
+        and body["image"] == runpod.CPU_IMAGE
+    )
+    assert body["disk"] <= 2 * 10 and body["cloud"] == "SECURE"
+    assert client.get(f"/api/experiments/{eid}").json()["machines"]["runpod"] == cpu  # Start saved it
+
+    # a GPU pod; the estimate defaults to the saved machine (CPU), so the choice is explicit
+    assert _rp_est(client, eid)["machine_source"] == "saved"
+    gpu = {"kind": "gpu", "gpu_id": "NVIDIA RTX A4000", "count": 1, "cloud": "SECURE"}
+    e = _rp_est(client, eid, machine=gpu)
+    r = client.post(
+        f"/api/experiments/{eid}/run", json={"confirm": {"machine": gpu, "budget": 2, "total": e["total"]}}
+    )
+    res = _rp_wait(client, r.json()["run_id"])
+    assert res["status"] == "succeeded", (res["status"], res["log"][-12:])
+    body = [
+        c
+        for c in httpx.get(fr["url"] + "/__calls").json()["calls"]
+        if c["method"] == "POST" and c["path"] == "/v2/pods"
+    ][-1]["body"]
+    assert body["gpu"]["id"] == "NVIDIA RTX A4000" and "cpu" not in body and body["image"] == runpod.IMAGE
+
+    # RunPod prices the pod higher than the catalogue said: terminated at once, run refused
+    httpx.post(fr["url"] + "/__price?factor=1.5")
+    r = client.post(
+        f"/api/experiments/{eid}/run", json={"confirm": {"machine": gpu, "budget": 2, "total": e["total"]}}
+    )
+    res = _rp_wait(client, r.json()["run_id"])
+    assert res["status"] == "failed" and "terminated" in res["result"]["error"], res["result"]
+    pods = httpx.get(fr["url"] + "/__calls").json()["pods"]
+    assert all(p["status"] == "TERMINATED" for p in pods), pods
+    httpx.post(fr["url"] + "/__price?factor=1")

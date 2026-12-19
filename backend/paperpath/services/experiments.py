@@ -131,7 +131,7 @@ def create(
 
 def _row(c: sqlite3.Connection, eid: str) -> Any:
     r = c.execute(
-        "SELECT id, title, hypothesis, status, command, timeout_s, runner_id, env_hash, created_at, updated_at, deleted_at "
+        "SELECT id, title, hypothesis, status, command, timeout_s, runner_id, env_hash, created_at, updated_at, deleted_at, machine_json "
         "FROM experiments WHERE id = ?",
         (eid,),
     ).fetchone()
@@ -166,6 +166,7 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
         "id": r[0], "title": r[1], "hypothesis": r[2], "status": r[3], "command": r[4], "timeout_s": r[5],
         "runner_id": r[6], "env_hash": r[7], "created_at": r[8], "updated_at": r[9], "papers": papers,
         "items": items, "live_run": live[0] if live else None, "folder": str(folder(home, eid)),
+        "machines": json.loads(r[11]) if r[11] else {},  # {provider: machine}; missing: Compute's defaults
     }  # fmt: skip
 
 
@@ -214,8 +215,8 @@ def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
             k = c.execute("SELECT kind, is_archived FROM runners WHERE id = ?", (rid,)).fetchone()
             if k is None or k[1]:
                 raise ExperimentError("That runner doesn't exist.", 404)
-            if k[0] not in ("local", "ssh", "modal"):
-                raise ExperimentError("Experiments run on this Mac, an SSH host or Modal for now.", 409)
+            if k[0] not in base.EXPERIMENT_KINDS:
+                raise ExperimentError("Experiments run on this Mac, an SSH host, Modal or RunPod.", 409)
         sets["runner_id"] = rid
     if sets:
         sets["updated_at"] = _now()

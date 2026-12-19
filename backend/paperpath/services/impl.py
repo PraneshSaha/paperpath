@@ -27,7 +27,7 @@ from paperpath.agents.deps import ExerciseCtx, ImplDeps, Input, PaperCtx, PathCt
 from paperpath.jobs import queue
 from paperpath.runners import datasets as ds
 from paperpath.runners import envs, proc, workspace
-from paperpath.runners.base import Owner, RunSpec
+from paperpath.runners.base import EXPERIMENT_KINDS, Owner, RunSpec
 from paperpath.services import streak
 
 log = logging.getLogger(__name__)
@@ -561,7 +561,8 @@ def run_row(c: sqlite3.Connection, run_id: str) -> dict[str, Any]:
     t = ref.get("target") or {}
     # where it runs, without paths or keys
     d["remote"] = {"kind": ref.get("kind"), "host": t.get("host"), "pod_id": ref.get("pod_id"), "gpu": ref.get("gpu"),
-                   "terminated": bool(ref.get("terminated"))} if ref else None  # fmt: skip
+                   "machine": ref.get("machine"), "machine_name": ref.get("machine_name") or ref.get("gpu"),
+                   "terminated": bool(ref.get("terminated"))} if ref else None  # the run's own machine (Fable 4)  # fmt: skip
     return d
 
 
@@ -954,7 +955,7 @@ class Manager:
             ensure_env_row(c, h, reqs)
             default = c.execute("SELECT id FROM runners WHERE is_default = 1 AND is_archived = 0").fetchone()
             runner = remote_runs.runner_row(c, e["runner_id"] or (default[0] if default else "local"))
-            if runner["kind"] not in ("local", "ssh", "modal") or runner["is_archived"]:
+            if runner["kind"] not in EXPERIMENT_KINDS or runner["is_archived"]:
                 runner = remote_runs.runner_row(c, "local")
             be = self.remote.backend(runner["kind"])
             if be.paid and not confirm:
@@ -969,8 +970,8 @@ class Manager:
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (rid, None, exp_id, runner["id"], "queued", str(self.home / "runs" / rid / "log.txt"), _now(), "command"),
             )  # fmt: skip
-            if be.paid:  # the monthly cap counts this run's confirmed total from now (Fable 1, §9.10.7)
-                remote_runs.reserve(c, runner["id"], rid, confirm or {})
+            if be.paid:  # the confirmed machine, saved and held against the cap from now (§9.10.7 1, 3, 12)
+                confirm = remote_runs.admit(c, owner, runner, rid, confirm or {})
             c.execute(
                 "UPDATE experiments SET env_hash = ?, status = CASE WHEN status = 'planned' THEN 'running' ELSE status END, "
                 "updated_at = ? WHERE id = ?",
@@ -1078,8 +1079,10 @@ class Manager:
                 (rid, lv["workspace_id"], runner["id"], lv["level"], "queued", str(self.home / "runs" / rid / "log.txt"),
                  str(tb_root(self.home, lv["workspace_id"]) / rid) if kind == "train" else None, _now(), level_id, kind),
             )  # fmt: skip
-            if be.paid:  # the monthly cap counts this run's confirmed total from now (Fable 1, §9.10.7)
-                remote_runs.reserve(c, runner["id"], rid, confirm or {})
+            if be.paid:  # the confirmed machine, held against the cap from now (§9.10.7 1, 3; never saved)
+                confirm = remote_runs.admit(
+                    c, Owner.level(level_id, lv["workspace_id"]), runner, rid, confirm or {}
+                )
             c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), lv["env_hash"]))
         owner = Owner.level(level_id, lv["workspace_id"])
         if not be.detached:

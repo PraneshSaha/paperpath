@@ -47,6 +47,8 @@ export interface Experiment {
   papers: PaperBrief[];
   items: { id: string; kind: string; text: string; status: string }[];
   live_run: string | null;
+  /** this experiment's machine per paid provider; a missing one means Compute's defaults (M9a-4) */
+  machines: Partial<Record<import("./runners").Provider, import("./runners").Machine>>;
   folder: string;
   files: ExpFile[];
   runs: ExpRun[];
@@ -121,7 +123,10 @@ export const journal = {
   readFile: (id: string, path: string) => get<{ path: string; text: string }>(`/experiments/${enc(id)}/file${qs({ path })}`),
   writeFile: (id: string, path: string, text: string) => put<{ ok: boolean }>(`/experiments/${enc(id)}/file`, { path, text }),
   deleteFile: (id: string, path: string) => del(`/experiments/${enc(id)}/file${qs({ path })}`),
-  /** `confirm`: what the paid-run drawer showed (Modal); nothing for this Mac or SSH */
+  /** the Run card's Change: this provider's machine for the next runs (null: Compute's defaults again) */
+  setMachine: (id: string, provider: import("./runners").Provider, machine: import("./runners").Machine | null) =>
+    put<{ machines: Experiment["machines"] }>(`/experiments/${enc(id)}/machine`, { provider, machine }),
+  /** `confirm`: what the paid-run drawer showed (Modal or RunPod); nothing for this Mac or SSH */
   run: (id: string, confirm?: PaidConfirm) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`, confirm ? { confirm } : {}),
   entries: (f: { experiment_id?: string; kind?: string; paper_id?: number } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
   addNote: (b: { body: string; experiment_id?: string; paper_id?: number }) => post<{ id: string }>("/journal", b),

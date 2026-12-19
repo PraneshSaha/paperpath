@@ -14,6 +14,10 @@ from typing import Any
 LIVE = ("queued", "provisioning", "running")
 
 
+# the runner kinds an experiment can run on (one list: settings, start and the UI read it, §9.10.7 item 9)
+EXPERIMENT_KINDS = ("local", "ssh", "modal", "runpod")
+
+
 @dataclass(frozen=True)
 class Owner:
     """Who a run belongs to: an exercise level (its workspace) or, from M9a-2, an experiment."""

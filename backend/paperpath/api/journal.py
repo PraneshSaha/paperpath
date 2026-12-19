@@ -129,6 +129,24 @@ async def patch(eid: str, body: ExperimentPatch, rt: RT) -> dict[str, Any]:
     return {"ok": True}
 
 
+class MachineIn(BaseModel):
+    provider: Literal["modal", "runpod"]
+    machine: dict[str, Any] | None = None  # None: forget it (Compute's defaults again)
+
+
+@router.put("/experiments/{eid}/machine")
+async def set_machine(eid: str, body: MachineIn, rt: RT) -> dict[str, Any]:
+    """The Run card's Change (§9.10.2): this provider's machine for the next runs. Not while one is going."""
+    from paperpath.services import remote_runs
+
+    with _Err():
+        async with rt.db.write() as c:
+            remote_runs.set_experiment_machine(c, eid, body.provider, body.machine)
+            machines = remote_runs.experiment_machines(c, eid)
+    _changed(rt, eid)
+    return {"machines": machines}
+
+
 @router.delete("/experiments/{eid}")
 async def remove(eid: str, rt: RT) -> dict[str, Any]:
     with _Err():

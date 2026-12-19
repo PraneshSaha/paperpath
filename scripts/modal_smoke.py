@@ -16,6 +16,8 @@ What it checks, through the same adapter and wrapper PaperPath uses:
   5. Modal's own timeout ends a sandbox at or before its deadline, leaving no state.json (→ timed_out)
   6. the sweep: listing by this install's tag finds only its own sandboxes; another install's is untouched
   7. nothing the run wrote contains the token
+  8. M9a-4: a sandbox that reserves less than its limit (⅛ core, 1 GiB reserved; 0.5 core, 2 GiB at most) runs, and
+     can use memory above what it reserved
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from paperpath.runners import envs, modal_client, remote  # noqa: E402
+from paperpath.runners import envs, machines, modal_client, remote  # noqa: E402
 from paperpath.runners.modal_client import VOL, ModalClient, ModalError  # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
@@ -94,14 +96,21 @@ def client_python() -> str:
     return sys.executable if FAKE else ModalClient.python
 
 
+SMOKE_MACHINE = machines.modal_machine(
+    {"gpu": "", "cpu": 0.5, "memory_gib": 2}
+)  # the cheapest that shows request < limit
+
+
 def start(cl: ModalClient, install: str, image: object, tmp: Path, code: str, *, wrapper_timeout: float,
           sandbox_timeout: int, other_install: str | None = None) -> tuple[str, str]:  # fmt: skip
     rid = "run-" + secrets.token_hex(6)
     d = run_dir(tmp, rid, code, wrapper_timeout)
     cl.upload(install, d, f"runs/{rid}")
     tags = {"paperpath": other_install or install, "run": rid}
+    req = machines.modal_request(SMOKE_MACHINE)  # what PaperPath reserves for this machine
     sid = cl.create(install=install, image=image, args=[cl.python, f"{VOL}/runs/{rid}/{remote.WRAPPER_NAME}", "run.json"],
-                    workdir=f"{VOL}/runs/{rid}", tags=tags, timeout=sandbox_timeout, gpu=None)  # fmt: skip
+                    workdir=f"{VOL}/runs/{rid}", tags=tags, timeout=sandbox_timeout, gpu=None,
+                    cpu=(req[0], SMOKE_MACHINE["cpu"]), memory=(req[1], SMOKE_MACHINE["memory_gib"] * 1024))  # fmt: skip
     started[sid] = time.time()
     return rid, sid
 
@@ -221,10 +230,20 @@ def main() -> int:
         time.sleep(3)
         check("sweep: another install's sandbox is untouched", cl.poll(theirs) is None)
 
+        # 8 request below the limit, and memory used above the request (Fable 7)
+        mem = "b = bytearray(1536 * 1024 * 1024)\nb[::4096] = b'x' * len(b[::4096])\nprint('held 1.5 GiB', flush=True)\n"
+        rid4, sid4 = start(cl, install, image, tmp, mem, wrapper_timeout=90, sandbox_timeout=150)
+        sids.append(sid4)
+        st4 = wait_state(cl, install, rid4, 140)
+        log4 = (cl.read(install, f"runs/{rid4}/log.txt") or b"").decode()
+        check("a sandbox reserving less than its limit runs and uses 1.5 GiB of its 2 GiB (1 GiB reserved)",
+              bool(st4) and st4.get("returncode") == 0 and "held 1.5 GiB" in log4,
+              f"{json.dumps(st4)} {log4.strip()[-120:]}")  # fmt: skip
+
         # 7 the token never lands in what a run writes
         blobs = [
             cl.read(install, f"runs/{r}/{f}") or b""
-            for r in (rid, rid2, rid3)
+            for r in (rid, rid2, rid3, rid4)
             for f in ("log.txt", "run.json", "state.json")
         ]
         check(
@@ -239,7 +258,7 @@ def main() -> int:
             cl.remove(install, f"runs/{r}")
     secs = sum(min(time.time(), t + 300) - t for t in started.values())
     print(
-        f"\nAbout {secs:.0f} sandbox-seconds on CPU: roughly ${secs * modal_client.rate_per_s(''):.3f} at the published rates."
+        f"\nAbout {secs:.0f} sandbox-seconds on CPU: at most ${secs * machines.modal_rates(SMOKE_MACHINE)['per_s']:.3f} at the published rates."
     )
     print(
         f"The empty Volume paperpath-{install} is left on your account; delete it with `modal volume delete paperpath-{install}` if you like."

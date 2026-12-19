@@ -17,7 +17,9 @@ import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
 import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type Experiment, type ExperimentStatus } from "../../lib/journal";
 import { shortTitle } from "../../lib/onward";
-import { isPaid, money, PROVIDER_NAME, runnerLabel, useRunners, type RunnerKind } from "../../lib/runners";
+import { isPaid, machineSummary, money, PROVIDER_NAME, runnerLabel, useRunners, type Machine, type Provider, type RunnerKind } from "../../lib/runners";
+import { MachinePicker, useMachineQuote } from "../../components/impl/MachinePicker";
+import { Drawer } from "../../components/ui/drawer";
 import { PaidConfirmDrawer, usableRunners } from "../../components/impl/RunnerPicker";
 import type { PaidConfirm } from "../../lib/impl";
 import { useSSE } from "../../lib/sse";
@@ -293,7 +295,7 @@ function RunCard({ e }: { e: Experiment }) {
   const [cmd, setCmd] = useState(e.command);
   useEffect(() => setCmd(e.command), [e.command]);
   const update = useMutation({ mutationFn: (b: Parameters<typeof journal.update>[1]) => journal.update(e.id, b), onSuccess: () => void qc.invalidateQueries({ queryKey: ["journal"] }) });
-  const usable = usableRunners(rs.data?.runners).filter((r) => r.kind !== "runpod"); // RunPod runs experiments later
+  const usable = usableRunners(rs.data?.runners);
   const chosen = usable.find((r) => r.id === e.runner_id) ?? usable.find((r) => r.is_default) ?? usable.find((r) => r.kind === "local");
   const local = !chosen || chosen.kind === "local";
   const paid = chosen && isPaid(chosen.kind) ? chosen.kind : null;
@@ -310,13 +312,13 @@ function RunCard({ e }: { e: Experiment }) {
       setLog([]);
       setConfirming(false);
       void qc.invalidateQueries({ queryKey: ["journal"] });
-      toast(confirm && paid ? `Starting a ${PROVIDER_NAME[paid]} sandbox (at most ${money(confirm.total)})` : `Running on ${chosen ? runnerLabel(chosen) : "Local"}`);
+      toast(confirm && paid ? `Starting on ${PROVIDER_NAME[paid]} (at most ${money(confirm.total)})` : `Running on ${chosen ? runnerLabel(chosen) : "Local"}`);
     },
   });
   const hint = local
     ? "This Mac: free. The environment comes from requirements.txt."
     : paid
-      ? `${rs.data?.modal.gpus.find((g) => g.id === rs.data?.modal.gpu)?.name ?? "The default GPU"} by default; you confirm the cost before it starts. Keeps running if you close PaperPath.`
+      ? "You confirm the most it can cost before each run. Keeps running if you close PaperPath."
       : "Over SSH; keeps running if you close PaperPath. The host installs the environment itself.";
   const stop = useMutation({ mutationFn: () => impl.stop(live ?? "") });
   return (
@@ -338,6 +340,7 @@ function RunCard({ e }: { e: Experiment }) {
           ))}
         </select>
       </Field>
+      {paid && <MachineField e={e} provider={paid} />}
       <Field label="Time limit" htmlFor="exp-limit">
         <select id="exp-limit" value={e.timeout_s} onChange={(x) => update.mutate({ timeout_s: Number(x.target.value) })}>
           {TIME_LIMITS.map((s) => (
@@ -347,7 +350,7 @@ function RunCard({ e }: { e: Experiment }) {
           ))}
         </select>
       </Field>
-      <span className="text-[12px] text-muted">Each run keeps a copy of the code and command under runs/&lt;run&gt;/code/; outputs come back up to 200 MB. RunPod for experiments comes later.</span>
+      <span className="text-[12px] text-muted">Each run keeps a copy of the code and command under runs/&lt;run&gt;/code/; outputs come back up to 200 MB.</span>
       {local && !envReady && e.env.state ? (
         <EnvConfirm env={e.env.state} levelTitle={e.title} noun="experiment" />
       ) : live ? (
@@ -376,6 +379,68 @@ function RunCard({ e }: { e: Experiment }) {
       )}
       <ErrorText error={run.error ?? update.error ?? stop.error} />
     </Card>
+  );
+}
+
+/** The Run card's Machine line (docs/phases/M9a.md §9.10.2): this provider's machine, or Compute's defaults,
+ * and Change, which opens the same picker. A run keeps the machine it started with, so Change waits while one
+ * is going. */
+function MachineField({ e, provider }: { e: Experiment; provider: Provider }) {
+  const qc = useQueryClient();
+  const toast = useToast((s) => s.show);
+  const saved = e.machines?.[provider] ?? null;
+  const q = useMachineQuote(provider, saved);
+  const [draft, setDraft] = useState<Machine | null>(null);
+  const save = useMutation({
+    mutationFn: (m: Machine | null) => journal.setMachine(e.id, provider, m),
+    onSuccess: (_r, m) => {
+      void qc.invalidateQueries({ queryKey: ["journal"] });
+      setDraft(null);
+      toast(m ? "Machine saved for this experiment" : "Back to your Compute defaults");
+    },
+  });
+  const live = !!e.live_run;
+  const d = q.data;
+  return (
+    <Field
+      label="Machine"
+      hint={
+        live
+          ? "A run is going. Change applies from the next run."
+          : d
+            ? `${provider === "modal" ? "Up to " : ""}${money(d.price_per_hr)}/hr. Saved with this experiment and used for its next runs.`
+            : undefined
+      }
+    >
+      <div className="flex min-h-[var(--h-control)] items-center gap-2 rounded-[var(--radius-control)] border border-line px-2.5 text-[13px]" data-testid="exp-machine">
+        <span className="min-w-0 flex-1">{d ? machineSummary(provider, d.machine, d.machine_name) : q.error ? "Can't price it right now" : "…"}</span>
+        {!saved && <Pill>your Compute defaults</Pill>}
+        <Button size="sm" onClick={() => setDraft(saved ?? d?.machine ?? null)} disabled={live || !d} title={live ? "A run is going: changes apply from the next run" : undefined} data-testid="exp-machine-change">
+          Change
+        </Button>
+      </div>
+      {draft && (
+        <Drawer
+          open
+          onOpenChange={(v) => !v && setDraft(null)}
+          title="Machine for this experiment"
+          description={`${PROVIDER_NAME[provider]} · used for this experiment's next runs`}
+          footer={
+            <Toolbar>
+              <Button variant="primary" onClick={() => save.mutate(draft)} disabled={save.isPending} data-testid="exp-machine-save">
+                Save
+              </Button>
+              <Button variant="ghost" onClick={() => save.mutate(null)} disabled={save.isPending || !saved}>
+                Use Compute defaults
+              </Button>
+            </Toolbar>
+          }
+        >
+          <MachinePicker provider={provider} value={draft} onChange={setDraft} idPrefix="em" />
+          <ErrorText error={save.error} />
+        </Drawer>
+      )}
+    </Field>
   );
 }
 

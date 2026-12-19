@@ -28,6 +28,9 @@ import httpx
 
 API = "https://api.runpod.io/v2"
 IMAGE = "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04"
+# CPU pods: Runpod's own CPU base image (python3, openssh-server; ~700 MB), not the CUDA one (§9.10.7 item 8)
+CPU_IMAGE = "runpod/base:3.0.0-ubuntu2404"
+PRICE_SLACK = 1.02  # a created pod's `cost` may be up to 2% (plus half a cent) over the estimate (rounding)
 NAME_PREFIX = "paperpath-"
 DEFAULT_BUDGET = 5.0
 DEFAULT_MONTHLY_CAP = 20.0
@@ -164,7 +167,7 @@ def plan_run(
     run's own limit starts (a pod's boot and install; a Modal sandbox's margin)."""
     price = round(price_per_gpu * count, 4)
     if price <= 0:
-        return price, 0, 0, "This GPU has no price for that cloud."
+        return price, 0, 0, "This machine has no price right now."
     want_h = (run_timeout_s + setup_s) / 3600
     max_h = min(want_h, budget / price)
     total = round(price * max_h, 2)
@@ -176,7 +179,7 @@ def plan_run(
             max_h,
             total,
             (
-                f"${budget:.2f} buys {max_h * 60:.0f} minutes of this machine: not enough to set up and run. Raise the budget or pick a cheaper GPU."
+                f"${budget:.2f} buys {max_h * 60:.0f} minutes of this machine: not enough to set up and run. Raise the per-run limit or pick a smaller machine."
             ),
         )
     if month_spent + total > monthly_cap + 1e-9:
@@ -283,12 +286,34 @@ class Client:
             })  # fmt: skip
         return sorted(out, key=lambda g: g["secure"] or g["community"] or 1e9)
 
+    async def cpus(self) -> list[dict[str, Any]]:
+        """CPU pod types (`/v2/catalog/cpus`): price per vCPU per hour (Secure cloud), memory per vCPU."""
+        d = await self._req("GET", "/catalog/cpus", params={"product": "POD", "include": "AVAILABILITY"})
+        out = []
+        for c in (d or {}).get("cpus", []):
+            v, price = c.get("vcpu") or {}, c.get("price") or {}
+            out.append({
+                "id": c.get("id"), "name": c.get("name") or c.get("id"), "group": c.get("group"),
+                "vcpu_min": v.get("min") or 2, "vcpu_max": v.get("max") or 32,
+                "ram_gb_per_vcpu": c.get("ramGbPerVcpu"), "max_disk_gb_per_vcpu": c.get("maxContainerDiskGbPerVcpu"),
+                "price_per_vcpu": price.get("securePerVcpu") or None, "availability": c.get("availability"),
+            })  # fmt: skip
+        return sorted(out, key=lambda c: c["price_per_vcpu"] or 1e9)
+
     async def create(
-        self, *, name: str, gpu_id: str, count: int, cloud: str, stop_at: datetime, env: dict[str, str], args: str,
-        image: str = IMAGE, disk_gb: int = 40,
+        self, *, name: str, stop_at: datetime, env: dict[str, str], args: str, cloud: str = "SECURE",
+        gpu_id: str | None = None, count: int = 1, cpu_id: str | None = None, vcpu: int = 0,
+        image: str | None = None, disk_gb: int = 40,
     ) -> dict[str, Any]:  # fmt: skip
+        """A GPU pod (`gpu_id`, `count`) or a CPU pod (`cpu_id`, `vcpu`): exactly one of the two."""
+        if bool(gpu_id) == bool(cpu_id):
+            raise ValueError("a pod has a GPU or a CPU type, not both or neither")
+        machine = (
+            {"gpu": {"id": gpu_id, "count": count}} if gpu_id else {"cpu": {"id": cpu_id, "vcpuCount": vcpu}}
+        )
         body = {
-            "name": name, "image": image, "gpu": {"id": gpu_id, "count": count}, "cloud": cloud, "disk": disk_gb,
+            "name": name, "image": image or (IMAGE if gpu_id else CPU_IMAGE), **machine,
+            "cloud": cloud if gpu_id else "SECURE", "disk": disk_gb,
             "env": env, "ports": ["22/tcp"], "startSsh": True, "args": args,
             "stopAt": stop_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "restarts": {"policy": "NEVER", "terminateOnExit": True},

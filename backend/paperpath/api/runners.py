@@ -93,6 +93,9 @@ class RunpodIn(BaseModel):
     gpu_id: str | None = Field(default=None, max_length=120)
     count: int | None = Field(default=None, ge=1, le=8)
     cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
+    kind: str | None = Field(default=None, pattern="^(gpu|cpu)$")  # the default machine: a GPU or a CPU pod
+    cpu_id: str | None = Field(default=None, max_length=40)
+    vcpu: int | None = Field(default=None, ge=2, le=32)
     budget: float | None = None
     monthly_cap: float | None = None
 
@@ -109,6 +112,8 @@ class ModalIn(BaseModel):
     token_id: str | None = Field(default=None, max_length=200)
     token_secret: str | None = Field(default=None, max_length=200)
     gpu: str | None = Field(default=None, max_length=20)
+    cpu: float | None = None  # default cores and memory (§9.10.2)
+    memory_gib: int | None = None
     budget: float | None = None
     monthly_cap: float | None = None
 
@@ -130,6 +135,7 @@ class OwnerRef(BaseModel):
 class PaidEstimateIn(BaseModel):
     owner: OwnerRef
     provider: str = Field(pattern="^(runpod|modal)$")
+    machine: dict[str, Any] | None = None  # else the experiment's saved machine, else Compute's defaults
     gpu_id: str | None = Field(default=None, max_length=120)
     count: int | None = Field(default=None, ge=1, le=8)
     cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
@@ -181,17 +187,27 @@ async def choose(level_id: str, body: RunnerChoice, rt: RT) -> dict[str, Any]:
             return impl._runner_brief(c, lv["workspace_id"])
 
 
-class EstimateIn(BaseModel):
-    gpu_id: str | None = Field(default=None, max_length=120)
-    count: int | None = Field(default=None, ge=1, le=8)
-    cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
-    budget: float | None = Field(default=None, gt=0, le=500)
+class QuoteIn(BaseModel):
+    machine: dict[str, Any] | None = None  # partial: filled from Compute's defaults
 
 
-@router.post("/impl/levels/{level_id}/runpod-estimate")
-async def runpod_estimate(level_id: str, body: EstimateIn, rt: RT) -> dict[str, Any]:
+@router.post("/runners/{provider}/quote")
+async def machine_quote(provider: str, body: QuoteIn, rt: RT) -> dict[str, Any]:
+    """The machine picker's numbers: a machine priced, its options, the provider's default (§9.10.2)."""
     with _Err():
-        return await remote_runs.estimate(rt.db, level_id, body.model_dump(exclude_none=True))
+        return await remote_runs.machine_quote(rt.db, provider, body.machine)
+
+
+@router.get("/runners/runpod/cpus")
+async def cpus(rt: RT) -> dict[str, Any]:
+    from paperpath.runners import runpod
+    from paperpath.services import secrets
+
+    try:
+        async with runpod.Client(secrets.get_secret(remote_runs.SECRET_RUNPOD) or "") as cl:
+            return {"cpus": await cl.cpus()}
+    except runpod.RunPodError as e:
+        raise HTTPException(409, str(e)) from None
 
 
 @router.get("/runs")

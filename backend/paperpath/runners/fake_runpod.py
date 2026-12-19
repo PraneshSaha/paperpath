@@ -55,6 +55,15 @@ GPUS: list[dict[str, Any]] = [
 ]
 
 
+# like the live /v2/catalog/cpus (checked 2026-12-18): price per vCPU per hour, Secure only
+CPUS: list[dict[str, Any]] = [
+    {"id": "cpu3c", "name": "Compute-Optimized", "group": "CPU3", "vcpu": {"min": 2, "max": 32}, "ramGbPerVcpu": 2,
+     "maxContainerDiskGbPerVcpu": 10, "price": {"securePerVcpu": 0.03}, "availability": "HIGH"},
+    {"id": "cpu5g", "name": "General Purpose", "group": "CPU5", "vcpu": {"min": 2, "max": 32}, "ramGbPerVcpu": 4,
+     "maxContainerDiskGbPerVcpu": 10, "price": {"securePerVcpu": 0.046}, "availability": "HIGH"},
+]  # fmt: skip
+
+
 class Fake:
     def __init__(self, sshd_dir: Path, base_template: str, *, boot_s: float = 1.0) -> None:
         self.sshd_dir = sshd_dir
@@ -64,6 +73,7 @@ class Fake:
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.calls: list[dict[str, Any]] = []
         self.tasks: set[asyncio.Task[Any]] = set()
+        self.price_factor = 1.0  # POST /__price?factor=1.5: created pods cost more than the catalogue says
 
     def port(self) -> int:
         return int((self.sshd_dir / "port").read_text())
@@ -160,15 +170,28 @@ def app(fake: Fake) -> Starlette:
         fake.calls[-1]["body"] = {k: v for k, v in body.items() if k != "env"} | {
             "env_keys": sorted((body.get("env") or {}).keys())
         }
-        g = next((x for x in GPUS if x["id"] == (body.get("gpu") or {}).get("id")), None)
-        if g is None:
-            return JSONResponse({"error": "no such gpu type"}, status_code=400)
+        # like RunPod: exactly one of gpu or cpu; a CPU pod's vCPUs are a power of two within its type
+        if ("gpu" in body) == ("cpu" in body):
+            return JSONResponse({"error": "exactly one of gpu or cpu"}, status_code=400)
         cloud = (body.get("cloud") or "SECURE").lower()
+        if "cpu" in body:
+            c = next((x for x in CPUS if x["id"] == body["cpu"].get("id")), None)
+            n = int(body["cpu"].get("vcpuCount") or 0)
+            if c is None or n < 2 or n & (n - 1) or not c["vcpu"]["min"] <= n <= c["vcpu"]["max"]:
+                return JSONResponse({"error": "invalid cpu flavor or vcpuCount"}, status_code=400)
+            if int(body.get("disk") or 0) > n * c["maxContainerDiskGbPerVcpu"]:
+                return JSONResponse({"error": "disk over the CPU type's limit"}, status_code=400)
+            cost = c["price"]["securePerVcpu"] * n
+        else:
+            g = next((x for x in GPUS if x["id"] == (body.get("gpu") or {}).get("id")), None)
+            if g is None:
+                return JSONResponse({"error": "no such gpu type"}, status_code=400)
+            cost = g["price"][cloud] * int((body.get("gpu") or {}).get("count", 1))
         pid = secrets.token_hex(7)
         fake.authorise((body.get("env") or {}).get("PUBLIC_KEY", ""))
         fake.pods[pid] = {
             "id": pid, "name": body["name"], "status": "PROVISIONING", "image": body.get("image"),
-            "cost": round(g["price"][cloud] * int((body.get("gpu") or {}).get("count", 1)), 4),
+            "cost": round(cost * fake.price_factor, 4),
             "cloud": cloud.upper(), "stopAt": body.get("stopAt"), "restarts": body.get("restarts"),
             "createdAt": _now(), "env": body.get("env") or {},
         }  # fmt: skip
@@ -190,6 +213,15 @@ def app(fake: Fake) -> Starlette:
             return Response(status_code=204)
         return JSONResponse(fake.view(p))
 
+    async def cpus(r: Request) -> Response:
+        if not authed(r):
+            return no()
+        return JSONResponse({"cpus": CPUS})
+
+    async def price(r: Request) -> Response:
+        fake.price_factor = float(r.query_params.get("factor", "1"))
+        return JSONResponse({"price_factor": fake.price_factor})
+
     async def calls(_r: Request) -> Response:
         return JSONResponse(
             {
@@ -200,6 +232,8 @@ def app(fake: Fake) -> Starlette:
 
     return Starlette(routes=[
         Route("/v2/catalog/gpus", gpus),
+        Route("/v2/catalog/cpus", cpus),
+        Route("/__price", price, methods=["POST"]),
         Route("/v2/pods", pods, methods=["GET", "POST"]),
         Route("/v2/pods/{pid}", pod, methods=["GET", "DELETE"]),
         Route("/__calls", calls),

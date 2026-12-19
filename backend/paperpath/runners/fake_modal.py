@@ -103,9 +103,12 @@ class FakeModal:
                 t.write_bytes(p.read_bytes())
 
     def create(self, *, install: str, image: Any, args: list[str], workdir: str, tags: dict[str, str],
-               timeout: int, gpu: str | None) -> str:  # fmt: skip
+               timeout: int, gpu: str | None, cpu: tuple[float, float], memory: tuple[int, int]) -> str:  # fmt: skip
         CALLS.append({"op": "create", "args": args, "workdir": workdir, "tags": dict(tags), "timeout": timeout,
-                      "gpu": gpu, "image": image})  # fmt: skip
+                      "gpu": gpu, "image": image, "cpu": cpu, "memory": memory})  # fmt: skip
+        # Modal's rules: a reservation within its limit, at least 0.125 core and 128 MiB (Fable 13)
+        if not (0.125 <= cpu[0] <= cpu[1] and 128 <= memory[0] <= memory[1]):
+            raise ModalError(message(type("InvalidError", (Exception,), {})("bad cpu/memory")))
         time.sleep(0.3)  # Modal takes a moment to schedule a sandbox
         sid = "sb-" + uuid.uuid4().hex[:12]
         cwd = self._map(workdir, install)

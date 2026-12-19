@@ -117,7 +117,8 @@ async def reset_file(level_id: str, body: PathIn, rt: RT) -> dict[str, Any]:
 class PaidConfirm(BaseModel):
     """What a paid run's confirmation showed (RunPod or Modal): the run starts only if it still holds."""
 
-    gpu_id: str = Field(max_length=120)  # "" = Modal's CPU only
+    machine: dict[str, Any] | None = None  # the machine it showed (§9.10): what runs, saved on Start
+    gpu_id: str | None = Field(default=None, max_length=120)  # before machines: "" = Modal's CPU only
     count: int = Field(default=1, ge=1, le=8)
     cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")  # RunPod only
     budget: float = Field(gt=0, le=500)

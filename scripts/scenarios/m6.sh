@@ -1,6 +1,6 @@
 #!/bin/zsh
 # M6 acceptance scenarios (docs/testing/M6-scenarios.md), driven through a real, headed browser.
-# Usage: m6.sh <section>   up · S H R P N Q X L Z · O (live Claude Code as the Socratic opponent) · down
+# Usage: m6.sh <section>   up · S H R E P N Q X L Z · O (live Claude Code as the Socratic opponent) · down
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (server data folder), WORK (scratch: sshd, fake pods,
 # keyring, logs), PDFS (M2 fixture PDFs). Ports: app 7916, fake RunPod 7990.
 # Nothing leaves this machine except PyPI downloads for the exercise env and, in O, the Claude Code calls.
@@ -20,6 +20,7 @@ const api=async(p,o={})=>{const r=await fetch('/api'+p,{...o,headers:{'x-paperpa
 const lvl=async(id)=>(await api('/impl/levels/'+id)).body;
 const run=async(id)=>(await api('/impl/runs/'+id)).body;
 const toastTxt=()=>norm(qa('[role=status]').map(e=>e.innerText).join(' '));
+const setSel=(el,v)=>{el.value=v; el.dispatchEvent(new Event('change',{bubbles:true}));};
 const btnByText=(t,root=document)=>{const bs=[...root.querySelectorAll('button,[role=menuitem]')]; return bs.find(b=>norm(b.innerText)===t) || bs.find(b=>norm(b.querySelector('span')?.innerText)===t);};"
 
 maskpaths() { js 'qa(".kv dd code").forEach(c=>c.textContent="$HOMEDIR/envs"); return "ok";' >/dev/null; }
@@ -162,13 +163,53 @@ R)  # a level on the SSH host: notice, run, pass, Stop, reattach after a restart
   go "$(IMPL 1)"; sleep 2; setCode "$SOL"
   ;;
 
+E)  # M9a-4: experiments on RunPod (the fake API; its pods are the test sshd), as a CPU pod and as a GPU pod
+  EX=$(apiSh POST /experiments '{"title":"RunPod pods on the fake","hypothesis":"Both pod types run it.","paper_ids":[]}' | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+  MJ=$(python3 -c 'import json;print(json.dumps({"path":"main.py","text":"from pathlib import Path\nPath(\"outputs\").mkdir(exist_ok=True)\nPath(\"outputs/r.txt\").write_text(\"ok\")\nprint(\"done on the pod\", flush=True)\n"}))')
+  apiSh PUT /experiments/$EX/file "$MJ" >/dev/null; apiSh PUT /experiments/$EX/file '{"path":"requirements.txt","text":""}' >/dev/null
+  go "/journal/$EX"; sleep 2.5
+  check E1 "RunPod is offered for experiments now" '
+    const o=qa("[data-testid=exp-runner] option").map(x=>x.textContent); return [o.includes("RunPod"), o.join(" | ")];'
+  js 'setSel(q("[data-testid=exp-runner]"), "runpod"); return "ok";' >/dev/null; sleep 2.5
+  click '[data-testid=exp-machine-change]'; sleep 2
+  js 'btnByText("CPU pod").click(); return "ok";' >/dev/null; sleep 2
+  check E2 "Change → CPU pod: CPU types from the live catalogue, vCPUs, memory following the type, a per-pod price" '
+    await waitFor(()=>q("#em-cpu-type"), 15000); const o=qa("#em-cpu-type option").map(x=>norm(x.textContent)); const t=txt("[data-testid=machine-runpod]");
+    return [o.length>=2 && o.every(x=>/vCPU\/hr/.test(x)) && /GB \(follows the type\)/.test(t) && /CPU pod \$0\.\d\d\/hr/.test(t) && /Secure cloud/.test(t), o.join(" | ")+" · "+t.slice(-120)];'
+  shot E2-cpu-pod
+  click '[data-testid=exp-machine-save]'; sleep 2
+  click '[data-testid=exp-run]'; waitJs 20 'q("[data-testid=paid-numbers]")'
+  check E3 "the confirmation shows the CPU pod and its price, and nothing is rented yet" '
+    const t=txt("[data-testid=paid-estimate]"); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="runpod" && r.experiment).length;
+    return [/CPU pod/.test(t) && /\$0\.06\/hr/.test(t) && n===0 && !q("[data-testid=paid-confirm]").disabled, t.slice(0,160)];'
+  click '[data-testid=paid-confirm]'
+  check E4 "the CPU-pod run succeeds" '
+    const ok=await waitFor(()=>/succeeded/.test(txt("[data-testid=experiment-runs]")), 150000); return [!!ok, txt("[data-testid=experiment-runs]").slice(0,120)];'
+  calls=$(curl -s $FAKE/__calls)
+  shcheck E4b "RunPod saw a CPU pod (cpu body, the CPU image, no gpu, disk within the cap), now terminated" \
+    $(printf '%s' "$calls" | python3 -c "
+import json,sys; d=json.load(sys.stdin); b=[x for x in d['calls'] if x['method']=='POST' and x['path']=='/v2/pods'][-1]['body']
+print(1 if b.get('cpu') and 'gpu' not in b and b['image'].startswith('runpod/base:') and b['disk']<=10*b['cpu']['vcpuCount'] and all(p['status']=='TERMINATED' for p in d['pods']) else 0)") \
+    "$(printf '%s' "$calls" | python3 -c "import json,sys; d=json.load(sys.stdin); b=[x for x in d['calls'] if x['method']=='POST' and x['path']=='/v2/pods'][-1]['body']; print(b.get('cpu'), b['image'], b['disk'])")"
+  shot E4-cpu-done
+  click '[data-testid=exp-run]'; waitJs 20 'q("[data-testid=paid-numbers]")'
+  js 'btnByText("GPU pod", q("[data-testid=paid-estimate]")).click(); return "ok";' >/dev/null; sleep 2.5
+  check E5 "switching to a GPU pod in the confirmation lists the GPUs by cloud with prices; the total follows" '
+    await waitFor(()=>qa("[data-testid=paid-estimate] [data-testid=mp-gpus] label").length, 15000); const t=txt("[data-testid=paid-numbers]");
+    return [/\$0\.\d\d\/hr/.test(t) && !/CPU pod/.test(t), t.slice(0,120)];'
+  click '[data-testid=paid-confirm]'
+  check E6 "the GPU-pod run succeeds; Start saved the GPU machine for the experiment" '
+    await waitFor(()=>(txt("[data-testid=experiment-runs]").match(/succeeded/g)||[]).length>=2, 150000); const e=(await api("/experiments/'$EX'")).body;
+    return [e.machines.runpod?.kind==="gpu", JSON.stringify(e.machines.runpod)];'
+  shot E6-gpu-done
+  ;;
 P)  # RunPod against the fake API (its pods are the test sshd): key, prices, confirmation, run, terminate, caps
   go /preferences/compute; sleep 1.5
   fill '[data-testid=rp-key]' 'rp_fake_test_key'; fill '[data-testid=rp-budget]' '2'; fill '[data-testid=rp-cap]' '10'
   click '[data-testid=rp-save]'; sleep 1.5
-  btn 'Prices'; sleep 1.5
-  check P1 "the key is saved write-only (only a hint shows) and the live GPU list loads with prices" '
-    const c=q("[data-testid=runpod-runner]"); const opts=qa("#rp-gpu option").map(o=>o.textContent);
+  check P1 "the key is saved write-only (only a hint shows) and the default machine lists the live GPUs with prices" '
+    await waitFor(()=>qa("[data-testid=runpod-default-machine] [data-testid=mp-gpus] label").length, 15000);
+    const c=q("[data-testid=runpod-runner]"); const opts=qa("[data-testid=runpod-default-machine] [data-testid=mp-gpus] label").map(o=>norm(o.innerText));
     return [/key saved/.test(c.innerText) && !/rp_fake_test_key/.test(c.innerText) && q("[data-testid=rp-key]").value==="" && opts.length>=2 && opts.every(o=>/\$\d/.test(o)), opts.slice(0,2).join(" | ")];'
   maskpaths; shot P1-runpod-settings
   go "$(IMPL 1)"; sleep 2.5
@@ -177,7 +218,7 @@ P)  # RunPod against the fake API (its pods are the test sshd): key, prices, con
   click '[data-testid=run-tests]'; waitJs 20 'q("[data-testid=paid-numbers]")'
   check P2 "Run tests on RunPod opens the cost confirmation first: price, longest run, the most it can cost, the month" '
     const t=txt("[data-testid=paid-numbers]"); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="runpod").length;
-    return [/\$0\.17 per hour/.test(t) && /At most/.test(t) && /This month/.test(t) && n===0 && !q("[data-testid=paid-confirm]").disabled, t.slice(0,220)+" · runpod runs before confirm: "+n];'
+    return [/\$0\.17\/hr/.test(t) && /At most/.test(t) && /This month/.test(t) && n===0 && !q("[data-testid=paid-confirm]").disabled, t.slice(0,220)+" · runpod runs before confirm: "+n];'
   shot P2-runpod-confirm
   click '[data-testid=paid-confirm]'
   waitJs 20 'q("[data-testid=remote-status]")'

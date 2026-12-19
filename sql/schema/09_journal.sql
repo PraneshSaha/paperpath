@@ -24,7 +24,7 @@ CREATE TABLE experiments (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   deleted_at TEXT
-);
+, machine_json TEXT);
 
 CREATE TABLE journal_entries (
   id TEXT PRIMARY KEY,

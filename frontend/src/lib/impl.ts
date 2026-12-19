@@ -68,14 +68,16 @@ export interface Run {
   cost_estimate?: number | null;
   price_per_hr?: number | null;
   deadman_deadline?: string | null;
-  remote?: { kind: "ssh" | "runpod" | "modal"; host: string | null; pod_id: string | null; gpu: string | null; terminated: boolean } | null;
+  remote?: { kind: "ssh" | "runpod" | "modal"; host: string | null; pod_id: string | null; gpu: string | null; machine_name?: string | null; machine?: import("./runners").Machine | null; terminated: boolean } | null;
   result: { returncode?: number | null; seconds?: number; timed_out?: boolean; tests: TestResult[]; passed?: number; total?: number; error?: string } | null;
   created_at: string;
   log?: string[];
 }
 /** What a paid run's confirmation showed (RunPod or Modal); the server recomputes and refuses if it grew. */
 export interface PaidConfirm {
-  gpu_id: string;
+  /** the machine the confirmation showed: what runs, and (for an experiment) saved on Start */
+  machine?: import("./runners").Machine;
+  gpu_id?: string;
   count?: number;
   cloud?: "SECURE" | "COMMUNITY" | null;
   budget: number;

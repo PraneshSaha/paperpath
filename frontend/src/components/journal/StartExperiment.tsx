@@ -4,6 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { journal, type PaperBrief } from "../../lib/journal";
+import { isPaid, runnerLabel, useRunners, type Machine } from "../../lib/runners";
+import { MachinePicker } from "../impl/MachinePicker";
+import { usableRunners } from "../impl/RunnerPicker";
+import { Segmented } from "../ui/bits";
 import { shortTitle } from "../../lib/onward";
 import { PaperSearch } from "../PaperSearch";
 import { useToast } from "../toast";
@@ -69,8 +73,21 @@ function ExperimentForm({
   const [papers, setPapers] = useState<PaperBrief[]>(p0);
   const [on, setOn] = useState<Set<number>>(new Set(p0.map((p) => p.id)));
   const [finding, setFinding] = useState(false);
+  // Where it runs (docs/phases/M9a.md §9.10.2): a runner, and for a paid one its machine (null: Compute's defaults)
+  const rs = useRunners();
+  const usable = usableRunners(rs.data?.runners);
+  const dflt = usable.find((r) => r.is_default) ?? usable.find((r) => r.kind === "local");
+  const [runnerId, setRunnerId] = useState<string | null>(null);
+  const runner = usable.find((r) => r.id === (runnerId ?? dflt?.id));
+  const paid = runner && isPaid(runner.kind) ? runner.kind : null;
+  const [machines, setMachines] = useState<Partial<Record<"modal" | "runpod", Machine>>>({});
   const create = useMutation({
-    mutationFn: () => journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_id: itemId }),
+    mutationFn: async () => {
+      const r = await journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_id: itemId });
+      if (runner && runner.id !== dflt?.id) await journal.update(r.id, { runner_id: runner.id });
+      if (paid && machines[paid]) await journal.setMachine(r.id, paid, machines[paid] ?? null);
+      return r;
+    },
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["journal"] });
       void qc.invalidateQueries({ queryKey: ["bank"] });
@@ -119,6 +136,23 @@ function ExperimentForm({
           </Button>
         )}
       </div>
+      {usable.length > 1 && runner && (
+        <div className="flex flex-col gap-2" data-testid="start-where">
+          <span className="text-[12.5px] font-medium">Where it runs</span>
+          <Segmented
+            label="Runner"
+            value={runner.id}
+            onChange={setRunnerId}
+            options={usable.map((r) => ({ value: r.id, label: <>{r.kind === "ssh" ? `${runnerLabel(r)} (SSH)` : runnerLabel(r)}{isPaid(r.kind) ? <span className="text-[11px] opacity-70">pay per second</span> : null}</> }))}
+          />
+          <span className="text-[12px] text-muted">
+            {paid
+              ? "Starts from your defaults in Compute. Each provider keeps its own machine, so switching back restores it. You'll see the most a run can cost before each run."
+              : "Free. You can change this later on the experiment's Run card."}
+          </span>
+          {paid && <MachinePicker key={paid} provider={paid} value={machines[paid] ?? null} onChange={(m) => setMachines((x) => ({ ...x, [paid]: m }))} idPrefix="se" />}
+        </div>
+      )}
       <Callout tone="info">
         A folder is made for it with <code>main.py</code> and <code>requirements.txt</code>, under <code>~/.paperpath/experiments/</code>.
         {opensIdea && (

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from paperpath.runners import base, envs, modal_client, proc, remote, runpod
+from paperpath.runners import base, envs, machines, modal_client, proc, remote, runpod
 from paperpath.services import impl, secrets
 
 log = logging.getLogger(__name__)
@@ -217,7 +217,7 @@ async def test_runner(db: Any, home: Path, rid: str) -> dict[str, Any]:
 
 # ---- RunPod settings and spend ------------------------------------------------------------------------
 RUNPOD_DEFAULTS = {
-    "gpu_id": "NVIDIA RTX A4000", "count": 1, "cloud": "SECURE",
+    "kind": "gpu", "gpu_id": "NVIDIA RTX A4000", "count": 1, "cloud": "SECURE", "cpu_id": "cpu3c", "vcpu": 2,
     "budget": runpod.DEFAULT_BUDGET, "monthly_cap": runpod.DEFAULT_MONTHLY_CAP,
 }  # fmt: skip
 
@@ -227,7 +227,16 @@ def runpod_settings(c: sqlite3.Connection) -> dict[str, Any]:
     cfg = {**RUNPOD_DEFAULTS, **(_j(r[0], {}) if r else {})}
     key = secrets.get_secret(SECRET_RUNPOD)
     return {**cfg, "enabled": r is not None, "has_key": key is not None, "key_hint": secrets.mask(key),
-            "month": runpod.month_key(), "month_spent": month_spent(c), "public_key": None}  # fmt: skip
+            "month": runpod.month_key(), "month_spent": month_spent(c), "public_key": None,
+            "machine": _runpod_default(cfg), "vcpus": list(machines.RUNPOD_VCPUS)}  # fmt: skip
+
+
+def _runpod_default(cfg: dict[str, Any]) -> dict[str, Any]:
+    if cfg.get("kind") == "cpu":
+        return machines.runpod_machine({"kind": "cpu", "cpu_id": cfg["cpu_id"], "vcpu": cfg["vcpu"]})
+    return machines.runpod_machine(
+        {"kind": "gpu", "gpu_id": cfg["gpu_id"], "count": cfg["count"], "cloud": cfg["cloud"]}
+    )
 
 
 def save_runpod(c: sqlite3.Connection, body: dict[str, Any]) -> None:
@@ -239,13 +248,19 @@ def save_runpod(c: sqlite3.Connection, body: dict[str, Any]) -> None:
         secrets.set_secret(SECRET_RUNPOD, k)
     cur = c.execute("SELECT config_json, is_archived FROM runners WHERE id = ?", (RUNPOD_ID,)).fetchone()
     cfg = {**RUNPOD_DEFAULTS, **(_j(cur[0], {}) if cur else {})}
-    for k in ("gpu_id", "cloud"):
+    for k in ("gpu_id", "cloud", "kind", "cpu_id"):
         if body.get(k):
             cfg[k] = str(body[k])
     if cfg["cloud"] not in ("SECURE", "COMMUNITY"):
         raise RunnerError("Cloud is SECURE or COMMUNITY.", 422)
     if body.get("count") is not None:
         cfg["count"] = max(1, min(8, int(body["count"])))
+    if body.get("vcpu") is not None:
+        cfg["vcpu"] = int(body["vcpu"])
+    try:
+        _runpod_default(cfg)  # the default machine must be a valid one
+    except machines.MachineError as e:
+        raise RunnerError(str(e), 422) from None
     for k, hi in (("budget", 500.0), ("monthly_cap", 5000.0)):
         if body.get(k) is not None:
             v = float(body[k])
@@ -268,7 +283,9 @@ def save_runpod(c: sqlite3.Connection, body: dict[str, Any]) -> None:
 
 # ---- Modal settings ---------------------------------------------------------------------------------
 MODAL_DEFAULTS: dict[str, Any] = {
-    "gpu": "A10",
+    "gpu": machines.MODAL_DEFAULT["gpu"],
+    "cpu": machines.MODAL_DEFAULT["cpu"],
+    "memory_gib": machines.MODAL_DEFAULT["memory_gib"],
     "budget": runpod.DEFAULT_BUDGET,
     "monthly_cap": runpod.DEFAULT_MONTHLY_CAP,
 }
@@ -301,11 +318,17 @@ def modal_settings(c: sqlite3.Connection) -> dict[str, Any]:
     r = c.execute("SELECT config_json FROM runners WHERE id = ? AND is_archived = 0", (MODAL_ID,)).fetchone()
     cfg = {**MODAL_DEFAULTS, **(_j(r[0], {}) if r else {})}
     tok = _modal_token()
-    return {"gpu": cfg["gpu"], "budget": cfg["budget"], "monthly_cap": cfg["monthly_cap"], "enabled": r is not None,
+    return {"gpu": cfg["gpu"], "cpu": cfg["cpu"], "memory_gib": cfg["memory_gib"], "machine": _modal_default(cfg),
+            "cores": list(machines.MODAL_CORES), "memory": list(machines.MODAL_MEMORY_GIB),
+            "budget": cfg["budget"], "monthly_cap": cfg["monthly_cap"], "enabled": r is not None,
             "has_token": tok is not None, "token_hint": secrets.mask(tok[0]) if tok else None,
             "workspace": cfg.get("workspace"), "last_test": cfg.get("last_test"), "last_sweep": cfg.get("last_sweep"),
             "month": runpod.month_key(), "month_spent": month_spent(c, MODAL_ID), "gpus": modal_client.gpu_options(),
             "rates_as_of": modal_client.MODAL_RATES["as_of"]}  # fmt: skip
+
+
+def _modal_default(cfg: dict[str, Any]) -> dict[str, Any]:
+    return machines.modal_machine({"gpu": cfg["gpu"], "cpu": cfg["cpu"], "memory_gib": cfg["memory_gib"]})
 
 
 def save_modal(c: sqlite3.Connection, body: dict[str, Any]) -> None:
@@ -325,10 +348,13 @@ def save_modal(c: sqlite3.Connection, body: dict[str, Any]) -> None:
     if tid:
         cfg.pop("workspace", None)
         cfg["last_test"] = None
-    if body.get("gpu") is not None:
-        if body["gpu"] not in modal_client.MODAL_RATES["gpu_s"]:
-            raise RunnerError("Modal doesn't offer that GPU here.", 422)
-        cfg["gpu"] = body["gpu"]
+    for k in ("gpu", "cpu", "memory_gib"):
+        if body.get(k) is not None:
+            cfg[k] = body[k]
+    try:
+        cfg.update(_modal_default(cfg))  # validated, normalised (Fable 9: no fixed sizes anywhere)
+    except machines.MachineError as e:
+        raise RunnerError(str(e), 422) from None
     for k, hi in (("budget", 500.0), ("monthly_cap", 5000.0)):
         if body.get(k) is not None:
             v = float(body[k])
@@ -349,6 +375,7 @@ def save_modal(c: sqlite3.Connection, body: dict[str, Any]) -> None:
         )
 
 
+PROVIDER_NAMES = {"modal": "Modal", "runpod": "RunPod"}
 PROVIDERS = (RUNPOD_ID, MODAL_ID)  # paid providers; each is a runner row whose id is the provider
 
 
@@ -412,40 +439,6 @@ def add_spend(c: sqlite3.Connection, provider: str, usd: float) -> None:
     )
 
 
-async def estimate(
-    db: Any, level_id: str, body: dict[str, Any], exclude: str | None = None
-) -> dict[str, Any]:
-    """The confirmation's numbers for a RunPod run of this level (price from the live catalog). The cap is
-    checked against `committed` (`exclude`: the run itself, when acquire re-checks)."""
-    with db.read() as c:
-        s = runpod_settings(c)
-        lv = impl._ctx(c, level_id)
-        held = committed(c, RUNPOD_ID, exclude)
-    gpu_id = str(body.get("gpu_id") or s["gpu_id"])
-    count = max(1, min(8, int(body.get("count") or s["count"])))
-    cloud = str(body.get("cloud") or s["cloud"]).upper()
-    budget = float(body.get("budget") or s["budget"])
-    if not s["has_key"]:
-        raise RunnerError("Add your RunPod API key in Preferences → Compute first.", 409)
-    try:
-        async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
-            gpus = await cl.gpus()
-    except runpod.RunPodError as e:
-        raise RunnerError(str(e), 502) from None
-    g = next((x for x in gpus if x["id"] == gpu_id), None)
-    if g is None:
-        raise RunnerError(f"RunPod doesn't offer {gpu_id} right now.", 409)
-    per = g["secure"] if cloud == "SECURE" else g["community"]
-    timeout = min(impl.MAX_TIMEOUT, lv["timeout_s"] or impl.TIMEOUTS[lv["level"]])
-    price, max_h, total, reason = runpod.plan_run(
-        price_per_gpu=float(per or 0), count=count, run_timeout_s=timeout, budget=budget,
-        month_spent=held, monthly_cap=float(s["monthly_cap"]),
-    )  # fmt: skip
-    return {"gpu_id": gpu_id, "gpu_name": g["name"], "count": count, "cloud": cloud, "price_per_hr": price,
-            "max_minutes": round(max_h * 60), "total": total, "budget": budget, "month_spent": held,
-            "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": gpus}  # fmt: skip
-
-
 def owner_timeout(c: sqlite3.Connection, owner: base.Owner) -> float:
     """The run's own time limit: the level's, or the experiment's."""
     if owner.kind == "level":
@@ -459,47 +452,204 @@ def owner_timeout(c: sqlite3.Connection, owner: base.Owner) -> float:
     return float(min(impl.MAX_TIMEOUT * 3, r[0]))
 
 
-async def modal_estimate(
-    db: Any, owner: base.Owner, body: dict[str, Any], exclude: str | None = None
+# ---- the machine and the one estimate (docs/phases/M9a.md §9.10) -------------------------------------
+def default_machine(c: sqlite3.Connection, provider: str) -> dict[str, Any]:
+    """The provider's defaults from Compute, as a complete machine."""
+    r = c.execute("SELECT config_json FROM runners WHERE id = ?", (provider,)).fetchone()
+    if provider == MODAL_ID:
+        return _modal_default({**MODAL_DEFAULTS, **(_j(r[0], {}) if r else {})})
+    if provider == RUNPOD_ID:
+        return _runpod_default({**RUNPOD_DEFAULTS, **(_j(r[0], {}) if r else {})})
+    raise RunnerError("That runner doesn't charge, so it has no machine to choose.", 409)
+
+
+def experiment_machines(c: sqlite3.Connection, eid: str) -> dict[str, Any]:
+    r = c.execute("SELECT machine_json FROM experiments WHERE id = ?", (eid,)).fetchone()
+    v = _j(r[0], {}) if r else {}
+    return v if isinstance(v, dict) else {}
+
+
+def legacy_machine(provider: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    """A confirmation from before machines (gpu_id/count/cloud) as a machine."""
+    if body.get("gpu_id") is None:
+        return None
+    if provider == MODAL_ID:
+        return {"gpu": body["gpu_id"]}
+    return {"kind": "gpu", "gpu_id": body["gpu_id"], "count": body.get("count") or 1,
+            "cloud": body.get("cloud") or "SECURE"}  # fmt: skip
+
+
+def resolve_machine(
+    c: sqlite3.Connection, owner: base.Owner, provider: str, raw: dict[str, Any] | None
+) -> tuple[dict[str, Any], str]:
+    """(machine, where it came from: "chosen" | "saved" | "defaults"). A partial machine fills in from the
+    provider's defaults; an experiment's saved machine is only ever this provider's (Fable 5)."""
+    dflt = default_machine(c, provider)
+    try:
+        if raw:
+            return machines.validate(provider, raw, dflt), "chosen"
+        saved = (
+            machines.saved_for(experiment_machines(c, owner.id), provider)
+            if owner.kind == "experiment"
+            else None
+        )
+        if saved:
+            return machines.validate(provider, saved, dflt), "saved"
+    except machines.MachineError as e:
+        raise RunnerError(str(e), 422) from None
+    return dflt, "defaults"
+
+
+def _store_machine(c: sqlite3.Connection, eid: str, provider: str, m: dict[str, Any]) -> None:
+    allm = experiment_machines(c, eid)
+    allm[provider] = m
+    c.execute(
+        "UPDATE experiments SET machine_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(allm), _now(), eid),
+    )
+
+
+def set_experiment_machine(
+    c: sqlite3.Connection, eid: str, provider: str, raw: dict[str, Any] | None
+) -> None:
+    """The Run card's Change: save (or, with None, forget) this provider's machine. Not while a run is going:
+    a run keeps the machine it started with (Fable 4)."""
+    if c.execute("SELECT 1 FROM experiments WHERE id = ? AND deleted_at IS NULL", (eid,)).fetchone() is None:
+        raise RunnerError("That experiment doesn't exist.", 404)
+    live = c.execute(
+        f"SELECT 1 FROM impl_runs WHERE experiment_id = ? AND status IN ({','.join('?' * len(LIVE))})",
+        (eid, *LIVE),
+    ).fetchone()
+    if live:
+        raise RunnerError("A run is going: the machine can change once it ends.", 409)
+    if raw is None:
+        allm = experiment_machines(c, eid)
+        allm.pop(provider, None)
+        c.execute(
+            "UPDATE experiments SET machine_json = ? WHERE id = ?", (json.dumps(allm) if allm else None, eid)
+        )
+        return
+    m, _ = resolve_machine(c, base.Owner.experiment(eid), provider, raw)
+    _store_machine(c, eid, provider, m)
+
+
+def admit(
+    c: sqlite3.Connection, owner: base.Owner, runner: dict[str, Any], rid: str, confirm: dict[str, Any]
 ) -> dict[str, Any]:
-    """The confirmation's numbers for a Modal run (Modal's published rates, MODAL_RATES); the cap is checked
-    against `committed`."""
+    """In the transaction that inserts a paid run: resolve the confirmed machine (it is what runs: the run
+    keeps it, Fable 3/4), save it to the experiment (pressing Start is what saves a change made in the
+    confirmation, Fable 12; exercises never save), and hold its total against the monthly cap."""
+    provider = runner["id"]
+    raw = confirm.get("machine") or legacy_machine(provider, confirm)
+    m, _ = resolve_machine(c, owner, provider, raw)
+    if owner.kind == "experiment" and confirm.get("machine"):
+        _store_machine(c, owner.id, provider, m)
+    reserve(c, provider, rid, confirm)
+    return {**confirm, "machine": m}
+
+
+async def quote(provider: str, m: dict[str, Any]) -> dict[str, Any]:
+    """A machine's price and the options to choose from: the one pricing step, for the picker and for
+    estimate_for (Fable 9). `reason` is set when the provider doesn't offer this machine right now."""
+    out: dict[str, Any] = {"provider": provider, "machine": m, "reason": None}
+    if provider == MODAL_ID:
+        rt = machines.modal_rates(m)
+        rc, rm = machines.modal_request(m)
+        out.update(machine_name=machines.modal_name(m), price_per_hr=round(rt["per_s"] * 3600, 4),
+                   gpu_hr=round(rt["gpu_s"] * 3600, 4), rest_hr=round(rt["rest_s"] * 3600, 4),
+                   least_hr=round(rt["least_s"] * 3600, 4), rate_s=round(rt["per_s"], 7),
+                   request={"cpu": rc, "memory_gib": round(rm / 1024, 3)}, setup_s=float(modal_client.MARGIN_S),
+                   gpus=modal_client.gpu_options(), cores=list(machines.MODAL_CORES),
+                   memory=list(machines.MODAL_MEMORY_GIB), rates_as_of=modal_client.MODAL_RATES["as_of"])  # fmt: skip
+        return out
+    try:
+        async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
+            gpus = await cl.gpus()
+            try:
+                cpus = await cl.cpus()
+            except runpod.RunPodError:
+                cpus = []
+    except runpod.RunPodError as e:
+        raise RunnerError(str(e), 502) from None
+    try:
+        price, name, _entry = machines.runpod_price(m, gpus, cpus)
+    except machines.MachineError as e:
+        price, name, out["reason"] = 0.0, str(m.get("gpu_id") or m.get("cpu_id") or "?"), str(e)
+    out.update(machine_name=name, price_per_hr=price, setup_s=float(runpod.SETUP_S), gpus=gpus, cpus=cpus,
+               vcpus=list(machines.RUNPOD_VCPUS))  # fmt: skip
+    return out
+
+
+async def machine_quote(db: Any, provider: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+    """For the picker (Start drawer, Change, Compute): a machine (partial: filled from Compute's defaults)
+    priced, with the options and the provider's default machine. Never writes."""
+    if provider not in (MODAL_ID, RUNPOD_ID):
+        raise RunnerError("Only Modal and RunPod have a machine to choose.", 404)
     with db.read() as c:
-        s = modal_settings(c)
-        held = committed(c, MODAL_ID, exclude)
+        cfg = modal_settings(c) if provider == MODAL_ID else runpod_settings(c)
+        dflt = default_machine(c, provider)
+    if not cfg["has_token" if provider == MODAL_ID else "has_key"]:
+        raise RunnerError(
+            f"Add your {PROVIDER_NAMES[provider]} {'token' if provider == MODAL_ID else 'API key'} in Preferences → Compute first.",
+            409,
+        )
+    try:
+        m = machines.validate(provider, raw, dflt) if raw else dflt
+    except machines.MachineError as e:
+        raise RunnerError(str(e), 422) from None
+    return {**await quote(provider, m), "default": dflt}
+
+
+async def estimate_for(
+    db: Any, owner: base.Owner, provider: str, body: dict[str, Any], exclude: str | None = None
+) -> dict[str, Any]:
+    """The one estimate (Fable 9), for the confirmation drawer and for acquire alike. `body`: an optional
+    `machine` (else the experiment's saved one, else Compute's defaults) and `budget`. It never writes
+    (Fable 12). The worst case bills the machine at its limits for the whole run; the cap is checked
+    against `committed` (`exclude`: the run itself, when acquire re-checks)."""
+    if provider not in (MODAL_ID, RUNPOD_ID):
+        raise RunnerError("That runner doesn't charge, so there's nothing to confirm.", 409)
+    modal = provider == MODAL_ID
+    with db.read() as c:
+        cfg = modal_settings(c) if modal else runpod_settings(c)
+        held = committed(c, provider, exclude)
         timeout = owner_timeout(c, owner)
         lvl3 = owner.kind == "level" and impl._ctx(c, owner.id)["level"] == 3
-    if not s["has_token"]:
-        raise RunnerError("Add your Modal token in Preferences → Compute first.", 409)
-    gpu = str(body["gpu_id"]) if body.get("gpu_id") is not None else s["gpu"]
-    if gpu not in modal_client.MODAL_RATES["gpu_s"]:
-        raise RunnerError("Modal doesn't offer that GPU here.", 422)
-    budget = float(body.get("budget") or s["budget"])
-    per_s = modal_client.rate_per_s(gpu)
-    price, max_h, total, reason = runpod.plan_run(
-        price_per_gpu=per_s * 3600, count=1, run_timeout_s=timeout, budget=budget, month_spent=held,
-        monthly_cap=float(s["monthly_cap"]), setup_s=modal_client.MARGIN_S,
-    )  # fmt: skip
-    if lvl3:  # Fable 27
+        m, source = resolve_machine(c, owner, provider, body.get("machine") or legacy_machine(provider, body))
+    budget, cap = float(body.get("budget") or cfg["budget"]), float(cfg["monthly_cap"])
+    out: dict[str, Any] = {"provider": provider, "machine": m, "machine_source": source, "budget": budget,
+                           "month_spent": held, "monthly_cap": cap, "run_minutes": round(timeout / 60)}  # fmt: skip
+    if not cfg["has_token" if modal else "has_key"]:
+        raise RunnerError(
+            "Add your Modal token in Preferences → Compute first." if modal
+            else "Add your RunPod API key in Preferences → Compute first.", 409,
+        )  # fmt: skip
+    q = await quote(provider, m)
+    out.update({k: v for k, v in q.items() if k not in ("reason", "setup_s", "machine")})
+    price_hr, name, setup, reason = q["price_per_hr"], q["machine_name"], q["setup_s"], q["reason"]
+    if lvl3 and modal:  # Fable 27
         reason = (
             "Level 3 trains on a dataset, which doesn't go to Modal yet: run it here, over SSH or on RunPod."
         )
-    return {"provider": MODAL_ID, "gpu_id": gpu, "gpu_name": modal_client.GPU_NAMES[gpu], "count": 1, "cloud": None,
-            "price_per_hr": price, "rate_s": round(per_s, 7), "max_minutes": round(max_h * 60),
-            "run_minutes": round(timeout / 60), "total": total, "budget": budget, "month_spent": held,
-            "monthly_cap": s["monthly_cap"], "ok": reason is None, "reason": reason, "gpus": modal_client.gpu_options(),
-            "rates_as_of": modal_client.MODAL_RATES["as_of"], "sandbox_timeout": int(max_h * 3600)}  # fmt: skip
-
-
-async def estimate_for(db: Any, owner: base.Owner, provider: str, body: dict[str, Any]) -> dict[str, Any]:
-    """One confirmation for every paid provider (the same drawer shows either)."""
-    if provider == MODAL_ID:
-        return await modal_estimate(db, owner, body)
-    if provider == RUNPOD_ID:
-        if owner.kind != "level":
-            raise RunnerError("RunPod runs experiments in a later version: use Modal, SSH or this Mac.", 409)
-        return {**await estimate(db, owner.id, body), "provider": RUNPOD_ID}
-    raise RunnerError("That runner doesn't charge, so there's nothing to confirm.", 409)
+    elif lvl3 and m["kind"] != "gpu":
+        reason = reason or "Level 3 trains on a GPU pod: choose a GPU."
+    price, max_h, total, why = runpod.plan_run(
+        price_per_gpu=price_hr, count=1, run_timeout_s=timeout, budget=budget, month_spent=held, monthly_cap=cap,
+        setup_s=setup,
+    )  # fmt: skip
+    reason = reason or why
+    # Fable 2: when the per-run limit buys less than the whole run, say how long it will get
+    short = max_h * 3600 + 1 < timeout + setup
+    out.update(
+        machine_name=name, price_per_hr=price, max_minutes=round(max_h * 60), total=total, ok=reason is None,
+        reason=reason, stops_after_minutes=max(0, round((max_h * 3600 - setup) / 60)) if short else None,
+        # the names the drawer used before machines
+        gpu_id=m.get("gpu") if modal else m.get("gpu_id"), gpu_name=name, count=m.get("count", 1),
+        cloud=None if modal else m.get("cloud", "SECURE"),
+    )  # fmt: skip
+    if modal:
+        out["sandbox_timeout"] = int(max_h * 3600)
+    return out
 
 
 # ---- choosing a runner --------------------------------------------------------------------------------
@@ -655,8 +805,10 @@ class RunpodBackend(SshBackend):
     async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
                       confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
         db = self.drv.rt.db
-        level_id = spec.owner.id  # RunPod estimates are per level until M9a-2 generalises them
-        est = await estimate(db, level_id, confirm, exclude=rid)
+        est = await estimate_for(db, spec.owner, RUNPOD_ID, confirm, exclude=rid)
+        m = est["machine"]
+        if spec.dataset and m["kind"] != "gpu":
+            raise impl.ImplError("Level 3 trains on a GPU pod: choose a GPU.")
         if not est["ok"]:
             raise impl.ImplError(est["reason"])
         # the confirmation must have seen at least this total (prices can move between showing and starting)
@@ -666,7 +818,8 @@ class RunpodBackend(SshBackend):
         deadline = runpod.deadline_for(est["max_minutes"] / 60)
         ref.update(
             name=name,
-            gpu=est["gpu_name"],
+            gpu=est["machine_name"],
+            machine=m,  # the run's own copy: everything after this reads it (Fable 4)
             cloud=est["cloud"],
             deadline=deadline.isoformat(),
             budget=est["budget"],
@@ -675,18 +828,32 @@ class RunpodBackend(SshBackend):
         await _set_ref(db, rid, ref, status="provisioning", started_at=_now(), price_per_hr=est["price_per_hr"],
                        cost_estimate=est["total"], budget_cap=est["budget"], deadman_deadline=deadline.isoformat(), cost_actual=0)  # fmt: skip
         self.drv.publish(spec.owner, rid, "provisioning")
-        self.drv.line(rid, f"Starting a {est['gpu_name']} pod on RunPod ({est['cloud'].lower()} cloud, ${est['price_per_hr']:.2f}/hr, "
+        self.drv.line(rid, f"Starting a {est['machine_name']} pod on RunPod ({est['cloud'].lower()} cloud, ${est['price_per_hr']:.2f}/hr, "
                            f"at most {est['max_minutes']} min, at most ${est['total']:.2f}).")  # fmt: skip
         env = {
             "PUBLIC_KEY": runpod.public_key(self.drv.home), "PP_DEADMAN": runpod.DEADMAN,
             "PP_DEADLINE": str(deadline.timestamp()), "PP_IDLE_S": str(runpod.IDLE_S), "PP_GRACE_S": str(runpod.GRACE_S),
         }  # fmt: skip
         async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
-            pod = await cl.create(name=name, gpu_id=est["gpu_id"], count=est["count"], cloud=est["cloud"],
-                                  stop_at=deadline, env=env, args=runpod.pod_args())  # fmt: skip
+            if m["kind"] == "gpu":
+                pod = await cl.create(name=name, gpu_id=m["gpu_id"], count=m["count"], cloud=m["cloud"],
+                                      stop_at=deadline, env=env, args=runpod.pod_args())  # fmt: skip
+            else:  # a CPU pod: the CPU image, a disk within the type's cap (Fable 8)
+                cpu = next(x for x in est["cpus"] if x["id"] == m["cpu_id"])
+                pod = await cl.create(name=name, cpu_id=m["cpu_id"], vcpu=m["vcpu"], stop_at=deadline, env=env,
+                                      args=runpod.pod_args(), disk_gb=machines.runpod_cpu_disk_gb(m, cpu))  # fmt: skip
             pod_id = str(pod["id"])
             ref["pod_id"] = pod_id
             await _set_ref(db, rid, ref)
+            # Fable 6: the pod's own hourly price, checked against what you confirmed
+            cost = float(pod.get("cost") or 0)
+            if cost > est["price_per_hr"] * runpod.PRICE_SLACK + 0.005:
+                with contextlib.suppress(runpod.RunPodError):
+                    await cl.terminate(pod_id)
+                raise impl.ImplError(
+                    f"RunPod priced this pod at ${cost:.2f}/hr, more than the ${est['price_per_hr']:.2f}/hr you "
+                    "confirmed, so it was terminated at once. Check the estimate and start again."
+                )
             self.drv.line(rid, f"Pod {pod_id} created; waiting for it to boot…")
             for _ in range(240):
                 if stop.is_set():
@@ -840,7 +1007,7 @@ class ModalBackend:
             raise impl.ImplError(
                 "Level 3 trains on a dataset, which doesn't go to Modal yet: run it here, over SSH or on RunPod."
             )
-        est = await modal_estimate(db, spec.owner, confirm, exclude=rid)
+        est = await estimate_for(db, spec.owner, MODAL_ID, confirm, exclude=rid)
         if not est["ok"]:
             raise impl.ImplError(est["reason"])
         # the confirmation must have seen at least this total
@@ -849,7 +1016,9 @@ class ModalBackend:
         install = base.install_id(self.drv.home)
         # (1) the tags are the handle, saved before anything exists on Modal (Fable 3)
         ref.update(install=install, tags={"paperpath": install, "run": rid}, target={"host": "Modal"},
-                   gpu=est["gpu_name"], gpu_id=est["gpu_id"], budget=est["budget"], timeout=est["sandbox_timeout"],
+                   gpu=modal_client.GPU_NAMES[est["machine"]["gpu"]], gpu_id=est["machine"]["gpu"],
+                   machine=est["machine"], machine_name=est["machine_name"], budget=est["budget"],
+                   timeout=est["sandbox_timeout"],
                    grace_s=modal_client.GRACE_S)  # fmt: skip
         await _set_ref(db, rid, ref, status="provisioning", price_per_hr=est["price_per_hr"],
                        cost_estimate=est["total"], budget_cap=est["budget"], cost_actual=0)  # fmt: skip
@@ -905,14 +1074,18 @@ class ModalBackend:
         image = self.images.pop(rid, None)
         if image is None:  # restarted between building and starting (not normally reached)
             image = await self.call(self.cl().build_image, list(spec.requirements))
+        # the run's own machine (Fable 4): reserve a little, capped at the choice (§9.10.3)
+        m = t.ref.get("machine") or machines.modal_machine({"gpu": t.ref.get("gpu_id") or ""})
+        req_cpu, req_mib = machines.modal_request(m)
         sid = await self.call(self.cl().create, install=t.ref["install"], image=image,
                               args=[self.cl().python, f"{d}/{remote.WRAPPER_NAME}", "run.json"], workdir=d,
-                              tags=t.ref["tags"], timeout=timeout, gpu=t.ref.get("gpu_id") or None)  # fmt: skip
+                              tags=t.ref["tags"], timeout=timeout, gpu=m["gpu"] or None,
+                              cpu=(req_cpu, float(m["cpu"])), memory=(req_mib, int(m["memory_gib"]) * 1024))  # fmt: skip
         t.ref["sandbox_id"] = sid
         await _set_ref(db, rid, t.ref)
         self.drv.line(
             rid,
-            f"Sandbox {sid} started ({t.ref.get('gpu') or 'CPU only'}; Modal stops it after {timeout // 60} min).",
+            f"Sandbox {sid} started ({machines.modal_name(m)}; Modal stops it after {timeout // 60} min).",
         )
 
     async def heartbeat(self, t: ModalHandle) -> None:
@@ -1275,6 +1448,9 @@ class Remote:
             ref["ran_s"] = float(state["seconds"])
             await _set_ref(self.rt.db, rid, ref)
         rc = state.get("returncode")
+        if rc in (137, -9) and not state.get("cancelled") and not state.get("timed_out"):
+            self.line(rid, "The run was killed (exit 137): it most likely ran out of memory."
+                           + (" Choose more memory for it." if ref.get("machine") else ""))  # fmt: skip
         r = proc.ProcResult(
             returncode=rc if isinstance(rc, int) else -1,
             timed_out=bool(state.get("timed_out")),

@@ -1,8 +1,9 @@
 #!/bin/zsh
 # M9a-2/3 acceptance scenarios (docs/phases/M9a.md §9.2, §9.3), driven through a real, headed browser.
-# Usage: m9a.sh <section>   S Q X J R D N M A
+# Usage: m9a.sh <section>   S Q X J R D N M G A
 #   S setup · Q Questions → Start experiment · X the experiment page (files, env, run, entry, outputs)
 #   M Modal on FakeModal (PAPERPATH_MODAL_FAKE): Compute card, spending, the cost drawer, a run, the cap, the sweep
+#   G M9a-4 machines on FakeModal: Compute's default machine, Where it runs, the Run card's Change, the confirmation
 #   J the Journal page · R the Runs page · D removing an experiment · N the M7 notes export (token fix)
 #   A alignment (1280 and 390 px)
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR (the scratch server's data folder).
@@ -133,8 +134,8 @@ M)  # Modal on FakeModal: settings, spending, an experiment run through the cost
   check M2 "Save and test: connected to the workspace; both token fields are cleared and the secret appears nowhere" '
     await waitFor(()=>/connected/.test(txt("[data-testid=modal-runner]")), 20000); const c=txt("[data-testid=modal-runner]");
     return [/fake-workspace/.test(c) && q("[data-testid=md-tid]").value==="" && q("[data-testid=md-sec]").value==="" && !document.body.innerHTML.includes("as-fake-test"), c.slice(0,90)];'
-  check M3 "the default GPU list shows each GPU with its hourly rate, and the rates' date" '
-    const o=qa("#md-gpu option").map(x=>x.textContent); return [o.length>=5 && o.every(x=>/\$\d/.test(x)) && o.some(x=>/CPU only/.test(x)) && /published prices of 20\d\d-/.test(txt("[data-testid=modal-runner]")), o.slice(0,3).join(" | ")];'
+  check M3 "the default machine lists each GPU with its hourly rate (CPU only first), and the rates' date" '
+    await waitFor(()=>q("#d-modal-gpu"), 15000); const o=qa("#d-modal-gpu option").map(x=>x.textContent); return [o.length>=5 && o.filter(x=>!/CPU only/.test(x)).every(x=>/\$\d/.test(x)) && /CPU only/.test(o[0]) && /published prices of 20\d\d-/.test(txt("[data-testid=modal-runner]")), o.slice(0,3).join(" | ")];'
   shot M3-modal-settings
   E=$(apiSh POST /experiments '{"title":"Modal smoke on the fake","hypothesis":"The run comes back with its outputs.","paper_ids":[]}' | jid)
   MAINJS=$(python3 -c 'import json,sys;print(json.dumps({"path":"main.py","text":sys.argv[1]}))' "$MAIN")
@@ -144,11 +145,11 @@ M)  # Modal on FakeModal: settings, spending, an experiment run through the cost
   js 'setSel(q("[data-testid=exp-runner]"), "modal"); return "ok";' >/dev/null; sleep 1.5
   check M4 "choosing Modal turns Run into Run… (see cost); nothing has run yet" '
     await waitFor(()=>/see cost/.test(txt("[data-testid=exp-run]"))); const n=(await api("/runs")).body.runs.filter(r=>r.runner_kind==="modal").length;
-    return [n===0 && /confirm the cost/.test(txt("[data-testid=run-card]")), txt("[data-testid=exp-run]")+" · modal runs: "+n];'
+    return [n===0 && /confirm the most it can cost/.test(txt("[data-testid=run-card]")), txt("[data-testid=exp-run]")+" · modal runs: "+n];'
   click '[data-testid=exp-run]'
   check M5 "the drawer shows the rate per second and hour, the longest run, the most it can cost, the limit, the month, what closing does, and the rates date" '
     await waitFor(()=>q("[data-testid=paid-numbers]"), 15000); const t=txt("[data-testid=paid-estimate]");
-    return [/\$0\.\d{5}\/s/.test(t) && /per hour/.test(t) && /Longest run/.test(t) && /At most/.test(t) && /Per-run limit/.test(t) && /This month/.test(t) && /close PaperPath/.test(t) && /published rates of/.test(t) && !!q("a[href=\"https://modal.com/settings/usage\"]") && !q("[data-testid=paid-confirm]").disabled, t.slice(0,200)];'
+    return [/up to \$0\.\d{5}\/s/.test(t) && /\/hr/.test(t) && /Longest run/.test(t) && /At most/.test(t) && /Per-run limit/.test(t) && /This month/.test(t) && /close PaperPath/.test(t) && /published rates of/.test(t) && !!q("a[href=\"https://modal.com/settings/usage\"]") && !q("[data-testid=paid-confirm]").disabled, t.slice(0,200)];'
   shot M5-modal-confirm
   click '[data-testid=paid-confirm]'
   check M6 "Start: the console streams from the sandbox and the run succeeds; its journal entry says Modal with a cost" '
@@ -179,6 +180,68 @@ M)  # Modal on FakeModal: settings, spending, an experiment run through the cost
     return [!!r && /<\$0\.01|\$0\.\d\d/.test(r.innerText) && !/^Modal\s+\$0\.00/.test(norm(r.innerText)) && Number(m?.getAttribute("aria-valuenow"))>=0 && (await api("/runs")).body.spent.modal>0, norm(r?.innerText)+" · spent "+(await api("/runs")).body.spent.modal];'
   ;;
 
+G)  # M9a-4 on FakeModal: Compute's default machine, Where it runs in Start experiment, the Run card's Change, the confirmation
+  apiSh PUT /runners/modal '{"token_id":"ak-fake-test","token_secret":"as-fake-test","budget":2,"monthly_cap":10}' >/dev/null
+  go /preferences/compute; sleep 2.5
+  check G1 "Compute: Modal's default machine is the shared picker: every GPU up to B300 with its own rate, cores and memory, and the price split" '
+    const m=await waitFor(()=>q("[data-testid=modal-default-machine] [data-testid=machine-modal]"), 15000); await waitFor(()=>q("[data-testid=modal-default-machine] [data-testid=mp-split]"), 15000);
+    const o=qa("#d-modal-gpu option").map(x=>norm(x.textContent)); const s=txt("[data-testid=modal-default-machine] [data-testid=mp-split]");
+    return [["T4","RTX PRO 6000","H200","B200","B300"].every(g=>o.some(x=>x.startsWith(g))) && o.filter(x=>x!=="CPU only").every(x=>/\$\d/.test(x)) && !!q("#d-modal-cpu") && !!q("#d-modal-mem") && /GPU .*\+ CPU and memory up to .*= up to/.test(s), o.length+" GPUs · "+s.slice(0,120)];'
+  js 'setSel(q("#d-modal-gpu"), ""); return "ok";' >/dev/null; sleep 1.2
+  js 'setSel(q("#d-modal-cpu"), "1"); return "ok";' >/dev/null; sleep 1.2
+  js 'setSel(q("#d-modal-mem"), "2"); return "ok";' >/dev/null; sleep 1.2
+  click '[data-testid=md-save]'; sleep 2
+  check G2 "saving the default machine: CPU only, 1 core, 2 GiB is what Modal now starts from" '
+    const s=(await api("/runners")).body.modal; return [s.machine.gpu==="" && s.machine.cpu===1 && s.machine.memory_gib===2, JSON.stringify(s.machine)];'
+  shot G2-compute-default
+  go /journal; sleep 2; click '[data-testid=new-experiment]'; sleep 1.5
+  fill '#exp-title' 'Machine choice on the fake'
+  js 'btnByText("Modal", q("[data-testid=start-where]")).click(); return "ok";' >/dev/null; sleep 2
+  check G3 "Start experiment: Where it runs lists the runners; choosing Modal shows the picker preset from the Compute defaults" '
+    await waitFor(()=>q("[data-testid=start-where] [data-testid=machine-modal] #se-gpu"), 15000); const w=txt("[data-testid=start-where]");
+    return [/This Mac|Local/.test(w) && /Modal/.test(w) && q("#se-gpu").value==="" && q("#se-cpu").value==="1" && q("#se-mem").value==="2" && /defaults in Compute/.test(w), w.slice(0,160)];'
+  js 'setSel(q("#se-gpu"), "T4"); return "ok";' >/dev/null; sleep 2
+  check G4 "picking T4 re-prices the machine from the server: the GPU part appears in the split" '
+    await waitFor(()=>/GPU \$0\.5\d\/hr/.test(txt("[data-testid=start-where] [data-testid=mp-split]")), 10000); return [true, txt("[data-testid=start-where] [data-testid=mp-split]").slice(0,110)];'
+  shot G4-start-where
+  click '[data-testid=create-experiment]'; sleep 3
+  E=$(sql "select id from experiments where title='Machine choice on the fake' and deleted_at is null")
+  check G5 "Create: the experiment runs on Modal with the chosen machine saved; the Run card says it, without the defaults pill" '
+    await waitFor(()=>q("[data-testid=exp-machine]") && /T4/.test(txt("[data-testid=exp-machine]")), 15000); const e=(await api("/experiments/'$E'")).body;
+    return [e.runner_id==="modal" && e.machines.modal.gpu==="T4" && e.machines.modal.cpu===1 && e.machines.modal.memory_gib===2 && !/Compute defaults/.test(txt("[data-testid=exp-machine]")), txt("[data-testid=exp-machine]")+" · "+JSON.stringify(e.machines)];'
+  SLOWJS=$(python3 -c 'import json;print(json.dumps({"path":"main.py","text":"import time\nfor i in range(8):\n    print(\"tick\", i, flush=True)\n    time.sleep(1)\n"}))')
+  apiSh PUT /experiments/$E/file "$SLOWJS" >/dev/null
+  apiSh PUT /experiments/$E/file '{"path":"requirements.txt","text":""}' >/dev/null
+  click '[data-testid=exp-machine-change]'; sleep 2
+  js 'setSel(q("#em-mem"), "4"); return "ok";' >/dev/null; sleep 1.2
+  click '[data-testid=exp-machine-save]'; sleep 2
+  check G6 "Change opens the same picker; Save stores 4 GiB for the next runs and the line updates" '
+    await waitFor(()=>/4 GiB/.test(txt("[data-testid=exp-machine]")), 10000); const e=(await api("/experiments/'$E'")).body;
+    return [e.machines.modal.memory_gib===4 && /saved/i.test(toastTxt()+txt("[data-testid=run-card]")), txt("[data-testid=exp-machine]")];'
+  click '[data-testid=exp-run]'
+  check G7 "Run… (see cost): the confirmation shows the experiment machine, the split, at most, and that Start saves a change" '
+    await waitFor(()=>q("[data-testid=paid-numbers]") && q("#pc-gpu"), 15000); const t=txt("[data-testid=paid-estimate]");
+    return [q("#pc-gpu").value==="T4" && q("#pc-cpu").value==="1" && q("#pc-mem").value==="4" && /up to \$0\.\d{5}\/s/.test(t) && /At most/.test(t) && /saved for this experiment when you press Start/.test(t) && /worst case against your cap/.test(t), t.slice(0,180)];'
+  js 'setSel(q("#pc-cpu"), "2"); return "ok";' >/dev/null; sleep 2
+  $AB press Escape >/dev/null 2>&1; sleep 1
+  check G8 "a change in the confirmation, then Cancel: the experiment keeps its machine (estimates never save)" '
+    const e=(await api("/experiments/'$E'")).body; return [e.machines.modal.cpu===1, JSON.stringify(e.machines.modal)];'
+  click '[data-testid=exp-run]'; waitJs 15 'q("#pc-budget")'
+  js 'const b=q("#pc-budget"); setVal(b,"0.05"); b.dispatchEvent(new Event("blur")); b.dispatchEvent(new FocusEvent("focusout",{bubbles:true})); return "ok";' >/dev/null; sleep 2.5
+  check G9 "a per-run limit that buys less than the time limit says when the run stops, and Start stays allowed" '
+    await waitFor(()=>/stops after/.test(txt("[data-testid=pc-longest]")), 10000); return [/stops after \d+ min: your per-run limit of \$0\.05/.test(txt("[data-testid=pc-longest]")) && !q("[data-testid=paid-confirm]").disabled, txt("[data-testid=pc-longest]")];'
+  shot G9-stops-after
+  js 'const b=q("#pc-budget"); setVal(b,"2"); b.dispatchEvent(new FocusEvent("focusout",{bubbles:true})); b.dispatchEvent(new Event("blur")); return "ok";' >/dev/null; sleep 2
+  js 'setSel(q("#pc-cpu"), "2"); return "ok";' >/dev/null; sleep 2.5
+  click '[data-testid=paid-confirm]'
+  check G10 "Start saves the confirmed machine (2 cores) and the run keeps it; Change waits while the run is going" '
+    await waitFor(()=>q("[data-testid=exp-machine-change]")?.disabled, 20000); const e=(await api("/experiments/'$E'")).body; const r=(await api("/impl/runs/"+e.live_run)).body;
+    return [e.machines.modal.cpu===2 && r.remote?.machine?.cpu===2 && r.remote?.machine?.memory_gib===4 && /next run/.test(txt("[data-testid=run-card]")), JSON.stringify(r.remote?.machine)+" · "+txt("[data-testid=exp-machine]")];'
+  shot G10-live
+  check G11 "the run succeeds on that machine and the Runs page names it" '
+    await waitFor(()=>/succeeded/.test(txt("[data-testid=experiment-runs]")), 90000); const rr=(await api("/runs")).body.runs.find(x=>x.experiment?.id==="'$E'");
+    return [!!rr && /T4 · 2 cores · 4 GiB/.test(rr.remote?.machine_name||""), rr?.remote?.machine_name];'
+  ;;
 J)  # the Journal page: nav, timeline by day, filters, a free note about a paper, the experiments list
   go /; sleep 1.5
   js 'qa("nav a").find(a=>norm(a.innerText)==="Journal").click(); return "ok";' >/dev/null; sleep 2

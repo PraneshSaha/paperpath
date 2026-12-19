@@ -711,6 +711,7 @@ class Experiments(SQLModel, table=True):
     created_at: str
     updated_at: str
     deleted_at: str | None = Field(default=None)
+    machine_json: str | None = Field(default=None)
 
 
 class ExperimentPapers(SQLModel, table=True):
