@@ -1,6 +1,6 @@
 #!/bin/zsh
 # M2 acceptance scenarios (docs/testing/M2-scenarios.md), driven through a real, headed browser.
-# Usage: m2.sh <section>   run order: A E T K V O C I CC L Z
+# Usage: m2.sh <section>   run order: A E T K V O C I CC L P Z
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), PDFS (fixture PDFs incl. injected.pdf), HOMEDIR (server data folder).
 set -u
 source "${0:A:h}/lib.sh"
@@ -42,7 +42,7 @@ waitJs() {
 }
 selectText() {
   local pos
-  pos=$(js "const s=qa('.textLayer span').find(e=>new RegExp('$1').test(e.textContent)); if(!s) return 'none'; s.scrollIntoView({block:'center'}); await sleep(400); const r=s.getBoundingClientRect(); const f=${2:-0.6}; return [Math.round(r.left+2),Math.round(r.top+r.height/2),Math.round(r.left+r.width*f),Math.round(r.top+r.height/2)].join(' ');")
+  pos=$(js "const s=qa('.textLayer span').find(e=>new RegExp('$1').test(e.textContent)); if(!s) return 'none'; s.scrollIntoView({block:'${3:-center}'}); await sleep(400); const r=s.getBoundingClientRect(); const f=${2:-0.6}; return [Math.round(r.left+2),Math.round(r.top+r.height/2),Math.round(r.left+r.width*f),Math.round(r.top+r.height/2)].join(' ');")
   [ "$pos" = none ] && { echo "  (no span /$1/)"; return 1; }
   set -- ${=pos}
   $AB mouse move $1 $2 >/dev/null; $AB mouse down >/dev/null
@@ -254,6 +254,21 @@ L)  # layout at phone and laptop widths
     shot L$w-threads
   done
   $AB set viewport 1400 900 >/dev/null
+  ;;
+
+P)  # Explain near the bottom of the screen (popover placement; after the sections that count pins)
+  openRead "^GridPool: Shared"
+  fill 'input[aria-label="Page number"]' "2"; $AB press Enter >/dev/null; sleep 1
+  # a passage near the bottom of the screen: the answer opens above it, grows upward, and stays on screen
+  selectText '^GridPool divides every region' 0.95 end
+  menu Explain
+  waitJs 20 '/Continue in thread/.test(norm(pop()?.innerText))'
+  shot P1-explain-near-bottom
+  check P1 "near the bottom of the screen the answer opens above the passage, never covers it, and stays on screen" '
+    const p=pop().getBoundingClientRect(); const sp=qa(".textLayer span").find(e=>/^GridPool divides every region/.test(e.textContent)); const r=sp ? sp.getBoundingClientRect() : null;
+    const clear = r ? (p.bottom <= r.top + 1 || p.top >= r.bottom - 1) : true;
+    return [p.top >= 0 && p.bottom <= innerHeight && clear && (!r || r.top > innerHeight/2 ? p.bottom <= (r ? r.top + 1 : innerHeight) : true), "popover "+Math.round(p.top)+"–"+Math.round(p.bottom)+", passage "+(r ? Math.round(r.top)+"–"+Math.round(r.bottom) : "?")+", screen "+innerHeight];'
+  $AB press Escape >/dev/null
   ;;
 
 Z)

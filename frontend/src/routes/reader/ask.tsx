@@ -69,8 +69,9 @@ export function ExplainPopover({ anchor, runId, onClose, onJumpPage }: { anchor:
     onClose();
   };
   return (
-    <Popover anchor={anchor} onClose={close} label="Explanation" width={400} autoFocus={false} className="gap-2 p-3">
-      <div className="max-h-[50vh] overflow-y-auto pr-1" data-testid="explain-answer">
+    <Popover anchor={anchor} onClose={close} label="Explanation" width={400} autoFocus={false} className="gap-2 p-3" grow={Math.round(window.innerHeight * 0.5)}>
+      {/* the answer scrolls inside the room on the side it opened (Popover `grow`); chips and buttons stay put */}
+      <div className="max-h-[min(50vh,calc(var(--pop-room,100vh)-130px))] overflow-y-auto pr-1" data-testid="explain-answer">
         <StreamingText text={run?.text ?? ""} streaming={streaming} />
       </div>
       {run?.refs && run.refs.length > 0 && <Refs refs={run.refs} onJumpPage={onJumpPage} />}

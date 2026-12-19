@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 
@@ -23,6 +23,7 @@ export function Popover({
   className,
   autoFocus = true,
   width = 320,
+  grow,
 }: {
   anchor: Anchor;
   onClose: () => void;
@@ -31,9 +32,13 @@ export function Popover({
   className?: string;
   autoFocus?: boolean;
   width?: number;
+  /** Content that grows after opening (a streamed answer): the most it can grow by, in px. The side is then
+   * chosen for that size and the popover is pinned to the anchor, growing away from it; `--pop-room` says
+   * how tall it may get, for the content to cap itself and scroll. */
+  grow?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; room?: number } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -42,11 +47,19 @@ export function Popover({
     if (!el) return;
     const h = el.offsetHeight;
     const w = Math.min(width, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(anchor.left, window.innerWidth - w - 8));
+    if (grow) {
+      const below = window.innerHeight - anchor.bottom - 6 - 8;
+      const above = anchor.top - 6 - 8;
+      const down = below >= h + grow || below >= above;
+      const room = Math.max(160, down ? below : above);
+      setPos(down ? { left, top: anchor.bottom + 6, room } : { left, bottom: window.innerHeight - anchor.top + 6, room });
+      return;
+    }
     let top = anchor.bottom + 6;
     if (top + h > window.innerHeight - 8 && anchor.top - h - 6 > 8) top = anchor.top - h - 6;
-    const left = Math.max(8, Math.min(anchor.left, window.innerWidth - w - 8));
     setPos({ left, top: Math.max(8, top) });
-  }, [anchor.left, anchor.top, anchor.bottom, width]);
+  }, [anchor.left, anchor.top, anchor.bottom, width, grow]);
 
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
@@ -79,7 +92,13 @@ export function Popover({
       ref={ref}
       role="dialog"
       aria-label={label}
-      style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, width: Math.min(width, window.innerWidth - 16) }}
+      style={{
+        left: pos?.left ?? -9999,
+        top: pos ? pos.top : -9999,
+        bottom: pos?.bottom,
+        width: Math.min(width, window.innerWidth - 16),
+        ...(pos?.room ? ({ "--pop-room": `${pos.room}px`, maxHeight: pos.room } as CSSProperties) : {}),
+      }}
       className={cn("fixed z-[90] flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-3 shadow-[var(--shadow)]", className)}
     >
       {children}
