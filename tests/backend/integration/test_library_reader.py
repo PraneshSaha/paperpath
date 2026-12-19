@@ -456,3 +456,69 @@ def test_library_settings_roundtrip(lib_client):
         "grobid_enabled": True,
         "grobid_url": "http://127.0.0.1:8070",
     }
+
+
+def test_a_primary_paper_finishes_only_through_its_steps(lib_client, pdfs, settings):
+    """M10a: reading to the end doesn't finish a primary paper; Mark finished says what's left; the quiz
+    hides its questions until the passes are done; the steps route reports it all."""
+    from paperpath.db.connect import open_connection
+
+    pid = upload(lib_client, pdfs["gridpool"])["imported"][0]["paper_id"]
+    wait_idle(lib_client)
+    now = "2026-12-19T10:00:00+00:00"
+    conn = open_connection(settings.db_path)
+    with (
+        conn
+    ):  # a path where this paper is primary (building one needs the synthetic world; this is the rule)
+        conn.execute(
+            "INSERT INTO paths(id, title, input_kind, status, created_at, updated_at) VALUES ('pa','P','topic','active',?,?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO path_nodes(id, path_id, paper_id, order_idx, is_on_spine, status, implementability) VALUES ('nd','pa',?,0,1,'reading','none')",
+            (pid,),
+        )
+        conn.execute(
+            "INSERT INTO path_primary(path_id, paper_id, is_primary, decided_at) VALUES ('pa',?,1,?)",
+            (pid, now),
+        )
+        conn.execute(
+            "INSERT INTO quizzes(id, path_node_id, paper_id, status, created_at) VALUES ('qz','nd',?,'ready',?)",
+            (pid, now),
+        )
+        conn.execute(
+            "INSERT INTO quiz_questions(id, quiz_id, idx, qtype, prompt) VALUES ('qq','qz',0,'short','Why a grid?')"
+        )
+    conn.close()
+
+    for page in (0, 1, 2):
+        out = lib_client.put(f"/api/papers/{pid}/progress", json={"page": page, "active_s": 15}).json()
+    assert not out["finished"] and out["next_step"] == "passes", "the end of a primary paper says what's next"
+    r = lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "finished": True})
+    assert r.status_code == 409 and "pass 1" in r.json()["detail"] and "quiz" in r.json()["detail"]
+
+    q = lib_client.get("/api/quiz/qz").json()
+    assert q["locked"] and q["questions"] == [], "no questions before the passes"
+    assert (
+        lib_client.post("/api/quiz/qz/answer", json={"question_id": "qq", "response": "x"}).status_code == 409
+    )
+    r = lib_client.put(f"/api/papers/{pid}/passes/2/done", json={"done": True})
+    assert r.status_code == 409 and "pass 1" in r.json()["detail"]
+    for n in range(1, 6):
+        assert lib_client.put(f"/api/papers/{pid}/passes/{n}/done", json={"done": True}).status_code == 200
+    q = lib_client.get("/api/quiz/qz").json()
+    assert not q["locked"] and len(q["questions"]) == 1
+
+    s = lib_client.get(f"/api/papers/{pid}/steps").json()
+    assert s["primary"] and s["next"] == "quiz" and s["missing"] == ["the quiz"]
+    conn = open_connection(settings.db_path)
+    with conn:
+        conn.execute("UPDATE path_nodes SET status = 'done' WHERE id = 'nd'")
+    conn.close()
+    out = lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "finished": True}).json()
+    assert out["finished"]
+    assert lib_client.get(f"/api/papers/{pid}/steps").json()["next"] == "finished"
+    # unfinishing is never gated
+    assert not lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "finished": False}).json()[
+        "finished"
+    ]

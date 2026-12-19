@@ -90,6 +90,10 @@ def set_primary(c: sqlite3.Connection, path_id: str, paper_id: int, value: bool 
             "ON CONFLICT(path_id, paper_id) DO UPDATE SET is_primary = excluded.is_primary, decided_at = excluded.decided_at",
             (path_id, paper_id, int(value), _now()),
         )
+        if value:
+            from paperpath.services import steps
+
+            steps.reopen_unmet(c, [paper_id])  # a finished paper made primary follows the steps (M10a)
     return primary_states(c, path_id)[paper_id]
 
 
@@ -312,6 +316,12 @@ def set_done(c: sqlite3.Connection, paper_id: int, pass_no: int, done: bool) -> 
     if pass_no not in PASSES:
         raise PassError("Passes are numbered 1 to 5.")
     if done:
+        from paperpath.services import steps
+
+        try:
+            steps.require_pass_order(c, paper_id, pass_no)  # a primary paper's passes go in order (M10a)
+        except steps.StepsError as e:
+            raise PassError(str(e), e.status) from None
         c.execute(
             "INSERT OR IGNORE INTO pass_progress(paper_id, pass_no, done_at) VALUES (?,?,?)",
             (paper_id, pass_no, _now()),

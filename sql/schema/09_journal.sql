@@ -35,7 +35,7 @@ CREATE TABLE journal_entries (
   run_id TEXT REFERENCES impl_runs(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-);
+, discussion_id TEXT REFERENCES discussions(id) ON DELETE SET NULL, source_json TEXT);
 
 CREATE INDEX ix_experiment_items_item_id ON experiment_items(item_id);
 
@@ -46,6 +46,8 @@ CREATE INDEX ix_experiments_runner_id ON experiments(runner_id);
 CREATE INDEX ix_experiments_updated ON experiments(updated_at) WHERE deleted_at IS NULL;
 
 CREATE INDEX ix_journal_entries_created ON journal_entries(created_at);
+
+CREATE INDEX ix_journal_entries_discussion_id ON journal_entries(discussion_id);
 
 CREATE INDEX ix_journal_entries_experiment_id ON journal_entries(experiment_id, created_at);
 

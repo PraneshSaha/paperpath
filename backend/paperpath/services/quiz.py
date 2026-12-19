@@ -425,6 +425,11 @@ def view(c: sqlite3.Connection, quiz_id: str) -> dict[str, Any]:
     total = c.execute("SELECT COUNT(*) FROM quizzes WHERE path_node_id = ?", (q["path_node_id"],)).fetchone()[
         0
     ]
+    from paperpath.services import steps
+
+    locked = steps.quiz_lock(c, q["path_node_id"])  # a primary paper's passes come first (M10a)
+    if locked and not submitted:
+        questions = []
     nxt = _next_spine(c, n)
     return {
         "id": q["id"],
@@ -449,6 +454,7 @@ def view(c: sqlite3.Connection, quiz_id: str) -> dict[str, Any]:
         },
         "require_pass": require_pass(c, n["require_pass"]),
         "next": nxt,
+        "locked": locked if not submitted else None,
         "questions": questions,
         "cards_added": c.execute(
             "SELECT COUNT(*) FROM review_cards WHERE source_kind = 'quiz' AND source_id IN "
@@ -469,8 +475,19 @@ def _next_spine(c: sqlite3.Connection, n: dict[str, Any]) -> dict[str, Any] | No
     return {"id": r[0], "status": r[1], "title": r[2], "paper_id": r[3]} if r else None
 
 
+def require_open(c: sqlite3.Connection, node_id: str) -> None:
+    """The quiz gate for a primary paper (M10a): taking, answering, submitting and retaking need the passes."""
+    from paperpath.services import steps
+
+    try:
+        steps.require_quiz_open(c, node_id)
+    except steps.StepsError as e:
+        raise QuizError(str(e), e.status) from None
+
+
 def save_answer(c: sqlite3.Connection, quiz_id: str, question_id: str, response: str) -> None:
     q = _quiz(c, quiz_id)
+    require_open(c, q["path_node_id"])
     if q["status"] != "ready":
         raise QuizError(
             "This quiz can't take answers now."
@@ -497,6 +514,7 @@ async def submit(db: Any, quiz_id: str, answers: dict[str, str], run_agent: RunA
                 if q["status"] == "submitted"
                 else "This quiz isn't ready yet."
             )
+        require_open(c, q["path_node_id"])
         n = node(c, q["path_node_id"])
         s = _session(c, quiz_id)
         assert s is not None

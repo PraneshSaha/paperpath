@@ -1,5 +1,6 @@
 /** Library + reader API types and calls (mirrors backend/paperpath/api/library.py and reader.py). */
 import { ApiError, del, get, patch, post, put, token } from "./api";
+import type { NextStep } from "./steps";
 
 export type PaperStatus = "unread" | "reading" | "finished" | "attention" | "metadata";
 export type ParseStatus = "queued" | "parsing" | "parsed" | "no_text" | "failed" | "missing";
@@ -230,7 +231,7 @@ export const reader = {
   exportPdf: (fileId: number) => post<{ count: number; name: string; url: string; path: string }>(`/files/${fileId}/export`),
   exportedUrl: (fileId: number) => `/api/files/${fileId}/annotated.pdf?t=${encodeURIComponent(token())}`,
   progress: (paperId: number, body: { page: number; active_s?: number; finished?: boolean }) =>
-    put<{ last_page: number; pages_seen: number; active_seconds: number; finished: boolean }>(`/papers/${paperId}/progress`, body),
+    put<{ last_page: number; pages_seen: number; active_seconds: number; finished: boolean; next_step?: NextStep | null }>(`/papers/${paperId}/progress`, body),
   settings: () => get<ReaderSettings>("/settings/reader"),
   saveSettings: (s: ReaderSettings) => put<ReaderSettings>("/settings/reader", s),
 };

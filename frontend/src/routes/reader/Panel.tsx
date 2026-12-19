@@ -14,6 +14,8 @@ import { QueryState } from "../../components/ui/state";
 import { usePaperPasses } from "../../lib/passes";
 import { tagColor } from "./overlays";
 import { useReader, type PanelTab } from "./store";
+import { useSteps } from "../../lib/steps";
+import { ReopenedNotice, StepCards } from "./steps";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "notes", label: "Notes" },
@@ -49,6 +51,7 @@ export function Panel({
 }) {
   const panel = useReader((s) => s.panel);
   const setPanel = useReader((s) => s.setPanel);
+  const steps = useSteps(paperId, pathId).data;
   if (!panel) return null;
   return (
     <aside aria-label="Reader panel" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-surface max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:z-[20] max-[900px]:shadow-[var(--shadow)]">
@@ -62,6 +65,7 @@ export function Panel({
             onClick={() => setPanel(t.id)}
           >
             {t.label}
+            {t.id === "passes" && steps?.primary && <span className={cn("ml-1 rounded-full px-1.5 text-[11px]", steps.passes.next === null ? "bg-good-weak text-good" : "bg-accent-weak text-accent")}>{steps.passes.done}/5</span>}
           </button>
         ))}
         {/* the panel's own way out: Focus hides the header buttons that toggle it */}
@@ -75,7 +79,7 @@ export function Panel({
         ) : panel === "threads" ? (
           <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} />
         ) : panel === "passes" ? (
-          <PassesTab paperId={paperId} pathId={pathId} onJumpPage={onJumpPage} />
+          <PassesTab paperId={paperId} pathId={pathId} page0={page - 1} onJumpPage={onJumpPage} />
         ) : (
           <Outline sections={sections} page={page} onJumpPage={onJumpPage} />
         )}
@@ -168,11 +172,12 @@ function Outline({ sections, page, onJumpPage }: { sections: Section[]; page: nu
 }
 
 /** The five passes (M7 §7.2), or the pass review being discussed ("Discuss this pass"). */
-function PassesTab({ paperId, pathId, onJumpPage }: { paperId: number; pathId: string | null; onJumpPage: (page0: number) => void }) {
+function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pathId: string | null; page0: number; onJumpPage: (page0: number) => void }) {
   const passThread = useReader((s) => s.passThread);
   const openPassThread = useReader((s) => s.openPassThread);
   const navigate = useNavigate();
   const q = usePaperPasses(paperId, pathId);
+  const s = useSteps(paperId, pathId).data;
   if (passThread) return <ThreadView key={passThread} id={passThread} paperId={paperId} onBack={() => openPassThread(null)} onJumpPage={onJumpPage} />;
   const d = q.data;
   const primary = d && (d.path?.state === "primary" || (!pathId && d.primary_on.length > 0));
@@ -195,10 +200,14 @@ function PassesTab({ paperId, pathId, onJumpPage }: { paperId: number; pathId: s
               </div>
             </Callout>
           )}
-          <PassAccordion data={d} onWide={wide} />
+          {s && <ReopenedNotice s={s} />}
+          <div data-card="passes">
+            <PassAccordion data={d} onWide={wide} inOrder={Boolean(s?.primary)} />
+          </div>
           <Button onClick={wide} className="justify-center">
             Open the wide view: dimensions and critique
           </Button>
+          {s && <StepCards s={s} page0={page0} />}
         </div>
       )}
     </QueryState>

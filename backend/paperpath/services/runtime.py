@@ -61,6 +61,10 @@ class Runtime:
         async with rt.db.write() as c:
             if impl.sweep_interrupted(c):
                 log.info("marked exercise runs interrupted by the last shutdown")
+            from paperpath.services import steps
+
+            if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
+                log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         rt.parts["impl"] = impl.Manager(rt)
         # remote runs still going are followed again; leftover paperpath-* pods are terminated (M6 §1.3)
         rt.parts["impl_boot"] = asyncio.create_task(_remote_boot(rt.parts["impl"]))

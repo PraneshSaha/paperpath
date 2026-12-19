@@ -665,6 +665,9 @@ def finalise(c: sqlite3.Connection, path_id: str) -> list[int]:
     from paperpath.services.quiz import refresh_unlocks
 
     later = refresh_unlocks(c, path_id) if apply_carry_over(c, path_id) else []
+    from paperpath.services import steps
+
+    steps.reopen_on_path(c, path_id)  # finished papers it makes primary on an active path (M10a)
     return list(
         dict.fromkeys(
             [
@@ -712,6 +715,10 @@ def update_path(c: sqlite3.Connection, path_id: str, *, title: str | None, archi
             "UPDATE paths SET archived_at = ?, updated_at = ? WHERE id = ?",
             (now() if archived else None, now(), path_id),
         )
+        if not archived:
+            from paperpath.services import steps
+
+            steps.reopen_on_path(c, path_id)  # its primary papers are gated again (M10a)
 
 
 def delete_path(c: sqlite3.Connection, path_id: str) -> None:

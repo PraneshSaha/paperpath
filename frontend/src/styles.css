@@ -249,6 +249,16 @@
 .psteps .done .n { background: var(--good); color: var(--surface); }
 .psteps .off { opacity: 0.55; }
 .psteps .arr { color: var(--muted); }
+/* a primary paper's steps (M10a): buttons in the reader, links elsewhere; the passes as five dots */
+.psteps.primary { flex-wrap: nowrap; gap: 3px; }
+.psteps.primary > a, .psteps.primary > button.st { padding: 2px 9px 2px 3px; white-space: nowrap; }
+.psteps > button.st { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border-radius: 20px; color: var(--muted); font: 500 12.5px/1.4 inherit; border: 1px solid var(--line); background: var(--surface); cursor: pointer; }
+.psteps > button.st:hover { border-color: var(--accent); }
+.psteps .off .n { background: transparent; }
+.pdots { display: inline-flex; gap: 3px; padding: 0 3px 0 5px; color: var(--accent); }
+.pdot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; }
+.pdot[data-state="done"] { background: currentColor; }
+.pdot[data-state="started"] { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
 .flash { font-family: var(--f-paper); font-size: 18px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rate { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .rate button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 9px 6px; display: flex; flex-direction: column; align-items: center; gap: 2px; font-weight: 600; }

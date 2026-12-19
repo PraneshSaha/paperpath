@@ -321,6 +321,9 @@ def merge_papers(c: sqlite3.Connection, *, src: int, dst: int) -> None:
         c.execute("DELETE FROM reading_progress WHERE paper_id = ?", (dst,))
         c.execute("UPDATE reading_progress SET paper_id = ? WHERE paper_id = ?", (dst, src))
     c.execute("DELETE FROM papers WHERE id = ?", (src,))
+    from paperpath.services import steps
+
+    steps.reopen_unmet(c, [dst])  # progress may have moved onto a primary paper (M10a)
 
 
 # ---- removal ----------------------------------------------------------------------------------------

@@ -369,6 +369,9 @@ class ReadingProgress(SQLModel, table=True):
     pages_seen_json: str | None = Field(default=None)
     active_seconds: int | None = Field(default=None)
     finished_at: str | None = Field(default=None)
+    steps_met_at: str | None = Field(default=None)
+    reopened_at: str | None = Field(default=None)
+    reopen_seen_at: str | None = Field(default=None)
 
 
 class PassAnswers(SQLModel, table=True):
@@ -736,6 +739,79 @@ class JournalEntries(SQLModel, table=True):
     run_id: str | None = Field(default=None)
     created_at: str
     updated_at: str
+    discussion_id: str | None = Field(default=None)
+    source_json: str | None = Field(default=None)
+
+# --- 10_agents ---------------------------------------------------------------------------------
+
+
+class Agents(SQLModel, table=True):
+    __tablename__ = "agents"
+    id: str = Field(primary_key=True)
+    name: str
+    handle: str
+    spec: str
+    speciality: str
+    provider_id: str | None = Field(default=None)
+    tools_json: str
+    color: int
+    builtin: int
+    hidden: int
+    order_idx: int
+    created_at: str
+    updated_at: str
+    deleted_at: str | None = Field(default=None)
+
+
+class Discussions(SQLModel, table=True):
+    __tablename__ = "discussions"
+    id: str = Field(primary_key=True)
+    title: str
+    kind: str
+    experiment_id: str | None = Field(default=None)
+    item_id: str | None = Field(default=None)
+    path_id: str | None = Field(default=None)
+    range_from: str | None = Field(default=None)
+    range_to: str | None = Field(default=None)
+    preset: str | None = Field(default=None)
+    token_cap: int
+    created_at: str
+    updated_at: str
+    deleted_at: str | None = Field(default=None)
+
+
+class DiscussionMembers(SQLModel, table=True):
+    __tablename__ = "discussion_members"
+    discussion_id: str = Field(primary_key=True)
+    agent_id: str = Field(primary_key=True)
+    order_idx: int
+
+
+class DiscussionPapers(SQLModel, table=True):
+    __tablename__ = "discussion_papers"
+    discussion_id: str = Field(primary_key=True)
+    paper_id: int | None = Field(primary_key=True, default=None)
+
+
+class DiscussionTurns(SQLModel, table=True):
+    __tablename__ = "discussion_turns"
+    id: str = Field(primary_key=True)
+    discussion_id: str
+    seq: int
+    speaker: str
+    agent_id: str | None = Field(default=None)
+    agent_name: str | None = Field(default=None)
+    model: str | None = Field(default=None)
+    speciality_hash: str | None = Field(default=None)
+    text: str
+    tools_json: str
+    agent_run_id: str | None = Field(default=None)
+    status: str
+    error: str | None = Field(default=None)
+    input_tokens: int | None = Field(default=None)
+    output_tokens: int | None = Field(default=None)
+    cost_usd: float | None = Field(default=None)
+    created_at: str
 
 # --- 08_system ---------------------------------------------------------------------------------
 
@@ -818,6 +894,7 @@ class AgentRuns(SQLModel, table=True):
     agent_version: int | None = Field(default=None)
     error: str | None = Field(default=None)
     created_at: str | None = Field(default=None)
+    discussion_id: str | None = Field(default=None)
 
 
 class AgentRunTraces(SQLModel, table=True):

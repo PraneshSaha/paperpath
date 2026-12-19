@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from paperpath.api.deps import DB, RT
 from paperpath.services import quiz as svc
+from paperpath.services import steps
 
 router = APIRouter(tags=["quiz"])
 
@@ -56,6 +57,7 @@ async def node_quiz(node_id: str, db: DB) -> dict[str, Any]:
             },
             "require_pass": svc.require_pass(c, n["require_pass"]),
             "pass_mark": svc.PASS,
+            "locked": steps.quiz_lock(c, node_id),
             "questions": [],
         }
 
@@ -126,6 +128,7 @@ async def retake(quiz_id: str, db: DB, rt: RT) -> dict[str, Any]:
     with db.read() as c:
         try:
             node_id = svc.view(c, quiz_id)["node"]["id"]
+            svc.require_open(c, node_id)
         except svc.QuizError as e:
             raise _err(e) from None
     try:

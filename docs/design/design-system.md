@@ -311,6 +311,11 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-19 (M10a)**: `PaperSteps` gains `PrimarySteps` (Passes n/5 › Quiz › Implement k/K › Finish; buttons in the
+  reader, links elsewhere; `.psteps.primary`, `Dots`/`.pdot`). The reader header always has a **Passes** button with
+  the five dots; a primary paper opens on the Passes tab (n/5 on the tab), passes go in order (`PassAccordion
+  inOrder`), and `StepCards` (Quiz, Implementation, Finish) and `ReopenedNotice` sit in the tab; `BeforeFinish` is a
+  `Popover`. The quiz page shows a warn callout when the quiz waits for the passes.
 - **2026-12-19 (reader fixes)**
   - `Popover` takes `grow` for content that streams in (Explain): the side is chosen for the size it can
     reach, it is pinned to the anchor and grows away from it, and `--pop-room` caps the content, which scrolls.

@@ -21,7 +21,7 @@ from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
 from paperpath.services import annotations as ann
 from paperpath.services import library as lib
-from paperpath.services import prefs, streak
+from paperpath.services import prefs, steps, streak
 from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["reader"])
@@ -496,12 +496,20 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         seen.add(page)
         active = (r[3] or 0 if r else 0) + min(body.active_s, 20)
         finished_at = r[4] if r else None
+        stamp: str | bool | None = False  # steps_met_at: False = leave as is (M10a)
+        at_end = bool(pages) and len(seen) >= max(1, int(pages * 0.9)) and page >= pages - 1
         if body.finished is True:
-            finished_at = finished_at or queue.now()
+            if finished_at is None:
+                try:  # a primary paper is finished after its passes, quiz and implementation
+                    primary = steps.require_finish(c, paper_id)
+                except steps.StepsError as e:
+                    raise HTTPException(e.status, f"{e} Still to do: {', '.join(e.missing)}.") from None
+                finished_at = queue.now()
+                stamp = finished_at if primary else False
         elif body.finished is False:
-            finished_at = None
-        elif pages and finished_at is None and len(seen) >= max(1, int(pages * 0.9)) and page >= pages - 1:
-            finished_at = queue.now()
+            finished_at, stamp = None, None
+        elif at_end and finished_at is None and not steps.steps(c, paper_id)["primary"]:
+            finished_at = queue.now()  # reading to the end finishes a paper, but never a primary one
         c.execute(
             "INSERT INTO reading_progress(paper_id, last_page, max_page, pages_seen_json, active_seconds, finished_at) "
             "VALUES (?,?,?,?,?,?) ON CONFLICT(paper_id) DO UPDATE SET last_page = excluded.last_page, "
@@ -516,6 +524,9 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
                 finished_at,
             ),
         )
+        if stamp is not False:
+            c.execute("UPDATE reading_progress SET steps_met_at = ? WHERE paper_id = ?", (stamp, paper_id))
+        nxt = steps.steps(c, paper_id)["next"] if at_end and finished_at is None else None
         # M4: focus points, the node's "reading" status, and the quiz written ahead at 70% of pages
         earned = streak.record_reading(c, paper_id, body.active_s)
         qsvc.mark_reading(c, paper_id)
@@ -524,6 +535,7 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         )
     if body.finished is not None:
         rt.bus.publish("library.changed", paper_id=paper_id)
+        rt.bus.publish("steps.changed", paper_id=paper_id)
     if earned:
         rt.bus.publish("habit.changed")
     for j in quiz_jobs:
@@ -536,7 +548,23 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         "pages_seen": len(seen),
         "active_seconds": active,
         "finished": bool(finished_at),
+        "next_step": nxt,  # read to the end of a primary paper: what to do next (passes | quiz | impl | finish)
     }
+
+
+@router.get("/papers/{paper_id}/steps")
+async def get_steps(paper_id: int, db: DB, path_id: str | None = None) -> dict[str, Any]:
+    """Where a paper is in its steps (passes → quiz → implementation → finish; M10a)."""
+    with db.read() as c:
+        return steps.steps(c, paper_id, path_id)
+
+
+@router.post("/papers/{paper_id}/steps/seen", status_code=204)
+async def steps_seen(paper_id: int, db: DB, rt: RT) -> None:
+    """Dismiss the "reopened" notice."""
+    async with db.write() as c:
+        steps.seen_notice(c, paper_id)
+    rt.bus.publish("steps.changed", paper_id=paper_id)
 
 
 # ---- reader settings ---------------------------------------------------------------------------------------

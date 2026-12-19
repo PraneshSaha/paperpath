@@ -33,7 +33,7 @@ CREATE TABLE pass_progress (
   PRIMARY KEY (paper_id, pass_no)
 ) WITHOUT ROWID;
 
-CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, active_seconds INTEGER, finished_at TEXT);
+CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, active_seconds INTEGER, finished_at TEXT, steps_met_at TEXT, reopened_at TEXT, reopen_seen_at TEXT);
 
 CREATE TABLE research_item_papers (
   item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,

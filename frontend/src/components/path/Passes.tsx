@@ -181,14 +181,30 @@ export function DimsStatusNote({ data }: { data: PaperPasses }) {
   return null;
 }
 
-/** The accordion of passes in the reader's panel. Pass 2 and the critique point to the wide view too. */
-export function PassAccordion({ data, onWide }: { data: PaperPasses; onWide: () => void }) {
+/** The accordion of passes in the reader's panel. Pass 2 and the critique point to the wide view too.
+ * `inOrder` (a primary paper, M10a): a pass opens once the one before it is done. */
+export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPasses; onWide: () => void; inOrder?: boolean }) {
+  const firstOpen = data.strip.findIndex((s) => s !== "done");
+  // the next pass opens as the one before it is marked done
+  useEffect(() => {
+    if (firstOpen >= 0) setOpen((s) => (s.has(firstOpen + 1) ? s : new Set(s).add(firstOpen + 1)));
+  }, [firstOpen]);
   const [openSet, setOpen] = useState<Set<number>>(() => new Set([Math.max(1, data.strip.findIndex((s) => s !== "done") + 1)]));
   return (
     <div className="flex flex-col gap-2" data-testid="passes">
       {data.passes.map((ps, i) => {
         const n = i + 1;
         const st = data.strip[i];
+        if (inOrder && firstOpen !== -1 && i > firstOpen)
+          return (
+            <div key={ps.key} className="pass-box opacity-60" data-testid={`pass-locked-${n}`}>
+              <div className="flex items-center gap-2 px-2.5 py-[9px] text-[13.5px] font-semibold">
+                <span className="pnum">{n}</span>
+                <span className="min-w-0 flex-1">{ps.title}</span>
+                <Pill>After pass {n - 1}</Pill>
+              </div>
+            </div>
+          );
         return (
           <details
             key={ps.key}

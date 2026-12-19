@@ -50,6 +50,8 @@ export interface Quiz {
   require_pass: boolean;
   next?: { id: string; status: string; title: string; paper_id: number } | null;
   questions: QuizQuestion[];
+  /** Why it can't be taken yet: a primary paper's passes come first (M10a). Questions are withheld. */
+  locked?: string | null;
   cards_added?: number;
   points?: number;
 }

@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, Maximize2, MessagesSquare, Minimize2, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { PaperSteps } from "../../components/path/PaperSteps";
+import { Dots, PaperSteps, PrimarySteps, type StepId } from "../../components/path/PaperSteps";
+import { BeforeFinish } from "./steps";
+import { nextWords, useSteps } from "../../lib/steps";
 import { useToast } from "../../components/toast";
 import { EmptyState, Kbd } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
@@ -450,6 +452,41 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // ---- a primary paper's steps (M10a): passes → quiz → implementation → finish ----
+  const stepsQ = useSteps(paperId, node?.path_id);
+  const st = stepsQ.data;
+  const primary = Boolean(st?.primary);
+  const [beforeFinish, setBeforeFinish] = useState<Anchor | null>(null);
+  const toldEnd = useRef(false);
+  // reading to the end of a primary paper doesn't finish it: say what's next, once per visit
+  const atEnd = (r: { next_step?: string | null }) => {
+    if (!r.next_step || toldEnd.current) return;
+    toldEnd.current = true;
+    const s = stepsQ.data;
+    toast(`You've read to the end · next: ${s ? nextWords(s) : r.next_step}`);
+  };
+  // a primary paper opens with its passes in view (once per visit; not in focus)
+  const openedPasses = useRef<number | null>(null);
+  useEffect(() => {
+    if (!primary || openedPasses.current === paperId || useFocusMode.getState().on) return;
+    openedPasses.current = paperId;
+    useReader.getState().setPanel("passes");
+  }, [primary, paperId]);
+  const showCard = (card: string) => {
+    useReader.getState().setPanel("passes");
+    setTimeout(() => document.querySelector(`[data-card="${card}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 80);
+  };
+  const onStep = (step: StepId, el: HTMLElement) => {
+    if (!st) return;
+    if (step === "finish") {
+      if (st.finished) showCard("finish");
+      else if (st.can_finish) markFinished.mutate(true);
+      else setBeforeFinish(anchorOf(el));
+      return;
+    }
+    showCard(step === "passes" ? "passes" : step);
+  };
+
   // ---- reading progress: heartbeat every 15 s while visible, focused and recently active ----
   const lastInput = useRef(Date.now());
   const pageRef = useRef(page);
@@ -463,7 +500,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     el?.addEventListener("scroll", mark, { passive: true });
     const beat = setInterval(() => {
       const ok = shouldBeat({ visible: document.visibilityState === "visible", focused: document.hasFocus(), lastInput: lastInput.current, now: Date.now() });
-      if (ok) void reader.progress(paperId, { page: pageRef.current - 1, active_s: 15 }).catch(() => undefined);
+      if (ok) void reader.progress(paperId, { page: pageRef.current - 1, active_s: 15 }).then(atEnd, () => undefined);
     }, 15_000);
     return () => {
       clearInterval(beat);
@@ -477,7 +514,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   useEffect(() => {
     if (!pdf) return;
     const t = setTimeout(() => {
-      if (document.visibilityState === "visible") void reader.progress(paperId, { page: page - 1 }).catch(() => undefined);
+      if (document.visibilityState === "visible") void reader.progress(paperId, { page: page - 1 }).then(atEnd, () => undefined);
     }, 1500);
     return () => clearTimeout(t);
   }, [page, pdf, paperId]);
@@ -487,9 +524,11 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     mutationFn: (v: boolean) => reader.progress(paperId, { page: page - 1, finished: v }),
     onSuccess: (r) => {
       setFinished(r.finished);
-      toast(r.finished ? (node ? "Marked as finished: your quiz is being written" : "Marked as finished") : "Marked as not finished");
+      toast(r.finished ? "Marked as finished" : "Marked as not finished");
       void qc.invalidateQueries({ queryKey: ["library"] });
+      void qc.invalidateQueries({ queryKey: ["steps", paperId] });
     },
+    onError: (e) => toast(e instanceof Error ? e.message : "Couldn't mark it finished"),
   });
 
   const [exported, setExported] = useState<string | null>(null);
@@ -512,15 +551,21 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     <div className="absolute inset-0 flex flex-col" data-focus={focus.on || undefined}>
       {focus.on && <FocusBar page={page} count={pageCount} onExit={focus.exit} />}
       <header className={cn("flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2", focus.on && "!hidden")}>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <BackLink node={node} />
-        <h1 className="min-w-0 flex-1 truncate font-paper text-[16px]" title={boot.paper.title}>
+        <h1 className="min-w-[12rem] flex-1 truncate font-paper text-[16px]" title={boot.paper.title}>
           {boot.paper.title}
         </h1>
-        {node && <QuizButton node={node} />}
-        <Button size="sm" variant="ghost" onClick={() => markFinished.mutate(!finished)} aria-pressed={finished} title="Mark finished">
-          <CheckCircle2 {...ICON} className={finished ? "text-good" : undefined} /> {finished ? "Finished" : "Mark finished"}
-        </Button>
+        {st?.primary ? (
+          <PrimarySteps s={st} at="read" onStep={onStep} />
+        ) : (
+          <>
+            {node && <QuizButton node={node} />}
+            <Button size="sm" variant="ghost" onClick={() => markFinished.mutate(!finished)} aria-pressed={finished} title="Mark finished">
+              <CheckCircle2 {...ICON} className={finished ? "text-good" : undefined} /> {finished ? "Finished" : "Mark finished"}
+            </Button>
+          </>
+        )}
         {node && <ReaderPrimary pathId={node.path_id} paperId={paperId} />}
         {exported ? (
           <Button size="sm" asChild>
@@ -548,6 +593,9 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         </Button>
         <Button size="sm" variant="ghost" aria-label="Notes" onClick={() => togglePanel("notes")}>
           <NotebookPen {...ICON} /> {noteCount > 0 && <span className="text-xs">{noteCount}</span>}
+        </Button>
+        <Button size="sm" variant="ghost" aria-label="Passes" title="The five passes" onClick={() => togglePanel("passes")} data-testid="passes-button">
+          <Dots strip={st?.passes.strip ?? ["open", "open", "open", "open", "open"]} /> Passes
         </Button>
         <Button size="sm" variant="ghost" onClick={focus.enter} title="Focus: full screen, only the paper (F; Esc to leave)">
           <Maximize2 {...ICON} /> Focus
@@ -606,7 +654,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           <option value="sepia">Sepia</option>
           <option value="dark">Dark</option>
         </select>
-        {node && (
+        {node && !primary && (
           <div className="ml-auto max-[760px]:ml-0">
             <PaperSteps pathId={node.path_id} nodeId={node.id} paperId={paperId} at="read" readDone={finished} quizDone={["done", "needs_review"].includes(node.status)} />
           </div>
@@ -717,6 +765,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           aiReason={aiReason}
         />
       )}
+      {beforeFinish && st && <BeforeFinish anchor={beforeFinish} s={st} onClose={() => setBeforeFinish(null)} onGo={(card) => (setBeforeFinish(null), showCard(card))} />}
       {explain && <ExplainPopover key={explain.runId} anchor={explain.anchor} runId={explain.runId} onClose={() => setExplain(null)} onJumpPage={(p) => pdf && scrollToPdf(pdf.viewer, p)} />}
       <span className="sr-only" aria-live="polite">
         Page {page} of {pageCount}

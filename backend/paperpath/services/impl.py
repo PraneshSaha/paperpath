@@ -76,6 +76,18 @@ def node_info(c: sqlite3.Connection, node_id: str) -> dict[str, Any]:
     )
 
 
+def require_open(c: sqlite3.Connection, node_id: str | None) -> None:
+    """The implementation gate for a primary paper (M10a): its quiz must be passed first."""
+    if not node_id:
+        return
+    from paperpath.services import steps
+
+    try:
+        steps.require_impl_open(c, node_id)
+    except steps.StepsError as e:
+        raise ImplError(str(e), e.status) from None
+
+
 def levels_for(impl: str | None) -> list[int]:
     return {"full": [1, 2, 3], "partial": [1, 2]}.get(impl or "", [])
 
@@ -137,6 +149,7 @@ def _ctx(c: sqlite3.Connection, level_id: str) -> dict[str, Any]:
 
 def open_level(c: sqlite3.Connection, home: Path, node_id: str, level: int) -> tuple[str, str | None]:
     """The level's id, and a job id when authoring had to start. Opening an earlier-authored level is free."""
+    require_open(c, node_id)  # also for levels authored before the rule (M10a)
     ex_id, _ws = ensure_exercise(c, home, node_id)
     n = node_info(c, node_id)
     if level not in levels_for(n["implementability"]):
@@ -1061,6 +1074,7 @@ class Manager:
             lv = _ctx(c, level_id)
             if lv["status"] != "ready":
                 raise ImplError("This level isn't ready yet.", 409)
+            require_open(c, lv["node_id"])
             if self.busy(lv["workspace_id"], c):
                 raise ImplError("A run is already going in this workspace: stop it first.", 409)
             env = env_state(c, self.home, lv["env_hash"])

@@ -225,8 +225,7 @@ export function QuizPage() {
                 ) : (
                   <>
                     <p className="text-muted">
-                      The quiz is written in the background once you've read 70% of the pages, or when you mark the paper finished.
-                      You can also write it now.
+                      The quiz is written in the background once you've read 70% of the pages. You can also write it now.
                     </p>
                     <Toolbar>
                       <Button variant="primary" onClick={() => start.mutate()} disabled={start.isPending}>
@@ -257,6 +256,18 @@ export function QuizPage() {
                 </Button>
               </Callout>
             )}
+            {quiz.locked && quiz.status !== "submitted" && (
+              <div data-testid="quiz-locked">
+                <Callout tone="warn" title="After the five passes">
+                  <p>{quiz.locked} It's written and waiting; it opens once your passes are done.</p>
+                  <Button className="mt-2 self-start" asChild>
+                    <Link to="/read/$paperId" params={{ paperId: String(quiz.node.paper_id) }} search={{ node: nodeId }}>
+                      Go to the passes
+                    </Link>
+                  </Button>
+                </Callout>
+              </div>
+            )}
             {quiz.status === "submitted" && <Result quiz={quiz} onRetake={() => retake.mutate()} retaking={retake.isPending} />}
             <ErrorText error={retake.error} />
 
@@ -272,7 +283,7 @@ export function QuizPage() {
                 />
               ))}
 
-            {quiz.status === "ready" && (
+            {quiz.status === "ready" && !quiz.locked && (
               <div className="flex flex-col items-end gap-2">
                 <Toolbar end>
                   <span className="text-xs text-muted">

@@ -75,10 +75,11 @@ P)  # the path page: PaperPath suggests, the learner decides
 R)  # the reader's Passes tab: answers save, dots move, selection → question, discuss, export
   PID=$(ANCHOR1); NODE=$(NODEOF $PID)
   go "/read/$PID?node=$NODE"; sleep 3
-  js 'btnByText("Passes").click(); return "ok";' >/dev/null; sleep 1.5
+  # M10a: a primary paper opens on its Passes tab; open it only if it isn't already
+  js 'if(!q("[data-testid=passes]")) q("[data-testid=passes-button]").click(); return "ok";' >/dev/null; sleep 1.5
   check R1 "Passes tab: five passes, primary callout, no Concepts or Path context tab, the header shows Primary" '
     await waitFor(()=>q("[data-testid=passes]")); const tabs=qa("nav[aria-label=Panel] button").map(b=>norm(b.innerText));
-    return [qa("[data-testid=passes] details").length===5 && !tabs.includes("Concepts") && !tabs.includes("Path context") && /Primary paper/.test(document.body.innerText) && qa("header [data-testid=primary-control]")[0]?.dataset.state==="primary", tabs.join("/")];'
+    return [qa("[data-testid=passes] > *").length===5 && !tabs.includes("Concepts") && !tabs.includes("Path context") && /Primary paper/.test(document.body.innerText) && qa("header [data-testid=primary-control]")[0]?.dataset.state==="primary", tabs.join("/")];'
   shot R1-passes-tab
   click '[data-answer="p1.problem"]'
   $AB type '[data-answer="p1.problem"]' "Region proposals are slow: every box goes through the CNN on its own." >/dev/null 2>&1; sleep 2.5
@@ -100,7 +101,7 @@ R)  # the reader's Passes tab: answers save, dots move, selection → question, 
   waitJs 40 'q("[aria-label=Conversation]") && /Pass 1 review/.test(document.body.innerText) && !q("[data-testid=thread-streaming] .spin") && qa("[aria-label=Conversation] p").length>0'
   check R6 "Discuss this pass opens a review thread titled Pass 1 review, inside the Passes tab" '
     await waitFor(()=>!qa("button").some(b=>norm(b.innerText)==="Stop"),30000); const t=(await api("/papers/'"$PID"'/threads")).body;
-    return [t.some(x=>/^Pass 1 review/.test(x.title)) && q("nav[aria-label=Panel] button.on")?.innerText==="Passes", t.map(x=>x.title).join(" | ").slice(0,140)];'
+    return [t.some(x=>/^Pass 1 review/.test(x.title)) && /^Passes/.test(q("nav[aria-label=Panel] button.on")?.innerText||""), t.map(x=>x.title).join(" | ").slice(0,140)];'
   shot R6-pass-review
   js 'q("[aria-label=\"All threads\"]").click(); return "ok";' >/dev/null; sleep 1
   click '[data-testid=export-menu]'; sleep 0.8

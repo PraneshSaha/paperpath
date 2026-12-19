@@ -67,6 +67,13 @@ DOMAINS: dict[str, tuple[str, ...]] = {
     ),
     "07_habit": ("activity_events", "streak_state", "daily_stats"),
     "09_journal": ("experiments", "experiment_papers", "experiment_items", "journal_entries"),
+    "10_agents": (
+        "agents",
+        "discussions",
+        "discussion_members",
+        "discussion_papers",
+        "discussion_turns",
+    ),
     "08_system": (
         "settings",
         "providers",

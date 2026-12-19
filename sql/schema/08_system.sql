@@ -3,7 +3,7 @@
 CREATE TABLE agent_run_traces (run_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
   trace_zlib BLOB NOT NULL, raw_bytes INTEGER NOT NULL, created_at TEXT NOT NULL);
 
-CREATE TABLE agent_runs (id TEXT PRIMARY KEY, agent TEXT, role TEXT, provider_id TEXT, model TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, duration_ms INTEGER, agent_version INTEGER, error TEXT, created_at TEXT);
+CREATE TABLE agent_runs (id TEXT PRIMARY KEY, agent TEXT, role TEXT, provider_id TEXT, model TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, duration_ms INTEGER, agent_version INTEGER, error TEXT, created_at TEXT, discussion_id TEXT REFERENCES discussions(id) ON DELETE SET NULL);
 
 CREATE TABLE http_cache (key TEXT PRIMARY KEY, source TEXT, body_json TEXT, status INTEGER, fetched_at TEXT, ttl_s INTEGER, expires_at TEXT NOT NULL);
 
@@ -39,6 +39,8 @@ CREATE INDEX ix_agent_run_traces_created_at ON agent_run_traces(created_at);
 CREATE INDEX ix_agent_runs_agent_created_at ON agent_runs(agent, created_at);
 
 CREATE INDEX ix_agent_runs_created_at ON agent_runs(created_at);
+
+CREATE INDEX ix_agent_runs_discussion_id ON agent_runs(discussion_id);
 
 CREATE INDEX ix_http_cache_expires_at ON http_cache(expires_at);
 

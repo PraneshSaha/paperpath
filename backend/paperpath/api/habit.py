@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from paperpath.api.deps import DB, RT
 from paperpath.review import fsrs
-from paperpath.services import prefs, streak
+from paperpath.services import prefs, steps, streak
 from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["habit"])
@@ -123,6 +123,8 @@ async def today(db: DB) -> dict[str, Any]:
                 "AND z.created_at = (SELECT MAX(created_at) FROM quizzes WHERE path_node_id = n.id) ORDER BY z.created_at"
             )
         ]
+        # a primary paper's quiz waits for its passes (M10a): not due until then
+        quizzes = [d for d in quizzes if steps.quiz_lock(c, d["node_id"]) is None]
         retakes = [
             {"node_id": r[0], "path_id": r[1], "title": qsvc.short_title(r[2]), "status": r[3]}
             for r in c.execute(
