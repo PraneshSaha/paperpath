@@ -137,9 +137,15 @@
 @media (prefers-reduced-motion: reduce) { .stream-caret { animation: none; } }
 .pp-thread { position: absolute; pointer-events: auto; display: inline-flex; align-items: center; gap: 2px; padding: 0 4px; border: 0; border-radius: 4px; background: var(--accent-weak); color: var(--accent); font: 500 10.5px/16px var(--font-sans, system-ui); text-decoration: underline; text-underline-offset: 2px; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
 .pp-thread:hover, .pp-thread:focus-visible { filter: brightness(1.1); text-decoration-thickness: 2px; }
-/* a passage you asked about: a faint wash and an accent underline (your highlights keep their colours) */
-.pp-asked { position: absolute; background: var(--accent); opacity: 0.12; border-bottom: 2px solid var(--accent); border-radius: 2px; transition: outline-color 0.3s; }
-.reader-pages[data-reader-theme="dark"] .pp-asked { opacity: 0.2; }
+/* the reader's own marking blue, per page theme (not the app theme: the page keeps its colours) */
+.reader-pages { --pp-mark: #2c52c4; }
+.reader-pages[data-reader-theme="dark"] { --pp-mark: #86a2f5; }
+/* a passage you asked about: a wash and a solid underline (your highlights keep their colours) */
+.pp-asked { position: absolute; background: color-mix(in srgb, var(--pp-mark) 22%, transparent); border-bottom: 2px solid var(--pp-mark); border-radius: 2px; transition: outline-color 0.3s; }
+.reader-pages[data-reader-theme="dark"] .pp-asked { background: color-mix(in srgb, var(--pp-mark) 30%, transparent); }
+/* selected text: PaperPath's blue, not the system accent at half strength (pale on macOS, grey once a popover has focus) */
+.reader-pages .textLayer:not(.selectionRendering) :not(br)::selection { background: color-mix(in srgb, var(--pp-mark) 38%, transparent); }
+.reader-pages[data-reader-theme="dark"] .textLayer:not(.selectionRendering) :not(br)::selection { background: color-mix(in srgb, var(--pp-mark) 45%, transparent); }
 
 /* ---- Paths (M3): build log, graphs, detail card -------------------------------------------------- */
 .steps { display: flex; flex-direction: column; }

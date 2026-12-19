@@ -311,6 +311,13 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-19 (reader fixes)**
+  - `Popover` takes `grow` for content that streams in (Explain): the side is chosen for the size it can
+    reach, it is pinned to the anchor and grows away from it, and `--pop-room` caps the content, which scrolls.
+  - The reader panel has its own close button (×, the drawer's ghost `X` pattern) at the end of its tabs.
+    In Focus, Esc closes the panel first, even from its composer; a second Esc leaves Focus.
+  - `--pp-mark` (set on `.reader-pages` per page theme) is the reader's marking blue: an explained passage
+    (`.pp-asked`) is a 22% / 30% (dark page) wash with a solid underline; selected text is 38% / 45%.
 - **2026-12-19 (M10-1)**: Markdown never loads model-written images; the Socratic debate gains Stop and Ask again (warn callout after a stop).
 - **2026-12-19 (M9a-4)**: `MachinePicker` (one component for the Start drawer, the Run card's Change, the paid confirmation and Compute's defaults); the confirmation gains the picker, a per-run limit for both providers, "stops after N min" when the limit buys less than the time limit, and "at most" wording for Modal.
 - **2026-12-18 (M9a-2)**
@@ -415,4 +422,3 @@ Rules:
     `ModalRunner` (two write-only token fields, Save and test, default GPU with $/hr, per-run limit,
     monthly cap, Check for leftover sandboxes, other installs' sandboxes listed only).
   - `PROVIDER_NAME` and `isPaid` (lib/runners) are the one place provider names live.
-

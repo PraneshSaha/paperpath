@@ -269,6 +269,36 @@ P)  # Explain near the bottom of the screen (popover placement; after the sectio
     const clear = r ? (p.bottom <= r.top + 1 || p.top >= r.bottom - 1) : true;
     return [p.top >= 0 && p.bottom <= innerHeight && clear && (!r || r.top > innerHeight/2 ? p.bottom <= (r ? r.top + 1 : innerHeight) : true), "popover "+Math.round(p.top)+"–"+Math.round(p.bottom)+", passage "+(r ? Math.round(r.top)+"–"+Math.round(r.bottom) : "?")+", screen "+innerHeight];'
   $AB press Escape >/dev/null
+  # shades: the explained passage and a fresh selection are clearly visible (not the faint 12% wash / system accent)
+  check P2 "the explained passage has a visible wash and a solid underline" '
+    const a=q(".pp-asked"); if(!a) return [false,"no mark"]; const cs=getComputedStyle(a);
+    const al=(c)=>{const m=c.match(/rgba?\(([^)]+)\)/)||c.match(/srgb ([^)]+)\)/); if(!m) return 1; const v=m[1].split(/[ ,\/]+/).filter(Boolean); return v.length>3?Number(v[3]):1;};
+    return [Number(cs.opacity)===1 && al(cs.borderBottomColor)===1 && al(cs.backgroundColor)>=0.2, "opacity "+cs.opacity+", underline "+cs.borderBottomColor+", wash "+cs.backgroundColor];'
+  selectText 'regardless of its scale|output size' 0.9
+  # Chrome does not report ::selection through getComputedStyle, so: the rule is loaded and its colour resolves; the shot shows it
+  check P2 "…and selected text uses PaperPath's blue at a visible strength" '
+    const all=(l)=>[...l].flatMap(r=>r.cssRules?[r,...all(r.cssRules)]:[r]); const rules=[...document.styleSheets].flatMap(sh=>{try{return all(sh.cssRules)}catch{return []}}).filter(r=>/textLayer/.test(r.selectorText||"")&&/::selection/.test(r.selectorText||"")&&/color-mix/.test(r.cssText)&&/pp-mark/.test(r.cssText));
+    const mark=getComputedStyle(q(".reader-pages")).getPropertyValue("--pp-mark").trim();
+    const pct=rules.map(r=>parseInt((r.cssText.split("pp-mark)")[1]||"").trim()));
+    return [rules.length>=2 && /^#|rgb/.test(mark) && pct.every(x=>x>=35), rules.length+" rules at "+pct.join("/")+"% of "+mark];'
+  shot P2-selection-shade
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  # focus: the side panel opened by "Continue in thread" closes with Esc (even from its composer), then Esc leaves focus
+  $AB press f >/dev/null; sleep 0.6
+  selectText '^GridPool divides every region' 0.95
+  menu Explain
+  waitJs 20 '/Continue in thread/.test(norm(pop()?.innerText))'
+  js 'btnIn(pop(),"Continue in thread").click(); return 1;' >/dev/null; sleep 1.5
+  shot P3-focus-thread-open
+  check P3 "in focus, Continue in thread opens the panel with a close button" 'return [!!q("[data-focus]") && !!q("aside[aria-label=\"Reader panel\"]") && !!q("aside button[aria-label=\"Close panel\"]"), "focus "+!!q("[data-focus]")+", panel "+!!q("aside[aria-label=\"Reader panel\"]")+", typing in "+(document.activeElement?.tagName||"")];'
+  js 'const ta=q("aside textarea"); ta && ta.focus(); return 1;' >/dev/null
+  $AB press Escape >/dev/null; sleep 0.5
+  check P3 "…Esc from its composer closes the panel and stays in focus" 'return [!q("aside[aria-label=\"Reader panel\"]") && !!q("[data-focus]"), "panel "+!!q("aside[aria-label=\"Reader panel\"]")+", focus "+!!q("[data-focus]")];'
+  $AB press t >/dev/null; sleep 0.6
+  js 'q("aside button[aria-label=\"Close panel\"]").click(); return 1;' >/dev/null; sleep 0.5
+  check P3 "…the × closes it too" 'return [!q("aside[aria-label=\"Reader panel\"]") && !!q("[data-focus]"), "panel "+!!q("aside[aria-label=\"Reader panel\"]")];'
+  $AB press Escape >/dev/null; sleep 0.5
+  check P3 "…a second Esc leaves focus" 'return [!q("[data-focus]"), "focus "+!!q("[data-focus]")];'
   ;;
 
 Z)

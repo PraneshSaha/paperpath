@@ -384,6 +384,13 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
+      // in focus, Esc closes the side panel first, even from its composer (a popover's own Esc stops here)
+      if (e.key === "Escape" && focus.on && useReader.getState().panel && tool !== "area") {
+        e.preventDefault();
+        useReader.getState().setPanel(null);
+        if (t.closest("aside")) t.blur(); // the cursor was in the closed panel; keys go back to the reader
+        return;
+      }
       if (t.closest("input, textarea, select, [contenteditable]")) return;
       if (e.metaKey || e.ctrlKey || e.altKey) {
         if ((e.key === "f" || e.key === "F") && (e.metaKey || e.ctrlKey)) {

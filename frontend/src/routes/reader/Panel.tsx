@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import { TagSwatch } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
@@ -64,6 +64,10 @@ export function Panel({
             {t.label}
           </button>
         ))}
+        {/* the panel's own way out: Focus hides the header buttons that toggle it */}
+        <Button variant="ghost" size="sm" className="ml-auto !px-1.5" aria-label="Close panel" title="Close panel (Esc in focus)" onClick={() => setPanel(null)}>
+          <X size={15} strokeWidth={1.7} />
+        </Button>
       </nav>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {panel === "notes" ? (
