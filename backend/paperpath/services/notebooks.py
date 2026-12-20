@@ -42,7 +42,7 @@ _IMAGES = ("image/png", "image/jpeg")
 _NEEDS_JS = ("application/javascript", "application/vnd.jupyter.widget-view+json", "text/javascript")
 CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
 
-_locks: dict[str, asyncio.Lock] = {}
+_locks: dict[tuple[str, int], asyncio.Lock] = {}
 _written: dict[str, str] = {}  # path → sha256 of the bytes this server last wrote
 
 
@@ -51,7 +51,9 @@ class NotebookError(ex.ExperimentError):
 
 
 def lock(home: Path, eid: str, rel: str) -> asyncio.Lock:
-    key = str(path(home, eid, rel))
+    """One lock per notebook per event loop: an asyncio.Lock binds to the loop it first waits on, and the app
+    can be stopped and started again in one process (a restart, the tests)."""
+    key = (str(path(home, eid, rel)), id(asyncio.get_running_loop()))
     if key not in _locks:
         _locks[key] = asyncio.Lock()
     return _locks[key]

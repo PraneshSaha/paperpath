@@ -28,7 +28,7 @@ EDITABLE = (".py", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".cfg", ".s
 MAX_FILE = 1_000_000
 MAX_SNAPSHOT = 50 * 1024 * 1024
 MAX_OUTPUTS = 200 * 1024 * 1024
-SKIP_DIRS = ("runs", "outputs", "sessions", "__pycache__")
+SKIP_DIRS = ("runs", "outputs", "sessions", "volumes", "__pycache__")
 MAX_SNAPSHOT_NOTEBOOK = (
     5 * 1024 * 1024
 )  # bigger notebooks stay out of run snapshots (runs never execute them)

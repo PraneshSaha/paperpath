@@ -781,6 +781,64 @@ class NotebookRequests(SQLModel, table=True):
     created_at: str
     finished_at: str | None = Field(default=None)
 
+
+class Volumes(SQLModel, table=True):
+    __tablename__ = "volumes"
+    id: str = Field(primary_key=True)
+    name: str
+    env_name: str
+    keep_versions: int
+    checkpoint_glob: str | None = Field(default=None)
+    created_at: str
+    archived_at: str | None = Field(default=None)
+
+
+class VolumeVersions(SQLModel, table=True):
+    __tablename__ = "volume_versions"
+    volume_id: str = Field(primary_key=True)
+    n: int | None = Field(primary_key=True, default=None)
+    files: int
+    bytes: int
+    state: str
+    run_id: str | None = Field(default=None)
+    session_id: str | None = Field(default=None)
+    note: str | None = Field(default=None)
+    pinned: int
+    created_at: str
+
+
+class VolumeAttachments(SQLModel, table=True):
+    __tablename__ = "volume_attachments"
+    id: str = Field(primary_key=True)
+    run_id: str | None = Field(default=None)
+    session_id: str | None = Field(default=None)
+    volume_id: str
+    mount_name: str
+    mode: str
+    version_in: int
+    version_out: int | None = Field(default=None)
+    resume_from: str | None = Field(default=None)
+    state: str
+    sync_state: str | None = Field(default=None)
+    last_sync_at: str | None = Field(default=None)
+    message: str | None = Field(default=None)
+    created_at: str
+
+
+class VolumeCaches(SQLModel, table=True):
+    __tablename__ = "volume_caches"
+    volume_id: str = Field(primary_key=True)
+    runner_id: str = Field(primary_key=True)
+    version: int
+    synced_at: str
+
+
+class ExperimentVolumes(SQLModel, table=True):
+    __tablename__ = "experiment_volumes"
+    experiment_id: str = Field(primary_key=True)
+    volume_id: str = Field(primary_key=True)
+    mode: str
+
 # --- 10_agents ---------------------------------------------------------------------------------
 
 

@@ -11,7 +11,43 @@ type Listener = (e: BusEvent) => void;
 type StatusListener = (s: SseStatus) => void;
 export type SseStatus = "connecting" | "open" | "reconnecting";
 
-export const EVENT_TYPES = ["job.status", "job.progress", "job.log", "agent.delta", "library.changed", "annotations.changed", "qa.delta", "qa.ref", "qa.done", "qa.error", "path.step", "path.status", "path.changed", "quiz.changed", "review.changed", "habit.changed", "impl.changed", "impl.log", "impl.env", "impl.data", "socratic.error", "socratic.changed", "passes.changed", "steps.changed", "compute.changed", "journal.changed", "agents.changed", "discussion.delta", "discussion.turn", "discussion.changed", "discussion.error", "notebook.changed", "notebook.kernel", "overflow"] as const;
+export const EVENT_TYPES = [
+  "job.status",
+  "job.progress",
+  "job.log",
+  "agent.delta",
+  "library.changed",
+  "annotations.changed",
+  "qa.delta",
+  "qa.ref",
+  "qa.done",
+  "qa.error",
+  "path.step",
+  "path.status",
+  "path.changed",
+  "quiz.changed",
+  "review.changed",
+  "habit.changed",
+  "impl.changed",
+  "impl.log",
+  "impl.env",
+  "impl.data",
+  "socratic.error",
+  "socratic.changed",
+  "passes.changed",
+  "steps.changed",
+  "compute.changed",
+  "journal.changed",
+  "agents.changed",
+  "discussion.delta",
+  "discussion.turn",
+  "discussion.changed",
+  "discussion.error",
+  "notebook.changed",
+  "notebook.kernel",
+  "volumes.changed",
+  "overflow",
+] as const;
 
 export class EventStream {
   private es: EventSource | null = null;
@@ -26,9 +62,11 @@ export class EventStream {
   status: SseStatus = "connecting";
 
   constructor(
-    private url: () => string = () => `/api/events?t=${encodeURIComponent(token())}`,
+    private url: () => string = () =>
+      `/api/events?t=${encodeURIComponent(token())}`,
     private factory: (u: string) => EventSource = (u) => new EventSource(u),
-    private delay: (attempt: number) => number = (a) => Math.min(10_000, 500 * 2 ** a),
+    private delay: (attempt: number) => number = (a) =>
+      Math.min(10_000, 500 * 2 ** a),
     private refresh: () => Promise<unknown> = () => refreshToken(),
   ) {}
 
@@ -51,13 +89,17 @@ export class EventStream {
       this.setStatus("open");
       if (wasDown) this.reconnectListeners.forEach((l) => l());
     });
-    for (const t of EVENT_TYPES) es.addEventListener(t, (m) => this.dispatch((m as MessageEvent).data));
+    for (const t of EVENT_TYPES)
+      es.addEventListener(t, (m) => this.dispatch((m as MessageEvent).data));
     es.onerror = () => {
       es.close();
       if (this.closed) return;
       this.setStatus("reconnecting");
       // the server may have restarted with a new token: pick it up before the next attempt
-      this.timer = setTimeout(() => void this.refresh().finally(() => !this.closed && this.connect()), this.delay(this.attempt++));
+      this.timer = setTimeout(
+        () => void this.refresh().finally(() => !this.closed && this.connect()),
+        this.delay(this.attempt++),
+      );
     };
   }
 

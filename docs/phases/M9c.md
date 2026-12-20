@@ -17,6 +17,25 @@ built after M9b-2a (the lease refactor).
 - **M9c-3 or dropped**: `outputs/` through the sync, datasets as volumes. Until then outputs work as today,
   and the docs say "write big files to a volume".
 
+**Status (2026-12-20)**: M9c-1 step 1 built — volumes, versions and attaching on **Local** (backend only;
+the screens come with the UI step). As built:
+- `0019_volumes.sql` as in c.6 (plus `volume_attachments.resume_from` and `message`, `volume_versions.note`).
+- `services/volumes.py`: names and `PP_VOL_*`; manifests (incremental sha256, symlinks and specials skipped,
+  caps); versions by `cp -c -R -p` (APFS clone, probed; `copytree` otherwise, with a free-space check);
+  pruning keeps the newest `keep_versions`, pinned ones and any version a live attachment started from;
+  deletes go through `volumes/.trash/` and `_purge` (checked by place and name; the only recursive delete).
+- Local runs: `attach` in the run's insert transaction (one writer: the partial unique index → a sentence);
+  `prepare_local` clones each version into `work/<run>/` (read-only: `a-w`), sets `PP_VOL_*` and
+  `PP_RESUME_FROM`; `release_local` in `_run_local`'s `finally` makes a read-write clone the run-end version
+  and drops read-only ones; a failure keeps the clone and says where. `release_stale` at boot keeps what an
+  interrupted local run wrote as a version marked partial.
+- API: `GET/POST /volumes` (`from_run` = Keep outputs as a volume), `GET/PATCH/DELETE /volumes/{id}`,
+  `PUT /experiments/{id}/volumes`; `POST /experiments/{id}/run` takes `continue_from`; the experiment
+  carries `volumes` and each run its attachments.
+- SSH, RunPod and Modal refuse an attached volume with a sentence until their step lands.
+- Quota: `PAPERPATH_VOLUME_QUOTA_GB` (40) warns at attach; a pref with the UI step.
+- Not yet: notebook sessions attaching (with SSH), the sync protocol, RunPod fixes, Modal, the screens.
+
 ## c.0 What exists today (read from the code)
 - **Outputs**: the transfer skips files over 200 MB (`remote.py:568-569`, Modal `remote_runs.py:1165`), the
   experiment keeps 200 MB in total (`experiments.py:30`, `:412-433`), and a pull is killed after 600 s

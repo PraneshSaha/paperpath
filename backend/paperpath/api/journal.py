@@ -13,7 +13,7 @@ from paperpath.api.deps import RT
 from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
 from paperpath.services import experiments as svc
-from paperpath.services import impl, kernels
+from paperpath.services import impl, kernels, volumes
 from paperpath.services import notebooks as nbs
 
 router = APIRouter(tags=["journal"])
@@ -107,6 +107,9 @@ async def get(eid: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         e = svc.get(c, _home(rt), eid)
         e["runs"] = svc.runs(c, eid)
+        e["volumes"] = volumes.experiment_volumes(c, eid)  # attached by default (M9c-1)
+        for r in e["runs"]:
+            r["volumes"] = volumes.lease_attachments(c, r["id"])
         e["env"] = {"hash": h, "packages": reqs, "dropped": dropped, "state": impl.env_state(c, _home(rt), h)}
     async with rt.db.write() as c:
         e["nb_env"] = kernels.session_env(c, _home(rt), eid)  # the notebook kernel's own env (M9b-1b)
@@ -326,10 +329,18 @@ async def delete_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
 
 
 # runs
+class ContinueFrom(BaseModel):
+    """Continue from a volume's version (M9c-1 §c.5): attached read-write, PP_RESUME_FROM its checkpoint."""
+
+    volume_id: str = Field(max_length=20)
+    version: int | None = Field(default=None, ge=1)
+
+
 class RunIn(BaseModel):
     """A paid runner's confirmation (what the drawer showed); nothing for this Mac or SSH."""
 
     confirm: PaidConfirm | None = None
+    continue_from: ContinueFrom | None = None
 
 
 @router.post("/experiments/{eid}/run")
@@ -337,7 +348,8 @@ async def run(eid: str, rt: RT, body: RunIn | None = None) -> dict[str, Any]:
     mgr: impl.Manager = rt.parts["impl"]
     with _Err():
         confirm = body.confirm.model_dump(exclude_none=True) if body and body.confirm else None
-        rid = await mgr.start_experiment_run(eid, confirm)
+        cont = body.continue_from.model_dump() if body and body.continue_from else None
+        rid = await mgr.start_experiment_run(eid, confirm, cont)
     _changed(rt, eid)
     return {"run_id": rid}
 

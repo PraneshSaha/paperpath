@@ -26,9 +26,11 @@ def register_routers(app: FastAPI) -> None:
     from paperpath.api import open_problems as open_problems_api
     from paperpath.api import passes as passes_api
     from paperpath.api import settings as settings_api
+    from paperpath.api import volumes as volumes_api
 
     for module in (
         settings_api,
+        volumes_api,
         providers,
         agents,
         jobs,

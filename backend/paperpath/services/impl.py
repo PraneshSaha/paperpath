@@ -28,7 +28,7 @@ from paperpath.jobs import queue
 from paperpath.runners import datasets as ds
 from paperpath.runners import envs, proc, workspace
 from paperpath.runners.base import EXPERIMENT_KINDS, Owner, RunSpec
-from paperpath.services import streak
+from paperpath.services import streak, volumes
 
 log = logging.getLogger(__name__)
 
@@ -954,11 +954,14 @@ class Manager:
                     )
             self.rt.bus.publish("journal.changed", experiment_id=owner.id, run_id=rid)
 
-    async def start_experiment_run(self, exp_id: str, confirm: dict[str, Any] | None = None) -> str:
+    async def start_experiment_run(
+        self, exp_id: str, confirm: dict[str, Any] | None = None, continue_from: dict[str, Any] | None = None
+    ) -> str:
         """Run an experiment's command on its runner: this Mac, an SSH host, or Modal (after you confirm
-        the cost)."""
+        the cost). Its volumes are attached in the same transaction; `continue_from` {volume_id, version}
+        attaches that version read-write with PP_RESUME_FROM set (M9c-1 §c.5)."""
         from paperpath.services import experiments as exps
-        from paperpath.services import remote_runs
+        from paperpath.services import remote_runs, volumes
 
         db = self.rt.db
         owner = Owner.experiment(exp_id)
@@ -989,6 +992,16 @@ class Manager:
             )  # fmt: skip
             if be.paid:  # the confirmed machine, saved and held against the cap from now (§9.10.7 1, 3, 12)
                 confirm = remote_runs.admit(c, owner, runner, rid, confirm or {})
+            try:
+                atts = volumes.attach(c, self.home, run_id=rid, eid=exp_id, continue_from=continue_from)
+            except volumes.VolumeError as e:
+                raise ImplError(str(e), e.status) from None
+            if atts and be.detached:  # SSH, RunPod and Modal get volumes next (M9c-1, after Local)
+                raise ImplError(
+                    "Volumes attach to runs on this Mac for now; detach them or run here. "
+                    f"{runner['name']} gets volumes next.",
+                    409,
+                )
             c.execute(
                 "UPDATE experiments SET env_hash = ?, status = CASE WHEN status = 'planned' THEN 'running' ELSE status END, "
                 "updated_at = ? WHERE id = ?",
@@ -1014,11 +1027,17 @@ class Manager:
         status = "failed"
         r: proc.ProcResult | None = None
         kind: str | None = None
+        rdir = self.home / "runs" / rid
+
+        def note(s: str) -> None:  # a line of PaperPath's own in the run's log, as well as on the page
+            with contextlib.suppress(OSError), (rdir / "log.txt").open("a", encoding="utf-8") as f:
+                f.write(s + "\n")
+            self._line(rid, "run_id", s)
+
         try:
             with db.read() as c:
                 spec = build(c)
             kind = spec.kind
-            rdir = self.home / "runs" / rid
             await asyncio.to_thread(spec.materialise, rdir)
             async with db.write() as c:
                 c.execute(
@@ -1031,6 +1050,15 @@ class Manager:
             cmd = [a.replace("{run}", str(rdir)) for a in cmd]
             env = {k: v.replace("{run}", str(rdir)) for k, v in env.items()}
             env["PAPERPATH_DEVICE"] = await device_for(self, python, rdir)
+            with db.read() as c:
+                atts = volumes.lease_attachments(c, rid)
+            if atts:  # each volume as its own clone; the managed folder is never written (M9c-1 §c.3)
+                note(
+                    "Attaching "
+                    + ", ".join(f"{a['name']} v{a['version_in']} ({a['mode']})" for a in atts)
+                    + "…",
+                )
+                env.update(await asyncio.to_thread(volumes.prepare_local, self.home, rid, atts))
             async with db.write() as c:
                 c.execute("UPDATE impl_runs SET cmd_json = ? WHERE id = ?", (json.dumps(cmd), rid))
             p = proc.Proc()
@@ -1063,6 +1091,14 @@ class Manager:
                 )
             status = "failed"
         finally:
+            try:
+                for a in await volumes.release_local(db, self.home, rid):
+                    if a["version_out"]:
+                        note(f"Kept {a['name']} as v{a['version_out']}.")
+                    elif a["message"]:
+                        note(a["message"])
+            except Exception:
+                log.warning("run %s: releasing volumes failed", rid, exc_info=True)
             try:
                 await self.owner_finished(owner, rid, kind, r, None)
             except Exception:
