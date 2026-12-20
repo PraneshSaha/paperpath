@@ -1,0 +1,99 @@
+"""PaperPath kernel files (docs/phases/M9b.md §9b.2, §9b.4). Standard library only: the same file is
+imported by the server on this Mac and copied next to the supervisor on remote machines, where it runs
+as a CLI over ssh/exec (`python _pp_kcli.py put|get|state|ctl <kernel dir> …`, bytes on stdin/stdout).
+
+Layout of a kernel directory:
+    state.json                 the supervisor's state (alive, gen, ready, busy, heartbeat, …)
+    gen-<n>/in/<seq>.json      one request: {"seq", "batch", "cell_id", "code"}
+    gen-<n>/out/<seq>.jsonl    the request's messages, one JSON line each
+    ctl/<n>.json               {"op": "interrupt" | "restart" | "shutdown" | "keepalive"}
+Every write is atomic (tmp + rename); readers only take bytes up to the last newline.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from typing import Any
+
+MAX_REQUEST = 256 * 1024
+CTL_OPS = ("interrupt", "restart", "shutdown", "keepalive")
+
+
+def _int(v: object, name: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 10**9:
+        raise ValueError(f"bad {name}")
+    return v
+
+
+def atomic_write(path: str, data: bytes) -> None:
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, f".{os.path.basename(path)}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def gen_dir(kdir: str, gen: int) -> str:
+    return os.path.join(kdir, f"gen-{_int(gen, 'gen')}")
+
+
+def put(kdir: str, gen: int, req: dict[str, Any]) -> None:
+    """Write one execute request (seq from the request)."""
+    seq = _int(req.get("seq"), "seq")
+    data = json.dumps(req, ensure_ascii=True).encode()
+    if len(data) > MAX_REQUEST:
+        raise ValueError("A cell is limited to 256 KB of code.")
+    atomic_write(os.path.join(gen_dir(kdir, gen), "in", f"{seq}.json"), data)
+
+
+def get(kdir: str, gen: int, seq: int, offset: int = 0) -> bytes:
+    """A request's output bytes from `offset`, up to the last complete line."""
+    p = os.path.join(gen_dir(kdir, gen), "out", f"{_int(seq, 'seq')}.jsonl")
+    try:
+        with open(p, "rb") as f:
+            f.seek(_int(offset, "offset"))
+            data = f.read()
+    except FileNotFoundError:
+        return b""
+    end = data.rfind(b"\n")
+    return data[: end + 1] if end >= 0 else b""
+
+
+def state(kdir: str) -> dict[str, Any] | None:
+    try:
+        with open(os.path.join(kdir, "state.json"), "rb") as f:
+            v = json.loads(f.read())
+            return v if isinstance(v, dict) else None
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def ctl(kdir: str, op: str) -> None:
+    if op not in CTL_OPS:
+        raise ValueError("bad control")
+    d = os.path.join(kdir, "ctl")
+    os.makedirs(d, exist_ok=True)
+    atomic_write(os.path.join(d, f"{time.time_ns()}.json"), json.dumps({"op": op}).encode())
+
+
+def main(argv: list[str]) -> int:
+    cmd, kdir = argv[0], argv[1]
+    if cmd == "put":
+        put(kdir, int(argv[2]), json.loads(sys.stdin.buffer.read()))
+    elif cmd == "get":
+        sys.stdout.buffer.write(get(kdir, int(argv[2]), int(argv[3]), int(argv[4]) if len(argv) > 4 else 0))
+    elif cmd == "state":
+        sys.stdout.write(json.dumps(state(kdir)))
+    elif cmd == "ctl":
+        ctl(kdir, argv[2])
+    else:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -742,6 +742,44 @@ class JournalEntries(SQLModel, table=True):
     updated_at: str
     discussion_id: str | None = Field(default=None)
     source_json: str | None = Field(default=None)
+    session_id: str | None = Field(default=None)
+
+
+class NotebookSessions(SQLModel, table=True):
+    __tablename__ = "notebook_sessions"
+    id: str = Field(primary_key=True)
+    experiment_id: str
+    notebook: str
+    runner_id: str
+    kind: str
+    status: str
+    end_reason: str | None = Field(default=None)
+    ref_json: str | None = Field(default=None)
+    env_hash: str
+    idle_timeout_s: int
+    deadline_at: str | None = Field(default=None)
+    price_per_hr: float | None = Field(default=None)
+    cost_estimate: float | None = Field(default=None)
+    budget_cap: float | None = Field(default=None)
+    cost_actual: float | None = Field(default=None)
+    gen: int
+    last_seen_at: str | None = Field(default=None)
+    last_activity_at: str | None = Field(default=None)
+    started_at: str
+    ended_at: str | None = Field(default=None)
+
+
+class NotebookRequests(SQLModel, table=True):
+    __tablename__ = "notebook_requests"
+    session_id: str = Field(primary_key=True)
+    gen: int | None = Field(primary_key=True, default=None)
+    seq: int | None = Field(primary_key=True, default=None)
+    batch: str
+    cell_id: str
+    state: str
+    execution_count: int | None = Field(default=None)
+    created_at: str
+    finished_at: str | None = Field(default=None)
 
 # --- 10_agents ---------------------------------------------------------------------------------
 

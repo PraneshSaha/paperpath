@@ -19,7 +19,24 @@ export interface Cell {
   source: string;
   execution_count?: number | null;
   outputs?: Output[];
+  /** the kernel session that produced the outputs */
+  session?: string | null;
 }
+export type KernelStatus = "starting" | "idle" | "busy" | "lost";
+export interface KernelView {
+  id: string;
+  status: KernelStatus;
+  runner: string;
+  kind: string;
+  gen: number;
+  idle_limit_s: number;
+  /** seconds until the idle stop, while idle */
+  idle_in_s?: number | null;
+  started_at?: string;
+  end_reason?: string;
+  ended_at?: string;
+}
+export type CellMark = "queued" | "running" | "aborted" | "stale";
 export interface NotebookView {
   path: string;
   rev: number;
@@ -27,7 +44,10 @@ export interface NotebookView {
   cells: Cell[];
   refused?: { index: number; reason: string }[];
   inserted?: string[];
+  kernel: KernelView | null;
+  marks: Record<string, CellMark>;
 }
+export type KernelOp = "interrupt" | "restart" | "keepalive" | "stop" | "restart_run_all";
 export type CellOp =
   | { op: "set_source"; id: string; source: string }
   | { op: "insert"; after: string | null; type: "code" | "markdown"; id?: string; source?: string }
@@ -43,6 +63,11 @@ export const notebooks = {
   get: (eid: string, path: string) => get<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`),
   apply: (eid: string, path: string, ops: CellOp[]) => patch<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`, { ops }),
   remove: (eid: string, path: string) => del(`/experiments/${enc(eid)}/notebook${q(path)}`),
+  /** a kernel on this Mac; `runAll` runs every code cell once it's ready */
+  start: (eid: string, path: string, runAll = false) => post<{ id: string }>(`/experiments/${enc(eid)}/notebook/kernel${q(path)}`, { run_all: runAll }),
+  /** these cells, in order (one batch when several), or every code cell when `cells` is omitted */
+  run: (eid: string, path: string, cells?: string[]) => post<{ queued: number }>(`/experiments/${enc(eid)}/notebook/run${q(path)}`, cells ? { cells } : {}),
+  kernel: (eid: string, path: string, op: KernelOp) => post<{ ok: boolean }>(`/experiments/${enc(eid)}/notebook/kernel/${op}${q(path)}`, {}),
 };
 
 export const nbKey = (eid: string, path: string) => ["notebook", eid, path] as const;
@@ -55,9 +80,11 @@ export function useNotebook(eid: string, path: string) {
     (ev) => {
       const e = ev as { experiment_id?: string; path?: string; rev?: number };
       const cur = qc.getQueryData<NotebookView>(nbKey(eid, path));
-      if (e.experiment_id === eid && e.path === path && (!cur || (e.rev ?? 0) > cur.rev)) void qc.invalidateQueries({ queryKey: nbKey(eid, path) });
+      if (e.experiment_id !== eid || e.path !== path) return;
+      // a kernel event (status, a cell queued or done) always refreshes; an edit only when it's newer
+      if ((ev as { type?: string }).type === "notebook.kernel" || !cur || (e.rev ?? 0) > cur.rev) void qc.invalidateQueries({ queryKey: nbKey(eid, path) });
     },
-    ["notebook.changed"],
+    ["notebook.changed", "notebook.kernel"],
   );
   return query;
 }

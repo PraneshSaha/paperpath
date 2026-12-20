@@ -167,3 +167,37 @@ def test_outputs_are_capped_per_text_and_per_cell():
     many = [{"output_type": "stream", "name": "stdout", "text": "y" * 900_000} for _ in range(10)]
     out = nbs.render_outputs(many)
     assert out[-1]["k"] == "note" and "5 MB" in out[-1]["text"] and len(out) < 10
+
+
+# ---- kernel output → the notebook (M9b-1b) ----------------------------------------------------------
+def test_kernel_lines_become_outputs_merged_collapsed_and_rebuilt_the_same_way():
+    lines = [
+        {"t": "stream", "name": "stdout", "text": "epoch 1\n 10%\r 50%\r100%\n"},
+        {"t": "stream", "name": "stdout", "text": "done ✓\n"},
+        {"t": "stream", "name": "stderr", "text": "warn\n"},
+        {"t": "display", "data": {"text/plain": "42"}},
+        {"t": "error", "ename": "KeyError", "evalue": "'x'", "traceback": ["KeyError: 'x'"]},
+        {"t": "done", "status": "error", "execution_count": 3},
+    ]
+    outs, done = nbs.outputs_from_lines(lines)
+    assert [o["output_type"] for o in outs] == ["stream", "stream", "display_data", "error"]
+    assert outs[0]["text"] == "epoch 1\n100%\ndone ✓\n" and done["execution_count"] == 3
+    again, _ = nbs.outputs_from_lines(lines)
+    assert again == outs  # a reattach rebuilds from byte 0: the same outputs, not doubled
+    cleared, _ = nbs.outputs_from_lines([*lines[:2], {"t": "clear"}, lines[3]])
+    assert [o["output_type"] for o in cleared] == ["display_data"]
+
+
+def test_set_outputs_replaces_a_cells_outputs_and_stamps_where_they_came_from(home, eid):
+    rel = nbs.create(home, eid)
+    cid = nbs.view(home, eid, rel)["cells"][0]["id"]
+    ops(home, eid, rel, {"op": "set_source", "id": cid, "source": "print(1)"})
+    outs, _ = nbs.outputs_from_lines([{"t": "stream", "name": "stdout", "text": "1\n"}])
+    for _ in range(2):
+        _rev, edited = nbs.set_outputs(
+            home, eid, rel, cid, outs, 1, {"session": "nbs-0123456789ab", "gen": 0, "seq": 0}
+        )
+    cell = nbs.view(home, eid, rel)["cells"][0]
+    assert cell["outputs"] == [{"k": "stream", "name": "stdout", "text": "1\n", "cut": False}]
+    assert cell["execution_count"] == 1 and cell["session"] == "nbs-0123456789ab" and edited
+    assert nbs.set_outputs(home, eid, rel, "gone", outs, 1, {}) is None

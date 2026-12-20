@@ -13,7 +13,7 @@ from paperpath.api.deps import RT
 from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
 from paperpath.services import experiments as svc
-from paperpath.services import impl
+from paperpath.services import impl, kernels
 from paperpath.services import notebooks as nbs
 
 router = APIRouter(tags=["journal"])
@@ -108,6 +108,8 @@ async def get(eid: str, rt: RT) -> dict[str, Any]:
         e = svc.get(c, _home(rt), eid)
         e["runs"] = svc.runs(c, eid)
         e["env"] = {"hash": h, "packages": reqs, "dropped": dropped, "state": impl.env_state(c, _home(rt), h)}
+    async with rt.db.write() as c:
+        e["nb_env"] = kernels.session_env(c, _home(rt), eid)  # the notebook kernel's own env (M9b-1b)
     e["files"] = svc.files(_home(rt), eid)
     return e
 
@@ -238,13 +240,31 @@ async def new_notebook(eid: str, body: NewNotebook, rt: RT) -> dict[str, Any]:
     return {"path": rel}
 
 
+def _kernels(rt: Any) -> kernels.Kernels:
+    k: kernels.Kernels = rt.parts["kernels"]
+    return k
+
+
+def _decorate(rt: Any, eid: str, v: dict[str, Any]) -> dict[str, Any]:
+    """The notebook plus its kernel (the toolbar) and each cell's marker (queued, running, aborted, stale)."""
+    with rt.db.read() as c:
+        s = kernels.live(c, eid, v["path"]) or kernels.latest(c, eid, v["path"])
+        live_id = s["id"] if s and s["status"] != "ended" else None
+        k = kernels.kernel_view(c, s, _kernels(rt).view.get(s["id"]) if s else None)
+        lost = kernels.lost_sessions(c, {x.get("session") or "" for x in v["cells"]})
+        v["marks"] = kernels.marks(c, live_id, lost, v["cells"])
+    v["kernel"] = k
+    return v
+
+
 @router.get("/experiments/{eid}/notebook")
 async def get_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
     with _Err():
         async with nbs.lock(_home(rt), eid, path):
-            return nbs.view(_home(rt), eid, path)
+            v = nbs.view(_home(rt), eid, path)
+    return _decorate(rt, eid, v)
 
 
 class CellOps(BaseModel):
@@ -259,13 +279,45 @@ async def patch_notebook(eid: str, path: str, body: CellOps, rt: RT) -> dict[str
         async with nbs.lock(_home(rt), eid, path):
             v = nbs.apply(_home(rt), eid, path, body.ops)
     rt.bus.publish("notebook.changed", experiment_id=eid, path=v["path"], rev=v["rev"])
-    return v
+    return _decorate(rt, eid, v)
+
+
+class StartKernel(BaseModel):
+    run_all: bool = False
+
+
+@router.post("/experiments/{eid}/notebook/kernel")
+async def start_kernel(eid: str, path: str, rt: RT, body: StartKernel | None = None) -> dict[str, Any]:
+    """Start a kernel on this Mac (other machines come in M9b-2)."""
+    with _Err():
+        return await _kernels(rt).start(eid, path, run_all=bool(body and body.run_all))
+
+
+class RunCells(BaseModel):
+    cells: list[str] | None = Field(default=None, max_length=2000)  # None: every code cell, as one batch
+
+
+@router.post("/experiments/{eid}/notebook/run")
+async def run_cells(eid: str, path: str, body: RunCells, rt: RT) -> dict[str, Any]:
+    with _Err():
+        n = await _kernels(rt).run(eid, path, body.cells, batch=body.cells is None or len(body.cells) > 1)
+    return {"queued": n}
+
+
+@router.post("/experiments/{eid}/notebook/kernel/{op}")
+async def kernel_op(eid: str, path: str, op: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        await _kernels(rt).control(eid, path, op)
+    return {"ok": True}
 
 
 @router.delete("/experiments/{eid}/notebook")
 async def delete_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
+    with rt.db.read() as c:
+        if kernels.live(c, eid, path):
+            raise HTTPException(409, "A kernel is running for this notebook: stop it first.")
     with _Err():
         async with nbs.lock(_home(rt), eid, path):
             nbs.delete(_home(rt), eid, path)

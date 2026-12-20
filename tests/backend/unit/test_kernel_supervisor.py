@@ -1,0 +1,184 @@
+"""M9b-1b units (docs/phases/M9b.md §9b.2, §9b.7): the kernel supervisor with a real ipykernel, driven only
+through its files (_pp_kcli), as PaperPath drives it."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from paperpath.runners import _pp_kcli as kcli
+
+SRC = Path(kcli.__file__).parent
+pytest.importorskip("ipykernel")
+
+
+def start(tmp: Path, **cfg) -> Path:
+    k = tmp / "k"
+    k.mkdir()
+    for f in ("_pp_kernel.py", "_pp_kcli.py"):
+        shutil.copy(SRC / f, k / f)
+    work = tmp / "work"
+    work.mkdir(exist_ok=True)
+    (k / "config.json").write_text(json.dumps({"cwd": str(work), "heartbeat_s": 1, **cfg}))
+    subprocess.Popen([sys.executable, str(k / "_pp_kernel.py"), str(k)], cwd=work, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=(k / "stderr.txt").open("wb"))  # fmt: skip
+    wait(
+        lambda: (
+            (kcli.state(str(k)) or {}).get("ready") or not (kcli.state(str(k)) or {"alive": 1}).get("alive")
+        ),
+        90,
+    )
+    assert (kcli.state(str(k)) or {}).get("ready"), (k / "stderr.txt").read_text()[-2000:]
+    return k
+
+
+def wait(f, timeout=30.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        v = f()
+        if v:
+            return v
+        time.sleep(0.05)
+    return None
+
+
+def lines(k: Path, gen: int, seq: int) -> list[dict]:
+    return [json.loads(x) for x in kcli.get(str(k), gen, seq).splitlines()]
+
+
+def done(k: Path, gen: int, seq: int, timeout=30.0) -> list[dict]:
+    got = wait(lambda: (ls := lines(k, gen, seq)) and ls[-1]["t"] == "done" and ls, timeout)
+    assert got, f"no done for seq {seq}: {lines(k, gen, seq)}"
+    return got
+
+
+def ex(k: Path, seq: int, code: str, gen: int = 0, batch: str = "") -> None:
+    kcli.put(str(k), gen, {"seq": seq, "batch": batch or f"b{seq}", "cell_id": f"c{seq}", "code": code})
+
+
+def stop(k: Path) -> None:
+    kcli.ctl(str(k), "shutdown")
+    wait(lambda: (kcli.state(str(k)) or {}).get("alive") is False, 20)
+
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+
+def test_runs_cells_keeps_state_and_captures_every_kind_of_output(tmp_path):
+    k = start(tmp_path)
+    try:
+        ex(k, 0, "x = 21\nprint('héllo')")
+        out = done(k, 0, 0)
+        assert out[-1]["status"] == "ok" and out[-1]["execution_count"] == 1
+        assert any(
+            o["t"] == "stream" and "héllo" in o["text"] for o in out
+        )  # non-ASCII survives ensure_ascii
+        ex(k, 1, "x * 2")
+        out = done(k, 0, 1)
+        assert any(o["t"] == "display" and o["data"]["text/plain"] == "42" for o in out)  # state persisted
+        ex(k, 2, "!echo from-the-shell")
+        assert any("from-the-shell" in o.get("text", "") for o in done(k, 0, 2))  # fd-level output captured
+        ex(
+            k,
+            3,
+            f"import base64\nfrom IPython.display import Image, display\ndisplay(Image(base64.b64decode('{PNG}')))",
+        )
+        assert any(o["t"] == "display" and "image/png" in o["data"] for o in done(k, 0, 3))
+        ex(k, 4, "{}['missing']")
+        out = done(k, 0, 4)
+        assert out[-1]["status"] == "error" and any(
+            o["t"] == "error" and o["ename"] == "KeyError" for o in out
+        )
+        ex(k, 5, "input('name? ')")
+        out = done(k, 0, 5)
+        assert out[-1]["status"] == "error"  # no stdin: input() is refused, not a hang
+        assert all(o["seq"] == 5 and o["cell_id"] == "c5" for o in out)
+    finally:
+        stop(k)
+    s = kcli.state(str(k))
+    assert s["alive"] is False and s["end_reason"] == "stopped"
+
+
+def test_a_batch_stops_at_its_first_error_and_interrupt_stops_a_cell(tmp_path):
+    k = start(tmp_path)
+    try:
+        for i, code in enumerate(["a = 1", "1/0", "a = 2"]):
+            ex(k, i, code, batch="run-all")
+        assert done(k, 0, 1)[-1]["status"] == "error"
+        assert done(k, 0, 2)[-1]["status"] == "aborted"
+        ex(k, 3, "a")
+        assert any(
+            o.get("data", {}).get("text/plain") == "1" for o in done(k, 0, 3)
+        )  # the aborted cell never ran
+        ex(k, 4, "import time\nprint('start', flush=True)\ntime.sleep(60)")
+        wait(lambda: any(o["t"] == "stream" for o in lines(k, 0, 4)), 15)
+        kcli.ctl(str(k), "interrupt")
+        out = done(k, 0, 4, 15)
+        assert out[-1]["status"] == "error" and any(o.get("ename") == "KeyboardInterrupt" for o in out)
+    finally:
+        stop(k)
+
+
+def test_restart_starts_a_fresh_kernel_in_a_new_generation(tmp_path):
+    k = start(tmp_path)
+    try:
+        ex(k, 0, "y = 5")
+        done(k, 0, 0)
+        kcli.ctl(str(k), "restart")
+        assert wait(lambda: (s := kcli.state(str(k))) and s["gen"] == 1 and s["ready"], 60)
+        ex(k, 0, "y", gen=1)
+        out = done(k, 1, 0)
+        assert out[-1]["status"] == "error" and any(o.get("ename") == "NameError" for o in out)
+    finally:
+        stop(k)
+
+
+def test_idle_ends_the_kernel_and_keepalive_postpones_it(tmp_path):
+    k = start(tmp_path, idle_s=3)
+    time.sleep(2)
+    kcli.ctl(str(k), "keepalive")
+    time.sleep(2)
+    assert kcli.state(str(k))["alive"]  # 4 s in, but kept alive at 2 s
+    assert wait(lambda: kcli.state(str(k))["alive"] is False, 15)
+    assert kcli.state(str(k))["end_reason"] == "idle"
+
+
+def test_the_deadline_ends_a_running_cell(tmp_path):
+    k = start(tmp_path, deadline_at=time.time() + 6)
+    ex(k, 0, "import time\ntime.sleep(60)")
+    out = done(k, 0, 0, 30)
+    assert out[-1]["status"] == "aborted"
+    assert wait(lambda: kcli.state(str(k))["end_reason"] == "deadline", 10)
+
+
+def test_output_is_capped_but_the_cell_finishes(tmp_path):
+    k = start(tmp_path, cell_cap=20_000)
+    try:
+        ex(k, 0, "for i in range(5000): print('x' * 50)\nprint('end')\nz = 1")
+        out = done(k, 0, 0)
+        assert out[-1]["status"] == "ok" and sum(len(json.dumps(o)) for o in out) < 25_000
+        assert any("over the cap" in o.get("text", "") for o in out)
+        ex(k, 1, "z")
+        assert any(o.get("data", {}).get("text/plain") == "1" for o in done(k, 0, 1))
+    finally:
+        stop(k)
+
+
+def test_kcli_reads_only_whole_lines_and_checks_numbers(tmp_path):
+    out = tmp_path / "gen-0" / "out"
+    out.mkdir(parents=True)
+    (out / "3.jsonl").write_bytes(b'{"t":"stream"}\n{"t":"do')
+    assert kcli.get(str(tmp_path), 0, 3) == b'{"t":"stream"}\n'
+    assert kcli.get(str(tmp_path), 0, 3, 15) == b""
+    with pytest.raises(ValueError):
+        kcli.get(str(tmp_path), 0, -1)
+    with pytest.raises(ValueError):
+        kcli.put(str(tmp_path), 0, {"seq": 1, "code": "x" * (kcli.MAX_REQUEST + 1)})
+    with pytest.raises(ValueError):
+        kcli.ctl(str(tmp_path), "rm")

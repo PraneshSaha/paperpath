@@ -71,6 +71,11 @@ class Runtime:
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         rt.parts["impl"] = impl.Manager(rt)
+        from paperpath.services import kernels
+
+        # notebook kernels outlive PaperPath: follow the live ones again (M9b-1b)
+        rt.parts["kernels"] = kernels.Kernels(rt)
+        await rt.parts["kernels"].boot()
         # remote runs still going are followed again; leftover paperpath-* pods are terminated (M6 §1.3)
         rt.parts["impl_boot"] = asyncio.create_task(_remote_boot(rt.parts["impl"]))
         # PAPERPATH_TB_IDLE_S shortens the idle shutdown for scenario runs
@@ -103,6 +108,8 @@ class Runtime:
             await self.parts["socratic"].stop_all()
         if "discussions" in self.parts:  # running turns end as cancelled; nothing resumes by itself
             await self.parts["discussions"].stop_all()
+        if "kernels" in self.parts:  # stops following; the kernels themselves keep running
+            await self.parts["kernels"].shutdown()
         if "impl" in self.parts:
             await self.parts["impl"].shutdown()
         if "tensorboard" in self.parts:

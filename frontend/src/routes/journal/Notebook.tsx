@@ -1,20 +1,41 @@
 /** A notebook on its own page (docs/phases/M9b.md §9b.5): one editor for the cell you're in, the others as
  * highlighted text; Markdown cells rendered by the app's Markdown; outputs as the server made them safe.
- * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten. */
+ * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
+ * A kernel (M9b-1b, this Mac) runs cells; it outlives the page and PaperPath, and is followed again. */
 import { Link, useParams, useSearch } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Code2, Trash2, Type } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "../../components/ai/markdown";
+import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
+import { Callout } from "../../components/ui/callout";
+import { Drawer } from "../../components/ui/drawer";
+import { ErrorText } from "../../components/ui/field";
 import { QueryState } from "../../components/ui/state";
 import { journal } from "../../lib/journal";
-import { moveTarget, nbKey, newCellId, notebooks, useNotebook, type Cell, type CellOp, type NotebookView, type Output } from "../../lib/notebooks";
+import {
+  moveTarget,
+  nbKey,
+  newCellId,
+  notebooks,
+  useNotebook,
+  type Cell,
+  type CellMark,
+  type CellOp,
+  type KernelOp,
+  type KernelView,
+  type NotebookView,
+  type Output,
+} from "../../lib/notebooks";
+import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 
 const CodeEditor = lazy(() => import("../../components/impl/CodeEditor"));
 const SAVE_MS = 600;
+const LIVE = new Set(["starting", "idle", "busy"]);
+const KPILL: Record<string, string> = { none: "No kernel", starting: "Starting…", idle: "Idle", busy: "Busy", lost: "Kernel lost" };
 
 function Highlighted({ text }: { text: string }) {
   const [html, setHtml] = useState<string | null>(null);
@@ -65,22 +86,50 @@ function OutputView({ o }: { o: Output }) {
   }
 }
 
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, "0")}`;
+const hhmm = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+const limit = (s: number) => (s >= 3600 ? `${Math.round(s / 360) / 10} h` : `${Math.round(s / 60)} min`);
+
+/** Seconds left before the idle stop, counting down between server updates. */
+function useIdleLeft(k: KernelView | null): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  const anchor = useRef<{ at: number; left: number } | null>(null);
+  const left = k?.status === "idle" && k.idle_in_s != null ? k.idle_in_s : null;
+  useEffect(() => {
+    anchor.current = left == null ? null : { at: Date.now(), left };
+  }, [left]);
+  useEffect(() => {
+    if (left == null) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [left]);
+  if (left == null || !anchor.current) return null;
+  return Math.max(0, anchor.current.left - (now - anchor.current.at) / 1000);
+}
+
 export function NotebookPage() {
   const { expId } = useParams({ strict: false }) as { expId: string };
   const { path = "" } = useSearch({ strict: false }) as { path?: string };
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const exp = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
+  useSSE(() => void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] }), ["impl.env"]);
   const nb = useNotebook(expId, path);
   const [sel, setSel] = useState<string | null>(null);
   const [mdEdit, setMdEdit] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({}); // sources typed but not yet sent
   const [status, setStatus] = useState<"saved" | "saving" | "error">("saved");
+  const [picking, setPicking] = useState<null | { runAll: boolean }>(null);
   const timers = useRef<Record<string, number>>({});
   const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const localRef = useRef(local);
+  localRef.current = local;
 
   const cells = nb.data?.cells ?? [];
   const ids = cells.map((c) => c.id);
+  const kernel = nb.data?.kernel ?? null;
+  const marks = nb.data?.marks ?? {};
+  const live = !!kernel && LIVE.has(kernel.status);
 
   /** Send operations in order (one at a time), then show what the server now has. */
   const send = useCallback(
@@ -108,16 +157,16 @@ export function NotebookPage() {
     [expId, path, qc, toast],
   );
 
-  /** Pending source edits, sent now (before a structural change, so order holds). */
+  /** Pending source edits as operations, their timers cleared (sent before a structural change or a run). */
   const flush = useCallback((): CellOp[] => {
     const ops: CellOp[] = [];
     for (const [id, t] of Object.entries(timers.current)) {
       window.clearTimeout(t);
       delete timers.current[id];
-      if (local[id] !== undefined) ops.push({ op: "set_source", id, source: local[id] });
+      if (localRef.current[id] !== undefined) ops.push({ op: "set_source", id, source: localRef.current[id] });
     }
     return ops;
-  }, [local]);
+  }, []);
 
   const edit = (id: string, v: string) => {
     setLocal((m) => ({ ...m, [id]: v }));
@@ -136,19 +185,62 @@ export function NotebookPage() {
     setSel(id);
     if (type === "markdown") setMdEdit(id);
   };
+
+  // ---- the kernel ----
+  const runCells = async (which?: string[]) => {
+    await send(flush()); // the kernel runs what's saved: save first
+    try {
+      await notebooks.run(expId, path, which);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't run that.");
+    }
+  };
+  const op = useMutation({
+    mutationFn: (o: KernelOp) => (o === "restart_run_all" ? send(flush()).then(() => notebooks.kernel(expId, path, o)) : notebooks.kernel(expId, path, o)),
+    onSuccess: (_r, o) => {
+      if (o === "keepalive") toast("Kept alive: the idle clock restarts");
+      if (o === "stop") toast("Kernel stopped");
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "That didn't work."),
+  });
+  const start = useMutation({
+    mutationFn: (runAll: boolean) => send(flush()).then(() => notebooks.start(expId, path, runAll)),
+    onSuccess: () => {
+      setPicking(null);
+      void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
+    },
+  });
   const next = (id: string) => {
     const i = ids.indexOf(id);
     setMdEdit(null);
+    const c = cells[i];
+    if (c?.type === "code") {
+      if (live) void runCells([id]);
+      else {
+        toast("Start a kernel to run cells");
+        setPicking({ runAll: false });
+      }
+    }
     if (i >= 0 && i < ids.length - 1) setSel(ids[i + 1]);
     else add(id, "code");
   };
+
+  const prev = useRef<string | null>(null);
+  useEffect(() => {
+    const s = kernel?.status ?? null;
+    if (prev.current === "starting" && s === "idle") toast("Kernel ready");
+    if (prev.current && LIVE.has(prev.current) && s === "lost") toast("The kernel was lost");
+    prev.current = s;
+  }, [kernel?.status, toast]);
 
   useEffect(() => {
     if (!sel && ids.length) setSel(ids[0]);
   }, [ids, sel]);
   useEffect(() => () => Object.values(timers.current).forEach((t) => window.clearTimeout(t)), []);
 
+  const idleLeft = useIdleLeft(kernel);
   const title = exp.data?.title ?? "Experiment";
+  const env = exp.data?.nb_env.state ?? null;
   return (
     <div className="wrap" data-testid="notebook-page">
       <div className="flex flex-col gap-1.5">
@@ -169,16 +261,42 @@ export function NotebookPage() {
               {status === "saving" ? "saving…" : status === "error" ? "not saved: retrying on the next edit" : "saved"}
             </span>
           </div>
-          <span className="text-[12.5px] text-muted">A real .ipynb in the experiment folder: it opens in Jupyter too.</span>
+          <span className="text-[12.5px] text-muted">Shift+Enter runs a cell · a real .ipynb: it opens in Jupyter too</span>
         </div>
       </div>
       <QueryState pending={nb.isPending} error={nb.error}>
+        <KernelBar k={kernel} busy={op.isPending || start.isPending} onPick={(runAll) => setPicking({ runAll })} onOp={(o) => op.mutate(o)} onRunAll={() => void runCells()} />
+        {kernel?.status === "idle" && idleLeft != null && idleLeft < 300 && (
+          <div data-testid="nb-idle">
+            <Callout tone="info">
+              <span className="flex flex-wrap items-center justify-between gap-2.5">
+                <span>
+                  No cell has run for a while. The kernel stops in <b className="tabular-nums">{mmss(idleLeft)}</b> (idle limit {limit(kernel.idle_limit_s)}).
+                </span>
+                <Button size="sm" variant="primary" onClick={() => op.mutate("keepalive")} data-testid="nb-keepalive">
+                  Keep alive
+                </Button>
+              </span>
+            </Callout>
+          </div>
+        )}
+        {kernel?.status === "lost" && (
+          <div data-testid="nb-lost">
+            <Callout tone="warn">
+              <span>
+                <b>{kernel.end_reason === "crashed" ? "The kernel stopped unexpectedly." : "The kernel was lost."}</b> It stopped outside PaperPath
+                {kernel.ended_at ? ` (${hhmm(kernel.ended_at)})` : ""}. Its variables are gone; the outputs below are from it.
+              </span>
+            </Callout>
+          </div>
+        )}
         <div className="nb-cells" aria-label="Cells" data-testid="nb-cells">
           {cells.map((c, i) => (
             <CellView
               key={c.id}
               c={c}
               index={i}
+              mark={marks[c.id]}
               source={local[c.id] ?? c.source}
               selected={sel === c.id}
               editingMd={mdEdit === c.id}
@@ -186,6 +304,7 @@ export function NotebookPage() {
               onSelect={() => setSel(c.id)}
               onEdit={(v) => edit(c.id, v)}
               onNext={() => next(c.id)}
+              onRun={() => (live ? void runCells([c.id]) : (toast("Start a kernel to run cells"), setPicking({ runAll: false })))}
               onMdEdit={(on) => setMdEdit(on ? c.id : null)}
               onMove={(dir) => {
                 const after = moveTarget(ids, c.id, dir);
@@ -211,13 +330,108 @@ export function NotebookPage() {
           </Button>
         </div>
       </QueryState>
+      <Drawer
+        open={picking !== null}
+        onOpenChange={(o) => !o && setPicking(null)}
+        title={`${path} · notebook session`}
+        description={picking?.runAll ? "Start a new kernel, then run every cell in order" : "Start a kernel"}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <ErrorText error={start.error} />
+            <Button variant="ghost" onClick={() => setPicking(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => start.mutate(!!picking?.runAll)} disabled={start.isPending || env?.status !== "ready"} data-testid="nb-start">
+              {start.isPending ? "Starting…" : picking?.runAll ? "Start and run all" : "Start kernel"}
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3" data-testid="nb-start-drawer">
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1 text-[12px] font-semibold tracking-wide text-muted uppercase">Where it runs</legend>
+            <label className="flex items-start gap-2.5 rounded-[var(--radius-control)] border border-accent bg-accent-weak p-2.5">
+              <input type="radio" name="nb-machine" checked readOnly className="mt-1" />
+              <span className="flex flex-col gap-0.5">
+                <b className="text-[13.5px]">This Mac · free</b>
+                <span className="text-[12.5px] text-muted">Runs in the experiment folder itself: what the notebook writes lands there. Stops after {limit(kernel?.idle_limit_s ?? 7200)} idle.</span>
+              </span>
+            </label>
+            <span className="text-[12px] text-muted">SSH, RunPod and Modal kernels come next.</span>
+          </fieldset>
+          <p className="m-0 text-[13px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back.</p>
+          {env && env.status !== "ready" && <EnvConfirm env={env} levelTitle={path} noun="notebook" />}
+        </div>
+      </Drawer>
     </div>
   );
 }
 
+function KernelBar({
+  k,
+  busy,
+  onPick,
+  onOp,
+  onRunAll,
+}: {
+  k: KernelView | null;
+  busy: boolean;
+  onPick: (runAll: boolean) => void;
+  onOp: (o: KernelOp) => void;
+  onRunAll: () => void;
+}) {
+  const s = k?.status ?? "none";
+  const live = LIVE.has(s);
+  return (
+    <div className="nbbar" role="toolbar" aria-label="Kernel" data-testid="nb-kernelbar">
+      <span className={cn("kpill", s)} data-testid="kernel" data-status={s}>
+        <i aria-hidden="true" />
+        {KPILL[s]}
+      </span>
+      {k && <span className="costline">{k.runner} · free</span>}
+      <span className="flex-1" />
+      {!live && (
+        <Button size="sm" variant={s === "lost" ? "default" : "primary"} onClick={() => onPick(false)} data-testid="nb-pick">
+          {s === "lost" ? "Start a new kernel…" : "Start kernel…"}
+        </Button>
+      )}
+      {s === "lost" && (
+        <Button size="sm" variant="primary" onClick={() => onPick(true)} data-testid="nb-rerun">
+          Restart and run all
+        </Button>
+      )}
+      {live && (
+        <>
+          <Button size="sm" variant="default" onClick={onRunAll} disabled={s !== "idle" || busy} data-testid="nb-runall">
+            Run all
+          </Button>
+          <Button size="sm" variant="default" onClick={() => onOp("interrupt")} disabled={s !== "busy"} data-testid="nb-interrupt">
+            Interrupt
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => onOp("restart")} disabled={busy || s === "starting"} data-testid="nb-restart">
+            Restart
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => onOp("restart_run_all")} disabled={busy || s === "starting"} data-testid="nb-rerun">
+            Restart and run all
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => onOp("stop")} disabled={busy} data-testid="nb-stop">
+            Stop
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+const MARK_NOTE: Partial<Record<CellMark, string>> = {
+  queued: "Queued: runs after the cell above.",
+  aborted: "Not run: the batch stopped at an earlier error or interrupt.",
+};
+
 function CellView({
   c,
   index,
+  mark,
   source,
   selected,
   editingMd,
@@ -225,6 +439,7 @@ function CellView({
   onSelect,
   onEdit,
   onNext,
+  onRun,
   onMdEdit,
   onMove,
   onDelete,
@@ -232,6 +447,7 @@ function CellView({
 }: {
   c: Cell;
   index: number;
+  mark?: CellMark;
   source: string;
   selected: boolean;
   editingMd: boolean;
@@ -239,6 +455,7 @@ function CellView({
   onSelect: () => void;
   onEdit: (v: string) => void;
   onNext: () => void;
+  onRun: () => void;
   onMdEdit: (on: boolean) => void;
   onMove: (dir: -1 | 1) => void;
   onDelete: () => void;
@@ -247,6 +464,11 @@ function CellView({
   const isMd = c.type === "markdown";
   const tools = (
     <div className="nb-tools" role="toolbar" aria-label={`Cell ${index + 1}`}>
+      {!isMd && (
+        <button type="button" aria-label="Run cell" title="Run (Shift+Enter)" onClick={onRun}>
+          <Play size={13} />
+        </button>
+      )}
       <button type="button" aria-label="Move up" onClick={() => onMove(-1)}>
         <ArrowUp size={13} />
       </button>
@@ -261,10 +483,18 @@ function CellView({
       </button>
     </div>
   );
+  const gut = isMd ? "" : mark === "running" ? "[*]" : mark === "queued" ? "[ ]" : `[${c.execution_count ?? " "}]`;
   return (
-    <div className={cn("nb-cell", selected && "sel")} data-cell={c.id} data-type={c.type} onFocusCapture={onSelect} onMouseDown={onSelect}>
-      <div className="nb-gut" aria-hidden="true">
-        {isMd ? "" : `[${c.execution_count ?? " "}]`}
+    <div
+      className={cn("nb-cell", selected && "sel", mark === "stale" && "stale")}
+      data-cell={c.id}
+      data-type={c.type}
+      data-mark={mark ?? ""}
+      onFocusCapture={onSelect}
+      onMouseDown={onSelect}
+    >
+      <div className={cn("nb-gut", mark === "running" && "run")} aria-hidden="true">
+        {gut}
       </div>
       <div className="flex min-w-0 flex-col gap-1.5">
         {isMd && !editingMd ? (
@@ -308,6 +538,16 @@ function CellView({
               Done
             </Button>
           </div>
+        )}
+        {mark && MARK_NOTE[mark] && (
+          <span className="nb-note" data-testid="nb-mark-note">
+            {MARK_NOTE[mark]}
+          </span>
+        )}
+        {mark === "stale" && (
+          <span className="nb-note" data-testid="nb-mark-note">
+            <span className="stale-tag">stale</span> · from a kernel that was lost; its variables are gone
+          </span>
         )}
         {!!c.outputs?.length && (
           <div className="nb-outs" data-testid="nb-outputs">

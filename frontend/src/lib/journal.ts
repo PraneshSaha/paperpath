@@ -55,6 +55,8 @@ export interface Experiment {
   files: ExpFile[];
   runs: ExpRun[];
   env: { hash: string; packages: string[]; dropped: string[]; state: EnvState | null };
+  /** the notebook kernel's own environment (requirements + ipykernel), M9b */
+  nb_env: { hash: string; state: EnvState | null };
 }
 export interface EntryRun {
   id: string;
@@ -68,15 +70,28 @@ export interface EntryRun {
   runner_kind: string | null;
   log_tail: string[];
 }
+export interface EntrySession {
+  id: string;
+  notebook: string;
+  started_at: string;
+  ended_at: string | null;
+  end_reason: string | null;
+  runner_kind: string | null;
+  cost: number | null;
+  cells: number;
+  errors: number;
+}
 export interface Entry {
   id: string;
-  kind: "note" | "run";
+  kind: "note" | "run" | "session";
   body: string;
   created_at: string;
   updated_at: string;
   experiment: { id: string; title: string } | null;
   paper: { id: number; title: string } | null;
   run: EntryRun | null;
+  /** a notebook kernel session (M9b) */
+  session?: EntrySession | null;
 }
 export interface FromItem {
   item: { id: string; kind: string; text: string; status: string };

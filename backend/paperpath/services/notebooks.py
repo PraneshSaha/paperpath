@@ -20,6 +20,7 @@ import hashlib
 import os
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +194,8 @@ def _cell(c: Any) -> dict[str, Any]:
     if t == "code":
         out["execution_count"] = c.get("execution_count")
         out["outputs"] = render_outputs(c.get("outputs") or [])
+        run = (c.get("metadata") or {}).get("paperpath") or {}
+        out["session"] = run.get("session") if isinstance(run, dict) else None  # which kernel produced them
     return out
 
 
@@ -358,6 +361,8 @@ def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
         if _src(nb.cells[i].get("source")) == src:
             return False
         nb.cells[i]["source"] = src
+        # "an edited cell ran" ticks the research checklist's built (M10b, M9b-1b)
+        nb.cells[i].setdefault("metadata", {})["paperpath_edited"] = datetime.now(UTC).isoformat()
         return True
     if kind == "insert":
         cid = op.get("id")
@@ -408,3 +413,74 @@ def delete(home: Path, eid: str, rel: str) -> None:
     if p.is_file():
         p.unlink()
     _written.pop(str(p), None)
+
+
+# ---- kernel output → the notebook (M9b-1b) ----------------------------------------------------------
+def collapse_cr(text: str) -> str:
+    """Progress bars (tqdm) rewrite a line with \r: keep what the line finally showed."""
+    out = []
+    for line in text.split("\n"):
+        if "\r" in line:
+            line = next((part for part in reversed(line.split("\r")) if part), "")
+        out.append(line)
+    return "\n".join(out)
+
+
+def outputs_from_lines(lines: list[dict[str, Any]]) -> tuple[list[Any], dict[str, Any] | None]:
+    """A request's messages (gen-<n>/out/<seq>.jsonl) as nbformat outputs, and its `done` line if any.
+    Built from the whole file every time, so applying it twice (a reattach) gives the same outputs."""
+    outs: list[Any] = []
+    done = None
+    for m in lines:
+        t = m.get("t")
+        if t == "stream":
+            name = "stderr" if m.get("name") == "stderr" else "stdout"
+            if outs and outs[-1].get("output_type") == "stream" and outs[-1].get("name") == name:
+                outs[-1]["text"] = outs[-1]["text"] + str(m.get("text", ""))
+            else:
+                outs.append(nbformat.v4.new_output("stream", name=name, text=str(m.get("text", ""))))
+        elif t == "display":
+            data = m.get("data") if isinstance(m.get("data"), dict) else {}
+            outs.append(nbformat.v4.new_output("display_data", data=data))
+        elif t == "error":
+            tb = [str(x) for x in (m.get("traceback") or [])][:200]
+            outs.append(nbformat.v4.new_output("error", ename=str(m.get("ename", ""))[:200],
+                                               evalue=str(m.get("evalue", ""))[:5000], traceback=tb))  # fmt: skip
+        elif t == "clear":
+            outs = []
+        elif t == "done":
+            done = m
+    for o in outs:
+        if o.get("output_type") == "stream":
+            o["text"] = collapse_cr(o["text"])
+    return outs, done
+
+
+def set_outputs(
+    home: Path, eid: str, rel: str, cell_id: str, outputs: list[Any], execution_count: int | None,
+    run: dict[str, Any],
+) -> tuple[int, str | None] | None:  # fmt: skip
+    """Replace one cell's outputs (call under `lock(...)`). Returns (the new revision, when the cell was last
+    edited) or None when the cell is gone (deleted while it ran) or the notebook can't be read."""
+    try:
+        p = path(home, eid, rel)
+        nb, _raw = _read(p)
+    except ex.ExperimentError:
+        return None
+    _ensure_ids(nb)
+    for c in nb.cells:
+        if c["id"] == cell_id and c.get("cell_type") == "code":
+            c["outputs"] = outputs
+            c["execution_count"] = execution_count
+            meta = c.setdefault("metadata", {})
+            meta["paperpath"] = run
+            _write(p, nb)
+            return int(nb.metadata["paperpath"]["rev"]), meta.get("paperpath_edited")
+    return None
+
+
+def cells_of(home: Path, eid: str, rel: str) -> list[dict[str, Any]]:
+    """The cells as {id, type, source}, for sending to a kernel (call under `lock(...)`)."""
+    nb, _raw = _read(path(home, eid, rel))
+    _ensure_ids(nb)
+    return [{"id": c["id"], "type": c.get("cell_type"), "source": _src(c.get("source"))} for c in nb.cells]

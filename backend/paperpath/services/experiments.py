@@ -23,7 +23,7 @@ from typing import Any
 from paperpath.runners import base, envs
 
 STATUSES = ("planned", "running", "done", "dropped")
-KINDS = ("note", "run")
+KINDS = ("note", "run", "session")
 EDITABLE = (".py", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".cfg", ".sh", ".csv")
 MAX_FILE = 1_000_000
 MAX_SNAPSHOT = 50 * 1024 * 1024
@@ -253,6 +253,10 @@ def remove(c: sqlite3.Connection, home: Path, eid: str) -> str | None:
         (eid,),
     ).fetchone():
         raise ExperimentError("A run is going: stop it first.", 409)
+    if c.execute(
+        "SELECT 1 FROM notebook_sessions WHERE experiment_id = ? AND status != 'ended'", (eid,)
+    ).fetchone():
+        raise ExperimentError("A notebook kernel is running: stop it first.", 409)
     c.execute("UPDATE experiments SET deleted_at = ?, updated_at = ? WHERE id = ?", (_now(), _now(), eid))
     d = folder(home, eid)
     if d.exists():
@@ -517,7 +521,7 @@ def edit_entry(c: sqlite3.Connection, jid: str, body: str) -> None:
             "LEFT JOIN experiments x ON x.id = j.experiment_id WHERE j.id = ?",
             (jid,),
         ).fetchone()
-        if e[0] == "run":  # your note on a run: analysing an experiment
+        if e[0] in ("run", "session"):  # your note on a run or notebook session: analysing an experiment
             research.tick(c, "experiment", source="journal", label=f"{e[2] or 'Experiment'}: your notes on a run",
                           link={"to": "experiment", "id": e[3]} if e[3] else None)  # fmt: skip
         elif e[0] == "note" and e[1]:  # a saved agent answer you've now edited
@@ -529,7 +533,7 @@ def delete_entry(c: sqlite3.Connection, jid: str) -> None:
     r = c.execute("SELECT kind FROM journal_entries WHERE id = ?", (jid,)).fetchone()
     if r is None:
         raise ExperimentError("That entry doesn't exist.", 404)
-    if r[0] == "run":
+    if r[0] in ("run", "session"):
         raise ExperimentError("A run's entry stays; clear its note instead.", 409)
     c.execute("DELETE FROM journal_entries WHERE id = ?", (jid,))
 
@@ -567,7 +571,7 @@ def entries(
         args.append(experiment_id)
     if kind:
         if kind not in KINDS:
-            raise ExperimentError("Show notes or runs.")
+            raise ExperimentError("Show notes, runs or notebook sessions.")
         where.append("j.kind = ?")
         args.append(kind)
     if paper_id is not None:
@@ -578,8 +582,11 @@ def entries(
     rows = c.execute(
         "SELECT j.id, j.kind, j.body_md, j.created_at, j.updated_at, j.experiment_id, e.title, j.paper_id, p.title, "
         "r.id, r.status, r.started_at, r.ended_at, r.cost_actual, r.result_json, r.log_path, rn.name, rn.kind, "
-        "j.discussion_id, j.source_json "
-        "FROM journal_entries j LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
+        "j.discussion_id, j.source_json, j.session_id, ns.notebook, ns.started_at, ns.ended_at, ns.end_reason, ns.kind, "
+        "ns.cost_actual, "
+        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state IN ('ok','error')), "
+        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state = 'error') "
+        "FROM journal_entries j LEFT JOIN notebook_sessions ns ON ns.id = j.session_id LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
         "LEFT JOIN impl_runs r ON r.id = j.run_id LEFT JOIN runners rn ON rn.id = r.runner_id "
         f"WHERE {' AND '.join(where)} ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?",
         (*args, max(1, min(1000, limit))),
@@ -595,7 +602,10 @@ def entries(
         out.append({"id": r[0], "kind": r[1], "body": r[2], "created_at": r[3], "updated_at": r[4],
                     "experiment": {"id": r[5], "title": r[6]} if r[5] else None,
                     "paper": {"id": r[7], "title": r[8]} if r[7] else None, "run": run,
-                    "discussion_id": r[18], "source": json.loads(r[19]) if r[19] else None})  # fmt: skip
+                    "discussion_id": r[18], "source": json.loads(r[19]) if r[19] else None,
+                    "session": {"id": r[20], "notebook": r[21], "started_at": r[22], "ended_at": r[23],
+                                "end_reason": r[24], "runner_kind": r[25], "cost": r[26], "cells": r[27],
+                                "errors": r[28]} if r[20] else None})  # fmt: skip
     return out
 
 
@@ -662,6 +672,8 @@ def env_hashes_in_use(c: sqlite3.Connection) -> set[str]:
     return {
         r[0]
         for r in c.execute(
-            "SELECT env_hash FROM experiments WHERE env_hash IS NOT NULL AND deleted_at IS NULL"
+            "SELECT env_hash FROM experiments WHERE env_hash IS NOT NULL AND deleted_at IS NULL "
+            "UNION SELECT s.env_hash FROM notebook_sessions s JOIN experiments e ON e.id = s.experiment_id "
+            "WHERE e.deleted_at IS NULL"  # notebook envs (M9b): kept while the experiment is
         )
     }

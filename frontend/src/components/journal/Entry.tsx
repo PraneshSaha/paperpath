@@ -21,6 +21,14 @@ function useRefresh() {
   return () => void qc.invalidateQueries({ queryKey: ["journal"] });
 }
 
+const SESSION_END: Record<string, string> = {
+  stopped: "stopped",
+  idle: "stopped: idle",
+  deadline: "stopped: time limit",
+  lost: "kernel lost",
+  crashed: "kernel stopped unexpectedly",
+};
+
 export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperiment?: boolean }) {
   const refresh = useRefresh();
   const [editing, setEditing] = useState(false);
@@ -29,9 +37,10 @@ export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperime
   const save = useMutation({ mutationFn: () => journal.editEntry(e.id, text), onSuccess: () => (setEditing(false), refresh()) });
   const remove = useMutation({ mutationFn: () => journal.deleteEntry(e.id), onSuccess: refresh });
   const r = e.run;
+  const ns = e.session;
   const at = new Date(e.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
-    <article className={cn("journal-entry", r && "is-run")} data-testid="journal-entry" data-kind={e.kind}>
+    <article className={cn("journal-entry", (r || ns) && "is-run")} data-testid="journal-entry" data-kind={e.kind}>
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
         <span className="tabular-nums">{at}</span>
         {showExperiment && e.experiment && (
@@ -56,6 +65,26 @@ export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperime
           </>
         )}
       </div>
+      {ns && (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted" data-testid="entry-session">
+          <Pill tone="acc">notebook</Pill>
+          {e.experiment ? (
+            <Link to="/journal/$expId/nb" params={{ expId: e.experiment.id }} search={{ path: ns.notebook }} className="font-mono text-fg hover:underline">
+              {ns.notebook}
+            </Link>
+          ) : (
+            <b className="font-mono text-fg">{ns.notebook}</b>
+          )}
+          <span>{ns.runner_kind ? runnerLabel({ kind: ns.runner_kind as RunnerKind, name: "" }) : ""}</span>
+          {ns.ended_at && <span>{duration((new Date(ns.ended_at).getTime() - new Date(ns.started_at).getTime()) / 1000)}</span>}
+          {ns.cost ? <span>{money(ns.cost)}</span> : null}
+          <Pill tone={ns.end_reason === "lost" || ns.end_reason === "crashed" ? "warn" : "neutral"}>{SESSION_END[ns.end_reason ?? ""] ?? ns.end_reason ?? "ended"}</Pill>
+          <span>
+            · ran {ns.cells} cell{ns.cells === 1 ? "" : "s"}
+            {ns.errors ? ` (${ns.errors} error${ns.errors === 1 ? "" : "s"})` : ""}
+          </span>
+        </div>
+      )}
       {r && (r.log_tail.length > 0 || r.error) && (
         <pre className="console !min-h-0 max-h-[160px] overflow-auto text-[12px]" data-testid="entry-log">
           {r.log_tail.length ? r.log_tail.join("\n") : r.error}
@@ -63,12 +92,12 @@ export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperime
       )}
       {editing ? (
         <div className="flex flex-col gap-1.5">
-          <textarea aria-label="Entry" rows={3} value={text} onChange={(x) => setText(x.target.value)} autoFocus placeholder={r ? "What this run shows…" : undefined} />
+          <textarea aria-label="Entry" rows={3} value={text} onChange={(x) => setText(x.target.value)} autoFocus placeholder={r ? "What this run shows…" : ns ? "What this session showed…" : undefined} />
           <Toolbar end>
             <Button size="sm" variant="ghost" onClick={() => (setEditing(false), setText(e.body))}>
               Cancel
             </Button>
-            <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!r && !text.trim())}>
+            <Button size="sm" variant="primary" onClick={() => save.mutate()} disabled={save.isPending || (!r && !ns && !text.trim())}>
               Save
             </Button>
           </Toolbar>
@@ -78,7 +107,7 @@ export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperime
       ) : null}
       {!editing && (
         <div className="flex flex-wrap gap-1.5">
-          {r && !e.body ? (
+          {(r || ns) && !e.body ? (
             <Button size="sm" variant="ghost" onClick={() => setEditing(true)} data-testid="entry-annotate">
               + Add what this shows
             </Button>
@@ -88,6 +117,7 @@ export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperime
             </Button>
           )}
           {!r &&
+            !ns &&
             (confirm ? (
               <>
                 <Button size="sm" variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending}>

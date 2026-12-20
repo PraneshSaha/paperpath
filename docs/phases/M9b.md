@@ -29,6 +29,23 @@ m9a still 59/59. As built, differing from the text below:
 - Notebooks over 5 MB stay out of run snapshots; `sessions/` joins the skipped folders.
 - Read-only cells are coloured by Monaco's `colorize`, set to the page theme (a contrast check in m9b O5).
 
+**Status (2026-12-20)**: M9b-1b built (Local kernels); m9b.sh 40/40 headed (run order S F E M O X L K R I A D J W,
+server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
+- `runners/_pp_kernel.py` (the supervisor, run by the notebook env's python; outside mypy like the run
+  wrapper, tested against a real ipykernel) and `runners/_pp_kcli.py` (stdlib file protocol, imported by the
+  server). `services/kernels.py` follows sessions; `0018_notebooks.sql` as §9b.3.
+- Output is rebuilt from the whole out file whenever it grows and replaces the cell's outputs (stream
+  messages merged, `\r` collapsed at apply time rather than at the source).
+- Lost = the heartbeat hasn't moved for `LOST_AFTER_S` (35 s) of the server's monotonic clock; the heartbeat
+  is at most a third of that. A crashed kernel (it died, or never started) shows as lost with its reason.
+- Restart and run all after a lost kernel = start a new kernel with `run_all` (it runs once ready).
+- The journal entry (`kind 'session'`) has an empty body for your notes; cells run / errors are read live.
+  A note on it ticks `experiment`, like a note on a run.
+- Research checklist: a finished cell ticks `experiment`; a cell that succeeds after an edit made today in
+  PaperPath (`metadata.paperpath_edited`) ticks `built`.
+- Not yet: the boot sweep of ended sessions' `kernels/<id>/` folders (they stay, small); "offer Restart
+  after 10 s of Interrupt" (Restart is always on the toolbar); the "unreachable" state (remote only, 2b+).
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

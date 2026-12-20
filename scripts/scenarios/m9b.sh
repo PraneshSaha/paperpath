@@ -1,8 +1,10 @@
 #!/bin/zsh
 # M9b-1a acceptance (docs/phases/M9b.md §9b.1, §9b.5, §9b.6): notebooks as real .ipynb files on their own
 # page, edited by cell operations, outputs shown safely, an edit made outside PaperPath kept, and the layout
-# at 390 and 1280 px. No kernel yet (M9b-1b). Driven through a real, headed browser.
-# Usage: m9b.sh <section>   run order: S F E M O X L
+# at 390 and 1280 px; then (M9b-1b) a kernel on this Mac: install, start, run, run all, interrupt, Keep alive,
+# a lost kernel and Restart and run all, Stop and the journal entry. Driven through a real, headed browser.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W
+# The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8.
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (the scratch server's data folder), BASE.
 set -u
 source "${0:A:h}/lib.sh"
@@ -18,7 +20,12 @@ const status=()=>txt('[data-testid=nb-status]');
 const toastTxt=()=>norm(qa('[role=status]').map(e=>e.innerText).join(' '));
 const ed=()=>window.__ppEditor;
 const typeIn=async(t)=>{const e=await waitFor(ed); e.focus(); e.trigger('keyboard','type',{text:t}); return 'ok';};
-const saved=()=>waitFor(()=>status()==='saved',8000);"
+const saved=()=>waitFor(()=>status()==='saved',8000);
+const kst=()=>q('[data-testid=kernel]')?.dataset.status;
+const cellEl=(i)=>qa('.nb-cell')[i];
+const outTxt=(i)=>norm(cellEl(i)?.querySelector('[data-testid=nb-outputs]')?.innerText||'');
+const mark=(i)=>cellEl(i)?.dataset.mark||'';
+const sel=(i)=>{cellEl(i).dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); return 'ok';};"
 
 tokcurl() { curl -s $BASE/ | grep -o 'paperpath-token" content="[^"]*' | cut -d'"' -f3; }
 apiSh() {  # apiSh METHOD PATH [json]
@@ -135,5 +142,120 @@ L)  # layout: no sideways scroll at 390 or 1280; outputs stay inside the page
     return [document.documentElement.scrollWidth<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
   shcheck L3 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   shot L-1280
+  ;;
+K)  # a notebook with cells; Start kernel installs the notebook env first, then starts on this Mac
+  E=$(EXP)
+  apiSh POST /experiments/$E/notebooks '{"name":"run"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=run.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  PNGB=iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+  OPS=$(C0=$C0 PNGB=$PNGB python3 -c '
+import json,os
+c0=os.environ["C0"]; png=os.environ["PNGB"]
+src=["import base64\nfrom IPython.display import Image, display\ndisplay(Image(base64.b64decode(\"%s\")))" % png, "x / 0", "print(\"after\")", "import time\nprint(\"sleeping\", flush=True)\ntime.sleep(60)"]
+ops=[{"op":"set_source","id":c0,"source":"x = 6 * 7\nprint(\"x is\", x)"}]; prev=c0
+for i,t in enumerate(src):
+    ops.append({"op":"insert","after":prev,"type":"code","id":"k%d"%(i+1),"source":t}); prev="k%d"%(i+1)
+print(json.dumps({"ops":ops}))')
+  apiSh PATCH "/experiments/$E/notebook?path=run.ipynb" "$OPS" >/dev/null
+  go "/journal/$E/nb?path=run.ipynb"; sleep 2.5
+  check K1 "no kernel yet: the toolbar says so and offers Start kernel…" '
+    return [kst()==="none" && !!q("[data-testid=nb-pick]") && cells().length===5, kst()+" · "+cells().length];'
+  click '[data-testid=nb-pick]'; sleep 1.5
+  check K2 "the Start drawer: This Mac, the keeps-running note, and the notebook env to install first (Start disabled)" '
+    const d=await waitFor(()=>q("[data-testid=nb-start-drawer]")); const t=norm(d?.innerText);
+    return [/This Mac/.test(t) && /keeps running if you close PaperPath/.test(t) && /ipykernel/.test(t) && q("[data-testid=nb-start]").disabled, t.slice(0,140)];'
+  js 'const b=[...document.querySelectorAll("[data-testid=env-confirm] button")].find(x=>/Install/.test(x.innerText)); b?.click(); return b?"ok":"none";' >/dev/null
+  H=$(apiSh GET /experiments/$E | python3 -c 'import json,sys; print(json.load(sys.stdin)["nb_env"]["hash"])')
+  for i in $(seq 1 120); do st=$(apiSh GET /impl/envs/$H | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null); [ "$st" = ready ] && break; [ "$st" = failed ] && break; sleep 2; done
+  shcheck K3 "the notebook env installs (numpy + ipykernel + jupyter_client)" $([ "$st" = ready ] && echo 1 || echo 0) "status=$st"
+  sleep 1.5
+  check K4 "Start kernel is enabled once installed; starting shows Idle and says Kernel ready" '
+    const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;}); b?.click();
+    const ok=await waitFor(()=>kst()==="idle",60000); await sleep(400);
+    return [!!ok && /Kernel ready/.test(toastTxt()) && !!q("[data-testid=nb-runall]"), kst()+" · "+toastTxt().slice(0,60)];'
+  shot K-idle-1280
+  ;;
+
+R)  # run cells: Shift+Enter, the Run button, Run all stopping at the error
+  E=$(EXP)
+  js 'sel(0); cellEl(0).querySelector(".nb-ro-btn")?.click(); return "ok";' >/dev/null; sleep 1
+  js 'const e=ed(); e.focus(); return "ok";' >/dev/null
+  $AB press "Shift+Enter" >/dev/null 2>&1; sleep 0.5
+  check R1 "Shift+Enter runs the cell: its output and [1] appear, and the next cell is selected" '
+    await waitFor(()=>/x is 42/.test(outTxt(0)),30000);
+    return [/x is 42/.test(outTxt(0)) && /\[1\]/.test(cellEl(0).querySelector(".nb-gut").innerText) && cellEl(1).classList.contains("sel"), outTxt(0)+" · "+cellEl(0).querySelector(".nb-gut").innerText];'
+  js 'sel(1); return "ok";' >/dev/null; sleep 0.5
+  js 'cellEl(1).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check R2 "the Run button runs a cell; a displayed PNG shows as an image" '
+    const i=await waitFor(()=>{const x=cellEl(1).querySelector(".nb-out-img img"); return x&&x.complete&&x.naturalWidth>0?x:null;},30000); return [!!i, i?"image":"none"];'
+  click '[data-testid=nb-runall]'
+  check R3 "Run all stops at the error: the traceback shows and the later cells say Not run" '
+    await waitFor(()=>mark(4)==="aborted",40000);
+    return [/ZeroDivisionError/.test(outTxt(2)) && mark(3)==="aborted" && mark(4)==="aborted" && /Not run: the batch stopped/.test(norm(cellEl(3).innerText)), outTxt(2).slice(0,60)+" · marks "+[0,1,2,3,4].map(mark).join(",")];'
+  shcheck R4 "outputs are in the .ipynb on disk (cell 0's stream, cell 2's error)" \
+    $(nbjson "$HOMEDIR/experiments/$E/run.ipynb" "1 if 'x is 42' in json.dumps(nb['cells'][0]['outputs']) and nb['cells'][2]['outputs'][0]['output_type']=='error' else 0") "disk"
+  shot R-runall-1280
+  ;;
+
+I)  # interrupt a long cell
+  js 'sel(4); return "ok";' >/dev/null; sleep 0.4
+  js 'cellEl(4).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check I1 "a long cell shows Busy, [*] and its first output while it runs" '
+    await waitFor(()=>/sleeping/.test(outTxt(4)),30000);
+    return [kst()==="busy" && /\[\*\]/.test(cellEl(4).querySelector(".nb-gut").innerText) && /sleeping/.test(outTxt(4)), kst()+" · "+cellEl(4).querySelector(".nb-gut").innerText];'
+  click '[data-testid=nb-interrupt]'
+  check I2 "Interrupt stops it with KeyboardInterrupt and the kernel is Idle again" '
+    await waitFor(()=>/KeyboardInterrupt/.test(outTxt(4)) && kst()==="idle",20000);
+    return [/KeyboardInterrupt/.test(outTxt(4)) && kst()==="idle", kst()+" · "+outTxt(4).slice(-60)];'
+  ;;
+
+A)  # the idle countdown in its last 5 minutes, and Keep alive (server idle limit 330 s here)
+  for i in $(seq 1 30); do sleep 2; done
+  check A1 "after a quiet minute the countdown shows with Keep alive" '
+    const b=await waitFor(()=>q("[data-testid=nb-idle]"),30000);
+    return [!!b && /stops in \d+:\d\d/.test(norm(b?.innerText)), norm(b?.innerText||"no band").slice(0,90)];'
+  shot A-idle-1280
+  check A2 "Keep alive restarts the idle clock: a note says so and the band goes" '
+    q("[data-testid=nb-keepalive]").click(); const note=await waitFor(()=>/Kept alive/.test(toastTxt()),5000);
+    await waitFor(()=>!q("[data-testid=nb-idle]"),15000);
+    return [!!note && !q("[data-testid=nb-idle]"), toastTxt().slice(0,60)+" · band "+!!q("[data-testid=nb-idle]")];'
+  ;;
+
+D)  # the supervisor dies without a word: lost, stale outputs, then Restart and run all on a new kernel
+  E=$(EXP)
+  pkill -9 -f "$HOMEDIR/experiments/$E/.paperpath/kernels/nbs-" ; sleep 1
+  check D1 "the kernel shows as lost, with the band, and the cells it ran are stale (outputs kept)" '
+    await waitFor(()=>kst()==="lost",40000);
+    return [kst()==="lost" && !!q("[data-testid=nb-lost]") && mark(0)==="stale" && /x is 42/.test(outTxt(0)), kst()+" · marks "+[0,1,2,3,4].map(mark).join(",")];'
+  shot D-lost-1280
+  click '[data-testid=nb-rerun]'; sleep 1
+  check D2 "Restart and run all asks where to run, then starts a new kernel and runs every cell in order" '
+    const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;}); const lbl=b?.innerText; b?.click();
+    await waitFor(()=>mark(3)==="aborted" && mark(0)!=="stale",60000);
+    return [/Start and run all/.test(lbl||"") && mark(0)==="" && mark(1)==="" && /x is 42/.test(outTxt(0)) && mark(3)==="aborted" && kst()==="idle", lbl+" · marks "+[0,1,2,3,4].map(mark).join(",")+" · "+kst()];'
+  ;;
+
+J)  # Stop, and the journal keeps one entry per session
+  E=$(EXP)
+  click '[data-testid=nb-stop]'
+  check J1 "Stop ends the kernel: no kernel, Kernel stopped" '
+    await waitFor(()=>kst()==="none",20000); return [kst()==="none" && /Kernel stopped/.test(toastTxt()), kst()];'
+  go /journal/$E; sleep 2
+  check J2 "the experiment journal shows the notebook sessions (lost and stopped) with cells run and a link to the notebook" '
+    await waitFor(()=>qa("[data-testid=entry-session]").length>=2);
+    const xs=qa("[data-testid=entry-session]").map(x=>norm(x.innerText)); const a=q("[data-testid=entry-session] a");
+    return [xs.length>=2 && xs.some(x=>/kernel lost/.test(x)) && xs.some(x=>/stopped/.test(x)) && xs.every(x=>/ran \d+ cell/.test(x)) && /nb\?path=run\.ipynb/.test(a?.getAttribute("href")||""), xs.join(" | ").slice(0,200)];'
+  shot J-journal-1280
+  ;;
+
+W)  # layout with the toolbar at 390 px
+  E=$(EXP)
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  go "/journal/$E/nb?path=run.ipynb"; sleep 2.5
+  check W1 "390 px: the kernel toolbar wraps, no horizontal page scroll" '
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!q("[data-testid=nb-kernelbar]"), document.documentElement.scrollWidth+" vs "+window.innerWidth];'
+  shot W-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  shcheck W2 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   ;;
 esac

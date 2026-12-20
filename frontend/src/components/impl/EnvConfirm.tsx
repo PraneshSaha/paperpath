@@ -9,7 +9,7 @@ import { ErrorText } from "../ui/field";
 import { BusyPill, Pill } from "../ui/pill";
 
 /** `noun` is what needs it: an exercise level, or (M9a) an experiment, whose packages you wrote yourself. */
-export function EnvConfirm({ env, levelTitle, noun = "level" }: { env: EnvState; levelTitle: string | null; noun?: "level" | "experiment" }) {
+export function EnvConfirm({ env, levelTitle, noun = "level" }: { env: EnvState; levelTitle: string | null; noun?: "level" | "experiment" | "notebook" }) {
   const qc = useQueryClient();
   const est = useQuery({ queryKey: ["impl", "env-estimate", env.hash], queryFn: () => impl.env(env.hash, true), staleTime: Infinity });
   const [log, setLog] = useLiveLog({ env: env.hash });
@@ -34,7 +34,11 @@ export function EnvConfirm({ env, levelTitle, noun = "level" }: { env: EnvState;
       <Label>Python environment for this {noun}</Label>
       <p className="text-[13.5px]">
         {levelTitle ? <b>{levelTitle}</b> : `This ${noun}`} needs these packages, installed once into their own environment on your machine with uv.
-        {noun === "level" ? " Levels and exercises with the same list share it." : " Experiments and exercises with the same list share it."}
+        {noun === "level"
+          ? " Levels and exercises with the same list share it."
+          : noun === "notebook"
+            ? " It's the experiment's requirements.txt plus the kernel's own ipykernel and jupyter_client."
+            : " Experiments and exercises with the same list share it."}
       </p>
       <ul className="pkgs" aria-label="Packages">
         {env.packages.map((p) => (
@@ -58,7 +62,7 @@ export function EnvConfirm({ env, levelTitle, noun = "level" }: { env: EnvState;
         {" · "}folder <code>envs/{env.hash.slice(0, 8)}…</code>
       </p>
       <p className="text-[12.5px] text-muted">
-        {noun === "level" ? "Exercise" : "Experiment"} code runs on your machine in its own folder, with a clean environment (no API keys) and a time limit. It isn't a security sandbox.
+        {noun === "level" ? "Exercise" : noun === "notebook" ? "Notebook" : "Experiment"} code runs on your machine in its own folder, with a clean environment (no API keys) and a time limit. It isn't a security sandbox.
       </p>
       {env.status === "failed" && <Callout tone="bad" title="The install failed">{env.error}</Callout>}
       {env.uv === false && <Callout tone="bad">uv isn't installed or on PATH, so environments can't be created.</Callout>}
