@@ -118,7 +118,7 @@ class QAService:
             return _ollama_vision(cfg)
         try:
             _pid, model = self.rt.router.for_role("reader_qa")
-            return bool(model.profile.supports_image_input)
+            return bool(model.profile.get("supports_image_input"))  # a dict in pydantic-ai 2.x
         except Exception:
             return False
 
