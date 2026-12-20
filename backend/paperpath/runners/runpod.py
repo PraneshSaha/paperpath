@@ -37,7 +37,8 @@ DEFAULT_MONTHLY_CAP = 20.0
 IDLE_S = 15 * 60
 GRACE_S = 10 * 60
 SETUP_S = 15 * 60  # pull, boot, env install before the run's own time limit starts
-_RUN_NAME = re.compile(r"^paperpath-(?:([0-9a-f]{12})-)?(run|val)-[0-9a-f]{12}$")  # install id since M9a-3
+# install id since M9a-3; a notebook session (nbs-) holds a pod too since M9b-2a
+_RUN_NAME = re.compile(r"^paperpath-(?:([0-9a-f]{12})-)?(run|val|nbs)-[0-9a-f]{12}$")
 
 # The pod's main process. Its exit terminates the pod (terminateOnExit).
 DEADMAN = r"""

@@ -147,6 +147,17 @@ def test_modal_exercise_confirm_run_cost_limits_and_sweep(client, world, fake, t
     wait_for(lambda: _alive() == [theirs], 10, 0.2)
     assert client.get("/api/runners").json()["modal"]["last_sweep"]["checked"]
 
+    # notebook sessions (M9b-2a): a live session's sandbox is spared, an ended session's is ended
+    _nb_session(client, _rt(client), "nbs-aaaaaaaaaaaa", "modal", "ready")
+    _nb_session(client, _rt(client), "nbs-bbbbbbbbbbbb", "modal", "ended")
+    kept = fm.create(install=install_id, image=None, args=sleep, workdir=str(tmp_path),
+                     tags={"paperpath": install_id, "session": "nbs-aaaaaaaaaaaa"}, timeout=300, gpu=None, cpu=(0.125, 1.0), memory=(1024, 1024))  # fmt: skip
+    gone = fm.create(install=install_id, image=None, args=sleep, workdir=str(tmp_path),
+                     tags={"paperpath": install_id, "session": "nbs-bbbbbbbbbbbb"}, timeout=300, gpu=None, cpu=(0.125, 1.0), memory=(1024, 1024))  # fmt: skip
+    sw = client.post("/api/runners/modal/sweep").json()
+    assert [x["id"] for x in sw["terminated"]] == [gone], sw
+    wait_for(lambda: sorted(_alive()) == sorted([theirs, kept]), 10, 0.2)
+
 
 MAIN = """from pathlib import Path
 import json, os, sys, time
@@ -409,3 +420,32 @@ def test_stop_ends_the_sandbox_when_the_exec_to_signal_it_hangs(client, world, f
         res["log"][-6:],
     )
     assert not _alive()
+
+
+def _nb_session(client, rt, sid: str, provider: str, status: str, ref: dict | None = None) -> None:
+    """A notebook session row holding a machine on `provider` (M9b-2a: the sweep spares live ones)."""
+    import json as _json
+    import sqlite3 as _sq
+
+    eid = client.post(
+        "/api/experiments", json={"title": f"nb {sid}", "hypothesis": "", "paper_ids": []}
+    ).json()["id"]
+    db = _sq.connect(rt.settings.db_path)
+    db.execute(
+        "INSERT INTO notebook_sessions(id, experiment_id, notebook, runner_id, kind, status, env_hash, idle_timeout_s, "
+        "started_at, ref_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            sid,
+            eid,
+            "a.ipynb",
+            provider,
+            provider,
+            status,
+            "0" * 16,
+            1800,
+            "2026-12-20T10:00:00+00:00",
+            _json.dumps(ref or {}),
+        ),
+    )
+    db.commit()
+    db.close()

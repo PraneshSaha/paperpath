@@ -46,6 +46,19 @@ server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
 - Not yet: the boot sweep of ended sessions' `kernels/<id>/` folders (they stay, small); "offer Restart
   after 10 s of Interrupt" (Restart is always on the toolbar); the "unreachable" state (remote only, 2b+).
 
+**Status (2026-12-20)**: M9b-2a built (no new screen). As built in `services/remote_runs.py`:
+- **Leases**: `lease_table(id)` maps `run-`/`val-` to `impl_runs` and `nbs-` to `notebook_sessions`;
+  `_set_ref`, `lease_row` and `_lease_billed` read and write either, so `acquire` / `release` work for a
+  session (a session's status stays the kernel's: only its ref and money columns are written there).
+  Modal tags a session's sandbox `session`, and its Volume folder is `sessions/<id>`; RunPod pod names
+  accept `nbs-` ids.
+- **`orphans(is_live)`** on every backend, defaulting to `live_handles(c, provider)`: the ids and pod
+  names of live runs *and* sessions. Before this, a Modal sweep would have ended any session sandbox.
+- **Money**: `committed()` holds each live session's worst case, `month_spent()` adds what live sessions
+  have cost, `reserve()` writes either table's `cost_estimate`; `remove_runner` refuses with a live session
+  and archives a runner whose history has sessions (the FK is RESTRICT).
+- Not yet: `/runs` listing sessions (with the first paid session, 2c).
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

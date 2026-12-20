@@ -277,6 +277,24 @@ def test_runpod_confirm_run_terminate_caps_deadman_orphans(client, world, fake_r
     sw = client.post("/api/runners/runpod/sweep").json()
     assert [x["id"] for x in sw["terminated"]] == [orphan], sw
     assert _api(fr, "GET", f"/pods/{mine}").json()["status"] == "RUNNING"
+
+    # notebook sessions (M9b-2a): a live session's pod is spared, a pod no session owns is terminated
+    from paperpath.runners import runpod as rp
+
+    inst = base.install_id(rt.settings.home)
+    live_name, dead_name = rp.pod_name("nbs-aaaaaaaaaaaa", inst), rp.pod_name("nbs-bbbbbbbbbbbb", inst)
+    _nb_session(client, rt, "nbs-aaaaaaaaaaaa", "runpod", "ready", {"name": live_name})
+    kept = _api(
+        fr, "POST", "/pods", json={"name": live_name, "gpu": {"id": "NVIDIA RTX A4000"}, "env": env}
+    ).json()["id"]
+    gone = _api(
+        fr, "POST", "/pods", json={"name": dead_name, "gpu": {"id": "NVIDIA RTX A4000"}, "env": env}
+    ).json()["id"]
+    wait_for(lambda: _api(fr, "GET", f"/pods/{gone}").json()["status"] == "RUNNING", 10, 0.2)
+    sw = client.post("/api/runners/runpod/sweep").json()
+    assert [x["id"] for x in sw["terminated"]] == [gone], sw
+    assert _api(fr, "GET", f"/pods/{kept}").json()["status"] == "RUNNING"
+    _api(fr, "DELETE", f"/pods/{kept}")
     assert client.get("/api/runners").json()["runpod"]["has_key"]
     _api(fr, "DELETE", f"/pods/{mine}")
 
@@ -371,3 +389,32 @@ def test_runpod_runs_experiments_on_gpu_and_cpu_pods_and_checks_the_pod_price(cl
     pods = httpx.get(fr["url"] + "/__calls").json()["pods"]
     assert all(p["status"] == "TERMINATED" for p in pods), pods
     httpx.post(fr["url"] + "/__price?factor=1")
+
+
+def _nb_session(client, rt, sid: str, provider: str, status: str, ref: dict | None = None) -> None:
+    """A notebook session row holding a machine on `provider` (M9b-2a: the sweep spares live ones)."""
+    import json as _json
+    import sqlite3 as _sq
+
+    eid = client.post(
+        "/api/experiments", json={"title": f"nb {sid}", "hypothesis": "", "paper_ids": []}
+    ).json()["id"]
+    db = _sq.connect(rt.settings.db_path)
+    db.execute(
+        "INSERT INTO notebook_sessions(id, experiment_id, notebook, runner_id, kind, status, env_hash, idle_timeout_s, "
+        "started_at, ref_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            sid,
+            eid,
+            "a.ipynb",
+            provider,
+            provider,
+            status,
+            "0" * 16,
+            1800,
+            "2026-12-20T10:00:00+00:00",
+            _json.dumps(ref or {}),
+        ),
+    )
+    db.commit()
+    db.close()

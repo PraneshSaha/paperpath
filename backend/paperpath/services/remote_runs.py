@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -132,11 +133,18 @@ def remove_runner(c: sqlite3.Connection, rid: str) -> str:
         (rid,),
     ).fetchone():
         raise RunnerError("A run is going on this runner: stop it first.", 409)
+    if c.execute(
+        "SELECT 1 FROM notebook_sessions WHERE runner_id = ? AND status != 'ended'", (rid,)
+    ).fetchone():
+        raise RunnerError("A notebook kernel is running on this runner: stop it first.", 409)
     if r["is_default"]:
         c.execute("UPDATE runners SET is_default = 0 WHERE id = ?", (rid,))
         c.execute("UPDATE runners SET is_default = 1 WHERE id = 'local'")
     c.execute("UPDATE impl_workspaces SET runner_id = NULL WHERE runner_id = ?", (rid,))
-    if c.execute("SELECT 1 FROM impl_runs WHERE runner_id = ? LIMIT 1", (rid,)).fetchone():
+    if c.execute(  # its history (runs or notebook sessions) keeps it as an archived row
+        "SELECT 1 FROM impl_runs WHERE runner_id = ? UNION ALL SELECT 1 FROM notebook_sessions WHERE runner_id = ? LIMIT 1",
+        (rid, rid),
+    ).fetchone():
         c.execute("UPDATE runners SET is_archived = 1 WHERE id = ?", (rid,))
         out = "archived"
     else:
@@ -388,7 +396,11 @@ def month_spent(c: sqlite3.Connection, provider: str = RUNPOD_ID) -> float:
         "SELECT COALESCE(SUM(cost_actual), 0) FROM impl_runs WHERE status IN ('provisioning','running') AND runner_id = ?",
         (provider,),
     ).fetchone()[0]
-    return round((r[0] if r else 0.0) + float(live or 0), 4)
+    sessions = c.execute(  # live notebook sessions on this provider (M9b-2a)
+        "SELECT COALESCE(SUM(cost_actual), 0) FROM notebook_sessions WHERE status != 'ended' AND runner_id = ?",
+        (provider,),
+    ).fetchone()[0]
+    return round((r[0] if r else 0.0) + float(live or 0) + float(sessions or 0), 4)
 
 
 LIVE = ("queued", "provisioning", "running")
@@ -406,7 +418,12 @@ def committed(c: sqlite3.Connection, provider: str, exclude: str | None = None) 
         f"WHERE status IN ({','.join('?' * len(LIVE))}) AND runner_id = ? AND id != ?",
         (*LIVE, provider, exclude or ""),
     ).fetchone()[0]
-    return round((r[0] if r else 0.0) + float(live or 0), 4)
+    sessions = c.execute(  # a live notebook session holds its confirmed worst case too (M9b-2a)
+        "SELECT COALESCE(SUM(MAX(COALESCE(cost_estimate, 0), COALESCE(cost_actual, 0))), 0) FROM notebook_sessions "
+        "WHERE status != 'ended' AND runner_id = ? AND id != ?",
+        (provider, exclude or ""),
+    ).fetchone()[0]
+    return round((r[0] if r else 0.0) + float(live or 0) + float(sessions or 0), 4)
 
 
 def monthly_cap(c: sqlite3.Connection, provider: str) -> float:
@@ -421,11 +438,13 @@ def reserve(c: sqlite3.Connection, provider: str, rid: str, confirm: dict[str, A
     cap, used = monthly_cap(c, provider), committed(c, provider, exclude=rid)
     if used + total > cap + 1e-9:
         raise RunnerError(
-            f"This run could cost up to ${total:.2f}, and ${used:.2f} of this month's ${cap:.2f} cap is spent or "
-            "held by live runs. Wait for them to finish, or raise the monthly cap in Preferences → Compute.",
+            f"This {'session' if lease_table(rid)[0] == 'notebook_sessions' else 'run'} could cost up to ${total:.2f}, "
+            f"and ${used:.2f} of this month's ${cap:.2f} cap is spent or held by live runs and notebook sessions. "
+            "Wait for them to finish, or raise the monthly cap in Preferences → Compute.",
             409,
         )
-    c.execute("UPDATE impl_runs SET cost_estimate = ? WHERE id = ?", (round(total, 4), rid))
+    table, _col = lease_table(rid)
+    c.execute(f"UPDATE {table} SET cost_estimate = ? WHERE id = ?", (round(total, 4), rid))
 
 
 def spent_by_provider(c: sqlite3.Connection) -> dict[str, float]:
@@ -685,13 +704,67 @@ def _target(home: Path, ref: dict[str, Any]) -> remote.Target:
     )  # fmt: skip
 
 
+# ---- leases (M9b-2a): a paid or remote machine is held by a run or by a notebook session --------------
+_LEASE_RUN = re.compile(r"^(run|val)-[0-9a-f]{12}$")
+_LEASE_SESSION = re.compile(r"^nbs-[0-9a-f]{12}$")
+_SESSION_COLS = frozenset({"price_per_hr", "cost_estimate", "budget_cap", "cost_actual"})
+
+
+def lease_table(lid: str) -> tuple[str, str]:
+    """(table, its ref column) for a lease id: a run (`run-`, `val-`) or a notebook session (`nbs-`)."""
+    if _LEASE_RUN.fullmatch(lid):
+        return "impl_runs", "remote_ref_json"
+    if _LEASE_SESSION.fullmatch(lid):
+        return "notebook_sessions", "ref_json"
+    raise ValueError("bad lease id")
+
+
+def lease_row(c: sqlite3.Connection, lid: str) -> tuple[dict[str, Any], float | None, str | None]:
+    """The lease's ref, hourly price and start."""
+    table, col = lease_table(lid)
+    r = c.execute(f"SELECT {col}, price_per_hr, started_at FROM {table} WHERE id = ?", (lid,)).fetchone()
+    return (_j(r[0], {}), r[1], r[2]) if r else ({}, None, None)
+
+
+def _lease_billed(
+    c: sqlite3.Connection, provider: str, lid: str, ref: dict[str, Any], cost: float, bill: bool
+) -> None:
+    """Record what a lease cost, adding it to the month's spend once (a second release doesn't bill again)."""
+    table, col = lease_table(lid)
+    prev = c.execute(f"SELECT {col} FROM {table} WHERE id = ?", (lid,)).fetchone()
+    if bill and not _j(prev[0] if prev else None, {}).get("billed"):
+        add_spend(c, provider, cost)
+        ref["billed"] = cost
+    c.execute(f"UPDATE {table} SET {col} = ?, cost_actual = ? WHERE id = ?", (json.dumps(ref), cost, lid))
+
+
 async def _set_ref(db: Any, rid: str, ref: dict[str, Any], **cols: Any) -> None:
+    """Save the lease's ref (and columns) at once. A session keeps its own status (the kernel's), so only
+    its money columns are written here."""
+    table, col = lease_table(rid)
+    if table == "notebook_sessions":
+        cols = {k: v for k, v in cols.items() if k in _SESSION_COLS}
     sets = ", ".join(f"{k} = ?" for k in cols)
     async with db.write() as c:
         c.execute(
-            f"UPDATE impl_runs SET remote_ref_json = ?{', ' + sets if sets else ''} WHERE id = ?",
+            f"UPDATE {table} SET {col} = ?{', ' + sets if sets else ''} WHERE id = ?",
             (json.dumps(ref), *cols.values(), rid),
         )
+
+
+def live_handles(c: sqlite3.Connection, provider: str) -> set[str]:
+    """What the orphan sweep must spare on this provider: the lease ids, and the RunPod pod names, of every
+    live run and notebook session (`orphans(is_live)`, docs/phases/M9b.md §9b.4)."""
+    out: set[str] = set()
+    for lid, ref in c.execute(
+        "SELECT id, remote_ref_json FROM impl_runs WHERE runner_id = ? AND status IN ('queued','provisioning','running') "
+        "UNION ALL SELECT id, ref_json FROM notebook_sessions WHERE runner_id = ? AND status != 'ended'",
+        (provider, provider),
+    ):
+        out.add(lid)
+        if name := _j(ref, {}).get("name"):
+            out.add(name)
+    return out
 
 
 def _ts(s: str | None) -> datetime | None:
@@ -792,7 +865,7 @@ class SshBackend:
     async def release(self, rid: str) -> None:
         return None
 
-    async def orphans(self) -> dict[str, Any]:
+    async def orphans(self, is_live: Callable[[str], bool] | None = None) -> dict[str, Any]:
         return {"checked": False, "terminated": []}
 
 
@@ -899,10 +972,7 @@ class RunpodBackend(SshBackend):
         """(3) Terminate the pod; record what it cost (to when billing stopped)."""
         db = self.drv.rt.db
         with db.read() as c:
-            row = c.execute(
-                "SELECT remote_ref_json, price_per_hr, started_at FROM impl_runs WHERE id = ?", (rid,)
-            ).fetchone()
-        ref = _j(row[0], {})
+            ref, price, started = lease_row(c, rid)
         pod_id = ref.get("pod_id")
         if pod_id and not ref.get("terminated"):
             for i in range(3):
@@ -917,35 +987,27 @@ class RunpodBackend(SshBackend):
                         self.drv.line(rid, f"Couldn't terminate pod {pod_id} ({e}). It stops itself by {ref.get('deadline')}, "
                                            "and PaperPath retries at its next start.")  # fmt: skip
                     await asyncio.sleep(2)
-        cost = run_cost(float(row[1]), row[2], ref) if row[1] and row[2] else 0.0
+        cost = run_cost(float(price), started, ref) if price and started else 0.0
         async with db.write() as c:
-            prev = c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()
-            billed = _j(prev[0], {}).get("billed")
-            if not billed and pod_id:
-                add_spend(c, RUNPOD_ID, cost)
-                ref["billed"] = cost
-            c.execute(
-                "UPDATE impl_runs SET remote_ref_json = ?, cost_actual = ? WHERE id = ?",
-                (json.dumps(ref), cost, rid),
-            )
+            _lease_billed(c, RUNPOD_ID, rid, ref, cost, bill=bool(pod_id))
 
-    async def orphans(self) -> dict[str, Any]:
-        """(4) Terminate `paperpath-*` pods that no live run owns. Recorded on the RunPod runner for the notice."""
+    async def orphans(self, is_live: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        """(4) Terminate `paperpath-*` pods that no live run or notebook session owns. `is_live(pod name)`
+        defaults to `live_handles`. Recorded on the RunPod runner for the notice."""
         key = secrets.get_secret(SECRET_RUNPOD)
         if not key:
             return {"checked": False, "terminated": []}
-        with self.drv.rt.db.read() as c:
-            live = {
-                _j(r[0], {}).get("name")
-                for r in c.execute("SELECT remote_ref_json FROM impl_runs WHERE runner_id = ? AND status IN ('queued','provisioning','running')", (RUNPOD_ID,))
-            }  # fmt: skip
+        if is_live is None:
+            with self.drv.rt.db.read() as c:
+                live = live_handles(c, RUNPOD_ID)
+            is_live = live.__contains__
         done: list[dict[str, Any]] = []
         try:
             async with runpod.Client(key) as cl:
                 for p in await cl.list():
                     if (
                         runpod.is_ours(p.get("name"), base.install_id(self.drv.home))
-                        and p.get("name") not in live
+                        and not is_live(str(p.get("name")))
                         and p.get("status") != "TERMINATED"
                     ):
                         await cl.terminate(str(p["id"]))
@@ -1015,7 +1077,8 @@ class ModalBackend:
             raise impl.ImplError(f"The estimate changed to ${est['total']:.2f}. Check it and start again.")
         install = base.install_id(self.drv.home)
         # (1) the tags are the handle, saved before anything exists on Modal (Fable 3)
-        ref.update(install=install, tags={"paperpath": install, "run": rid}, target={"host": "Modal"},
+        tag = "session" if lease_table(rid)[0] == "notebook_sessions" else "run"  # what the sweep spares
+        ref.update(install=install, tags={"paperpath": install, tag: rid}, target={"host": "Modal"},
                    gpu=modal_client.GPU_NAMES[est["machine"]["gpu"]], gpu_id=est["machine"]["gpu"],
                    machine=est["machine"], machine_name=est["machine_name"], budget=est["budget"],
                    timeout=est["sandbox_timeout"],
@@ -1181,10 +1244,7 @@ class ModalBackend:
         self.images.pop(rid, None)
         self.stop_at.pop(rid, None)
         with db.read() as c:
-            row = c.execute(
-                "SELECT remote_ref_json, price_per_hr, started_at FROM impl_runs WHERE id = ?", (rid,)
-            ).fetchone()
-        ref = _j(row[0], {})
+            ref, price, started = lease_row(c, rid)
         if ref.get("tags") and not ref.get("terminated"):
             try:
                 cl = self.cl()
@@ -1193,32 +1253,28 @@ class ModalBackend:
                 for sid in ids:
                     await self.call(cl.terminate, sid)
                 if ref.get("install"):
-                    await self.call(cl.remove, ref["install"], f"runs/{rid}")
+                    folder = "sessions" if lease_table(rid)[0] == "notebook_sessions" else "runs"
+                    await self.call(cl.remove, ref["install"], f"{folder}/{rid}")
                 ref["terminated"] = _now()
                 if ids:
                     self.drv.line(rid, "Sandbox ended.")
             except (modal_client.ModalError, RunnerError) as e:
                 self.drv.line(rid, f"Couldn't end the sandbox ({e}). Modal stops it at its time limit, and PaperPath "
                                    "checks again at its next start.")  # fmt: skip
-        cost = run_cost(float(row[1]), row[2], ref) if row[1] and row[2] else 0.0
+        cost = run_cost(float(price), started, ref) if price and started else 0.0
         async with db.write() as c:
-            prev = c.execute("SELECT remote_ref_json FROM impl_runs WHERE id = ?", (rid,)).fetchone()
-            if not _j(prev[0], {}).get("billed") and row[2]:
-                add_spend(c, MODAL_ID, cost)
-                ref["billed"] = cost
-            c.execute(
-                "UPDATE impl_runs SET remote_ref_json = ?, cost_actual = ? WHERE id = ?",
-                (json.dumps(ref), cost, rid),
-            )
+            _lease_billed(c, MODAL_ID, rid, ref, cost, bill=bool(started))
 
-    async def orphans(self) -> dict[str, Any]:
-        """This install's sandboxes that no live run owns are ended; another install's are listed, never
-        touched (Fable 22). Recorded on the Modal runner for the notice."""
+    async def orphans(self, is_live: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        """This install's sandboxes that no live run or notebook session owns are ended (tagged `run` or
+        `session`); another install's are listed, never touched (Fable 22). Recorded on the Modal runner."""
         if _modal_token() is None:
             return {"checked": False, "terminated": [], "others": []}
         install = base.install_id(self.drv.home)
-        with self.drv.rt.db.read() as c:
-            live = {r[0] for r in c.execute("SELECT id FROM impl_runs WHERE runner_id = ? AND status IN ('queued','provisioning','running')", (MODAL_ID,))}  # fmt: skip
+        if is_live is None:
+            with self.drv.rt.db.read() as c:
+                live = live_handles(c, MODAL_ID)
+            is_live = live.__contains__
         done: list[dict[str, Any]] = []
         others: list[dict[str, Any]] = []
         try:
@@ -1227,11 +1283,14 @@ class ModalBackend:
                 if sb.returncode is not None:
                     continue
                 if sb.tags.get("paperpath") == install:
-                    if sb.tags.get("run") not in live:
+                    owner = sb.tags.get("run") or sb.tags.get("session") or ""
+                    if not is_live(owner):
                         await self.call(cl.terminate, sb.id)
-                        done.append({"id": sb.id, "name": sb.tags.get("run") or sb.id})
+                        done.append({"id": sb.id, "name": owner or sb.id})
                 elif "paperpath" in sb.tags:
-                    others.append({"id": sb.id, "name": sb.tags.get("run") or sb.id})
+                    others.append(
+                        {"id": sb.id, "name": sb.tags.get("run") or sb.tags.get("session") or sb.id}
+                    )
         except (modal_client.ModalError, RunnerError) as e:
             return {"checked": False, "error": str(e), "terminated": done, "others": others}
         res = {"checked": True, "terminated": done, "others": others, "at": _now()}
