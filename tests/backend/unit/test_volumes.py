@@ -183,3 +183,18 @@ def test_bad_attachments_are_refused(c, home):
             "INSERT INTO volume_attachments(id, volume_id, mount_name, mode, version_in, created_at) VALUES ('va-x',?,'m','ro',1,'x')",
             (v["id"],),
         )
+
+
+def test_a_hostile_listing_from_a_host_is_dropped(tmp_path):
+    from paperpath.services import volume_sync as vs
+
+    for bad in ("../x", "/etc/passwd", "a/../../b", "a\nb", "", "./a", "a\\b", None, 3):
+        assert vs.safe_rel(bad) is None, bad
+    assert vs.safe_rel("ckpt/epoch1.pt") == "ckpt/epoch1.pt"
+    root = tmp_path / "staging"
+    (root / "d").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (root / "d" / "up").symlink_to(tmp_path / "outside")
+    with pytest.raises(vol.VolumeError):
+        vs.inside(root, "d/up/x")  # through a link: still refused
+    assert vs.inside(root, "d/f") == (root / "d" / "f").resolve()

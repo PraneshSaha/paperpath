@@ -122,7 +122,10 @@ def test_local_volumes_rw_ro_versions_continue_and_keep_outputs(client, world, s
     assert names == ["ckpts", "data"]
 
 
-def test_runners_without_volumes_yet_refuse_an_attached_volume(client, world):
+def test_runners_without_volumes_yet_refuse_an_attached_volume(client, world, monkeypatch):
+    from paperpath.services import volume_sync
+
+    monkeypatch.setattr(volume_sync, "SUPPORTED", ())  # as RunPod and Modal are until their steps
     eid = _new(client, world)
     client.put(f"/api/experiments/{eid}/file", json={"path": "requirements.txt", "text": ""})
     install(client, client.get(f"/api/experiments/{eid}").json()["env"]["hash"])
@@ -131,7 +134,7 @@ def test_runners_without_volumes_yet_refuse_an_attached_volume(client, world):
     rid = client.post("/api/runners/ssh", json={"name": "box", "host": "example.invalid", "user": "u"}).json()
     client.patch(f"/api/experiments/{eid}", json={"runner_id": rid.get("id") or rid.get("runner_id")})
     r = client.post(f"/api/experiments/{eid}/run")
-    assert r.status_code == 409 and "this Mac" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "gets volumes next" in r.json()["detail"], r.text
     assert (
         client.get(f"/api/volumes/{v['id']}").json()["last_used"] is None
     )  # the refused run attached nothing

@@ -151,3 +151,29 @@ def test_run_cells_batches_reattach_lost_and_stop(app_client, settings):
         assert c2.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
         assert wait(lambda: nb(c2, e, rel)["kernel"] is None, 30)
         assert not wait(lambda: supervisor_pids(settings, sid2), 5)
+
+
+def test_a_kernel_attaches_volumes_and_keeps_what_it_wrote(app_client, settings):
+    """M9c-1: a notebook kernel on this Mac gets the experiment's volumes like a run; Stop makes the
+    read-write clone the next version, and a second kernel can't write the same volume meanwhile."""
+    from paperpath.services import volumes as vol
+
+    c = app_client
+    src = "import os, pathlib\np = pathlib.Path(os.environ['PP_VOL_NBVOL'])\n(p / 'w.txt').write_text('from the kernel')\nprint(sorted(x.name for x in p.iterdir()))"
+    e, rel, ids = setup_nb(c, settings, [src])
+    v = c.post("/api/volumes", json={"name": "nbvol"}).json()
+    (vol.version_dir(settings.home, v["id"], 1) / "seed.txt").write_text("s")
+    c.put(f"/api/experiments/{e}/volumes", json={"volumes": [{"volume_id": v["id"], "mode": "rw"}]})
+    assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
+    assert kernel_is(c, e, rel, "idle")
+    c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[0]]})
+    out = wait(lambda: (t := text(nb(c, e, rel)["cells"][0])) and "w.txt" in t and t)
+    assert out and "seed.txt" in out
+    other = c.post(f"/api/experiments/{e}/notebooks", json={"name": "other"}).json()["path"]
+    r = c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": other})
+    assert r.status_code == 409 and "being written" in r.json()["detail"]
+    c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel})
+    assert wait(lambda: c.get(f"/api/volumes/{v['id']}").json()["latest"] == 2, 30)
+    v2 = vol.version_dir(settings.home, v["id"], 2)
+    assert (v2 / "w.txt").read_text() == "from the kernel" and (v2 / "seed.txt").is_file()
+    assert not (vol.version_dir(settings.home, v["id"], 1) / "w.txt").exists()

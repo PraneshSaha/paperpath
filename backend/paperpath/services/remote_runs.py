@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.runners import base, envs, machines, modal_client, proc, remote, runpod
-from paperpath.services import impl, secrets
+from paperpath.services import impl, secrets, volume_sync, volumes
 
 log = logging.getLogger(__name__)
 
@@ -1314,6 +1314,9 @@ class Remote:
     def __init__(self, mgr: impl.Manager) -> None:
         self.mgr = mgr
         self.stops: dict[str, asyncio.Event] = {}
+        from paperpath.services.volume_sync import VolumeSync
+
+        self.vols = VolumeSync(self)  # volumes on detached runners (M9c-1)
         self.backends: dict[str, Any] = {
             "local": LocalBackend(),
             "ssh": SshBackend(self),
@@ -1362,6 +1365,9 @@ class Remote:
                 raise asyncio.CancelledError
             await be.install(rid, t, spec)
             env = {**spec.env, **await be.env(t, spec)}
+            if be.kind in volume_sync.SUPPORTED:  # the attached volumes, on the host (M9c-1 §c.3)
+                ref["vol_python"] = volume_sync.python_for(t, spec.env_hash)
+                env.update(await self.vols.attach(t, rid, runner["id"]))
             if spec.dataset:
                 (rdir / "dataset.json").write_text(json.dumps(await be.push_dataset(t, rid, spec.dataset)))
             if spec.entry and not (rdir / spec.entry).exists():
@@ -1386,6 +1392,7 @@ class Remote:
             remote.RemoteError,
             runpod.RunPodError,
             impl.ImplError,
+            volumes.VolumeError,
             OSError,
             ValueError,
         ) as e:
@@ -1452,6 +1459,8 @@ class Remote:
                 for ln in lines:
                     self.mgr._line(rid, "run_id", ln)
             offset = p.size
+            if ref.get("vol_python") and p.state is None:  # settled files home every SYNC_S (M9c-1)
+                await self.vols.due(t, ref["vol_python"], rid, loop.time())
             if run["kind"] == "train" and loop.time() - last_tb > TB_SYNC_S:
                 last_tb = loop.time()
                 await self._pull_tb(be, t, rid, run)
@@ -1504,6 +1513,8 @@ class Remote:
             ):  # an experiment's outputs/ (the owner hook keeps up to 200 MB of them)
                 with contextlib.suppress(remote.RemoteError, OSError):
                     await be.pull(t, rid, "outputs/", self.home / "runs" / rid / "outputs", max_mb=200)
+        if ref.get("vol_python") and not state.get("missing"):  # each read-write volume's run-end version
+            await self.vols.final(t, ref["vol_python"], rid)
         if state.get("missing"):
             note = note or f"The run's folder is gone from {t.host}."
         if note:
@@ -1548,6 +1559,10 @@ class Remote:
         with db.read() as c:
             row = c.execute("SELECT runner_id, kind FROM impl_runs WHERE id = ?", (rid,)).fetchone()
             rkind = c.execute("SELECT kind FROM runners WHERE id = ?", (row[0],)).fetchone() if row else None
+        try:  # volumes that never came back (the run ended during setup, or its folder is gone)
+            await self.vols.leftover(rid)
+        except Exception:
+            log.warning("run %s: releasing volumes failed", rid, exc_info=True)
         await self.mgr.owner_finished(owner, rid, kind or (row[1] if row else None), r, rep)
         if rkind:
             await self.backend(rkind[0]).release(rid)

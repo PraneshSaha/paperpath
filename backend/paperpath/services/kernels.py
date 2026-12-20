@@ -35,6 +35,7 @@ from paperpath.runners import envs
 from paperpath.runners.proc import scrubbed_env
 from paperpath.services import experiments as ex
 from paperpath.services import notebooks as nbs
+from paperpath.services import volumes
 
 log = logging.getLogger(__name__)
 
@@ -203,12 +204,19 @@ class Kernels:
                 )
             except sqlite3.IntegrityError:
                 raise KernelError("A kernel is already running for this notebook.", 409) from None
+            try:  # the experiment's volumes, as for its runs (M9c-1)
+                atts = volumes.attach(c, home, session_id=sid, eid=eid)
+            except volumes.VolumeError as e:
+                raise KernelError(str(e), e.status) from None
         try:
-            await asyncio.to_thread(self._spawn, eid, sid, env["hash"])
+            venv = await asyncio.to_thread(volumes.prepare_local, home, sid, atts) if atts else {}
+            await asyncio.to_thread(self._spawn, eid, sid, env["hash"], venv)
         except Exception as e:
             async with self.rt.db.write() as c:
                 c.execute("UPDATE notebook_sessions SET status = 'ended', end_reason = 'failed', ended_at = ? WHERE id = ?",
                           (_now(), sid))  # fmt: skip
+            with contextlib.suppress(Exception):
+                await volumes.release_local(self.rt.db, home, sid)
             raise KernelError(f"The kernel couldn't start ({type(e).__name__}).", 500) from None
         self._follow(sid, eid, notebook)
         if run_all:
@@ -218,13 +226,13 @@ class Kernels:
         self._publish(eid, notebook, {"id": sid, "status": "starting", "runner": "This Mac", "kind": "local"})
         return {"id": sid}
 
-    def _spawn(self, eid: str, sid: str, h: str) -> None:
+    def _spawn(self, eid: str, sid: str, h: str, extra_env: dict[str, str] | None = None) -> None:
         k = kdir(self.home, eid, sid)
         k.mkdir(parents=True)
         for f in ("_pp_kernel.py", "_pp_kcli.py"):
             shutil.copy2(_SRC / f, k / f)
         cfg = {"cwd": str(ex.folder(self.home, eid)), "idle_s": LOCAL_IDLE_S, "clock": "monotonic",
-               "heartbeat_s": HEARTBEAT_S, "env": {"PAPERPATH_SESSION": sid}}  # fmt: skip
+               "heartbeat_s": HEARTBEAT_S, "env": {"PAPERPATH_SESSION": sid, **(extra_env or {})}}  # fmt: skip
         (k / "config.json").write_text(json.dumps(cfg))
         env_dir = envs.env_dir(self.home, h)
         with (k / "supervisor.out").open("ab") as out:
@@ -457,6 +465,10 @@ class Kernels:
                     (f"je-{uuid.uuid4().hex[:12]}", eid, "session", "", sid, _now(), _now()),
                 )  # fmt: skip
         self.view.pop(sid, None)
+        try:  # a read-write volume's clone becomes its next version (M9c-1)
+            await volumes.release_local(self.rt.db, self.home, sid)
+        except Exception:
+            log.warning("notebook kernel %s: releasing volumes failed", sid, exc_info=True)
         log.info("notebook kernel %s ended: %s", sid, reason)
         self._publish(eid, notebook, None)
         self.rt.bus.publish("journal.changed", experiment_id=eid)

@@ -996,9 +996,13 @@ class Manager:
                 atts = volumes.attach(c, self.home, run_id=rid, eid=exp_id, continue_from=continue_from)
             except volumes.VolumeError as e:
                 raise ImplError(str(e), e.status) from None
-            if atts and be.detached:  # SSH, RunPod and Modal get volumes next (M9c-1, after Local)
+            from paperpath.services import volume_sync
+
+            if (
+                atts and be.detached and runner["kind"] not in volume_sync.SUPPORTED
+            ):  # RunPod, Modal: their steps
                 raise ImplError(
-                    "Volumes attach to runs on this Mac for now; detach them or run here. "
+                    "Volumes attach to runs on this Mac and SSH hosts for now; detach them or run there. "
                     f"{runner['name']} gets volumes next.",
                     409,
                 )

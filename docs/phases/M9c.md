@@ -34,7 +34,23 @@ the screens come with the UI step). As built:
   carries `volumes` and each run its attachments.
 - SSH, RunPod and Modal refuse an attached volume with a sentence until their step lands.
 - Quota: `PAPERPATH_VOLUME_QUOTA_GB` (40) warns at attach; a pref with the UI step.
-- Not yet: notebook sessions attaching (with SSH), the sync protocol, RunPod fixes, Modal, the screens.
+- Not yet: the sync protocol, RunPod fixes, Modal, the screens.
+
+**Step 2 (2026-12-20)**: SSH and local notebook kernels. As built:
+- `services/volume_sync.py` (`VolumeSync`, one per driver): the host keeps `volumes/<id>/cache/` (pushed
+  by `rsync -rt --delete` from the version here, skipped when `volume_caches` says it's there; a lock per
+  runner and volume) and a copy per run in `volwork/<run>/<id>/` (rw `cp -a --reflink=auto`, ro `cp -al`
+  made `a-w`; BSD hosts `cp -Rp`); `PP_VOL_*` = `{run}/../../volwork/…`, `runs/<run>/volumes/<name>` links
+  to it. A free-space check from `probe` before anything is sent.
+- Back: a helper run by the env's python lists regular files with the host's clock; files quiet for
+  `QUIET_S` (60 s; all at the end) come with `rsync -rt --files-from --partial-dir` into the local staging
+  clone; a second listing drops files that changed meanwhile; listed paths are validated (`safe_rel`,
+  `inside`). Every `SYNC_S` (600 s, env `PAPERPATH_VOLUME_SYNC_S`) from `follow`, and finally in `_end` —
+  Stop too — where staging mirrors the host (deletions) and becomes the run-end version (3 tries; a failure
+  says where the files still are and leaves the pre-run version as it was). The host's copies are then
+  moved aside and removed (validated literal path). `finish` releases whatever never came back.
+- Notebook kernels on this Mac attach the experiment's volumes in the session's insert transaction (one
+  writer still holds), get the clones' variables in the kernel env, and release at `_end`.
 
 ## c.0 What exists today (read from the code)
 - **Outputs**: the transfer skips files over 200 MB (`remote.py:568-569`, Modal `remote_runs.py:1165`), the
