@@ -89,6 +89,40 @@ def _path_card(c: Any, path_id: str) -> dict[str, Any]:
     }
 
 
+READING_LIMIT = 5
+
+
+def _reading(c: Any, limit: int = READING_LIMIT) -> list[dict[str, Any]]:
+    """Papers you've been reading, newest reader activity first: not finished, and not done or awaiting
+    review on any path. Each with its page, when it was last read, and its path node (the newest, unfinished
+    one) with that node's quiz status."""
+    done = ",".join("?" * len(qsvc.COMPLETE))
+    rows = c.execute(
+        "SELECT a.paper_id, MAX(a.ts) AS last, p.title, p.year, rp.last_page, "
+        "(SELECT f.page_count FROM paper_files f WHERE f.paper_id = a.paper_id ORDER BY (f.parse_status = 'missing'), f.created_at DESC LIMIT 1) "
+        "FROM activity_events a JOIN papers p ON p.id = a.paper_id LEFT JOIN reading_progress rp ON rp.paper_id = a.paper_id "
+        "WHERE a.kind = 'read' AND a.paper_id IS NOT NULL AND rp.finished_at IS NULL "
+        f"AND NOT EXISTS (SELECT 1 FROM path_nodes n WHERE n.paper_id = a.paper_id AND n.status IN ({done})) "
+        "GROUP BY a.paper_id ORDER BY last DESC LIMIT ?",
+        (*qsvc.COMPLETE, limit),
+    ).fetchall()
+    out = []
+    for pid, last, title, year, last_page, pages in rows:
+        node = c.execute(
+            "SELECT n.id FROM path_nodes n JOIN paths pa ON pa.id = n.path_id WHERE n.paper_id = ? AND pa.archived_at IS NULL "
+            "ORDER BY (pa.status = 'active') DESC, pa.updated_at DESC LIMIT 1",
+            (pid,),
+        ).fetchone()
+        # a quiz written ahead isn't "ready" while it waits for the paper's passes (M10a), as in Today's due list
+        q = qsvc.current_quiz(c, node[0]) if node and steps.quiz_lock(c, node[0]) is None else None
+        out.append({
+            "paper_id": pid, "node_id": node[0] if node else None, "title": title, "short": qsvc.short_title(title),
+            "year": year, "page": (last_page or 0) + 1 if last_page is not None else None, "pages": pages,
+            "last_read_at": last, "quiz": q["status"] if q else None,
+        })  # fmt: skip
+    return out
+
+
 @router.get("/today")
 async def today(db: DB) -> dict[str, Any]:
     async with db.write() as c:
@@ -134,10 +168,12 @@ async def today(db: DB) -> dict[str, Any]:
             )
         ]
         due = fsrs.count_due(c)
+        reading = _reading(c)
     return {
         **s,
         "heatmap": h,
         "path": current,
+        "reading": reading,
         "other_paths": others,
         "due": {"review": due, "quizzes": quizzes, "retakes": retakes},
         "research": rd,

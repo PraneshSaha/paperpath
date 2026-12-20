@@ -8,7 +8,8 @@ import { UpdateBanner } from "../components/update-banner";
 import { useFocusMode } from "../lib/focusMode";
 import { Pill } from "../components/ui/pill";
 import { get, type Provider } from "../lib/api";
-import { habit, localDay, reminderDue, useReviewCount, useToday } from "../lib/learn";
+import { dayLabel } from "../lib/journal";
+import { habit, localDay, nowReading, readingSub, reminderDue, useReviewCount, useToday } from "../lib/learn";
 import { eventStream, type SseStatus } from "../lib/sse";
 import { cn } from "../lib/utils";
 
@@ -52,34 +53,43 @@ function ProviderBadge() {
   );
 }
 
-/** "Now reading": the current path's open paper, from Today's data. */
-function NowReading({ on }: { on: boolean }) {
-  const t = useToday();
-  const n = t.data?.path?.now;
-  if (!n)
+/** "Now reading": papers read lately, newest first, finished ones left out; with none, the current path's
+ *  next paper. */
+function NowReading({ path }: { path: string }) {
+  const list = nowReading(useToday().data);
+  if (!list.length)
     return (
       <span className="flex items-center gap-2.5 px-2.5 py-[7px] text-[13px] text-muted max-[760px]:hidden">
         <BookOpen size={16} strokeWidth={1.6} /> Nothing yet
       </span>
     );
-  const sub = n.quiz?.status === "ready" ? "quiz ready" : n.page && n.pages ? `p.${n.page} of ${n.pages}` : "start reading";
   return (
-    <Link
-      to="/read/$paperId"
-      params={{ paperId: String(n.paper_id) }}
-      search={{ node: n.id }}
-      data-testid="now-reading"
-      className={cn(
-        "flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-muted no-underline hover:bg-surface-2 hover:text-fg max-[760px]:hidden",
-        on && "bg-accent-weak text-accent",
-      )}
-    >
-      <BookOpen size={16} strokeWidth={1.6} className="shrink-0" />
-      <span className="flex min-w-0 flex-col leading-tight">
-        <b className="truncate text-[13px] text-fg">{n.short}</b>
-        <small className="text-[11px] text-muted">{sub}</small>
-      </span>
-    </Link>
+    <div className="flex flex-col gap-0.5 max-[760px]:hidden" data-testid="now-reading-list">
+      {list.map((n) => {
+        const on = path === `/read/${n.paper_id}`;
+        return (
+          <Link
+            key={n.paper_id}
+            to="/read/$paperId"
+            params={{ paperId: String(n.paper_id) }}
+            search={n.node_id ? { node: n.node_id } : {}}
+            title={n.title}
+            data-testid="now-reading"
+            aria-current={on ? "page" : undefined}
+            className={cn(
+              "flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-muted no-underline hover:bg-surface-2 hover:text-fg",
+              on && "bg-accent-weak text-accent",
+            )}
+          >
+            <BookOpen size={16} strokeWidth={1.6} className="shrink-0" />
+            <span className="flex min-w-0 flex-col leading-tight">
+              <b className={cn("truncate text-[13px]", on ? "text-accent" : "text-fg")}>{n.short}</b>
+              <small className="text-[11px] text-muted">{readingSub(n, dayLabel)}</small>
+            </span>
+          </Link>
+        );
+      })}
+    </div>
   );
 }
 
@@ -169,7 +179,7 @@ export function Shell() {
         ))}
         <div className="mx-1.5 my-2.5 h-px bg-line max-[760px]:hidden" />
         <span className="label px-2.5 max-[760px]:hidden">Now reading</span>
-        <NowReading on={path.startsWith("/read/")} />
+        <NowReading path={path} />
         <div className="mt-auto flex flex-col items-start gap-1.5 p-2.5 text-xs text-muted max-[760px]:hidden">
           <ProviderBadge />
           <LiveDot />

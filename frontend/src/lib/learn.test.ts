@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heatColumns, localDay, reminderDue, ringDash, sparkPath, type HeatDay } from "./learn";
+import { heatColumns, localDay, nowReading, readingSub, reminderDue, ringDash, sparkPath, type HeatDay, type ReadingPaper } from "./learn";
 
 describe("ringDash", () => {
   it("fills in proportion and caps at a full circle", () => {
@@ -62,5 +62,31 @@ describe("reminderDue", () => {
     expect(reminderDue(s, at(21), true, null)).toBe(false);
     expect(reminderDue(s, at(22), false, "2026-03-04")).toBe(false);
     expect(reminderDue({ ...s, reminder_enabled: false }, at(22), false, null)).toBe(false);
+  });
+});
+
+describe("now reading", () => {
+  const paper = (id: number, over: Partial<ReadingPaper> = {}): ReadingPaper => ({
+    paper_id: id, node_id: null, title: `Paper ${id}`, short: `P${id}`, year: 2020, page: 3, pages: 13,
+    last_read_at: "2026-12-20T05:00:00+00:00", quiz: null, ...over,
+  }); // prettier-ignore
+  const day = () => "Today";
+
+  it("lists what was read, and falls back to the path's next paper only when nothing was", () => {
+    const now = { id: "n1", paper_id: 9, status: "available", spine: true, title: "Nine", short: "N", year: 2021,
+                  page: null, pages: 20, notes: 0, threads: 0, quiz: null }; // prettier-ignore
+    const path = { id: "p", title: "t", done: 0, total: 1, spine: [], now, up_next: null, concepts: { mastered: 0, total: 0 } };
+    expect(nowReading({ reading: [paper(1), paper(2)], path }).map((r) => r.paper_id)).toEqual([1, 2]);
+    expect(nowReading({ reading: [], path }).map((r) => [r.paper_id, r.node_id])).toEqual([[9, "n1"]]);
+    expect(nowReading({ reading: [], path: null })).toEqual([]);
+    expect(nowReading(undefined)).toEqual([]);
+  });
+
+  it("says where you are, a waiting quiz first", () => {
+    expect(readingSub(paper(1), day)).toMatch(/p\.3 of 13.*today/);
+    expect(readingSub(paper(1, { quiz: "ready" }), day)).toBe("quiz ready");
+    expect(readingSub(paper(1, { page: null }), day)).toBe("start reading");
+    expect(readingSub(paper(1, { last_read_at: null }), day)).not.toContain("·");
+    expect(readingSub(paper(1), () => "13 Dec")).toBe("p.3 of 13 · 13 Dec");
   });
 });

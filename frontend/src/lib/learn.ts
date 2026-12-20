@@ -188,6 +188,18 @@ export interface TodayPath {
   up_next: string | null;
   concepts: { mastered: number; total: number };
 }
+/** A paper you've been reading (Now reading in the sidebar), newest activity first. */
+export interface ReadingPaper {
+  paper_id: number;
+  node_id: string | null;
+  title: string;
+  short: string;
+  year: number | null;
+  page: number | null;
+  pages: number | null;
+  last_read_at: string | null;
+  quiz: QuizStatus | null;
+}
 export interface Today {
   day: string;
   points: number;
@@ -200,6 +212,7 @@ export interface Today {
   streak: Streak;
   heatmap: Heatmap;
   path: TodayPath | null;
+  reading: ReadingPaper[];
   other_paths: { id: string; title: string; status: string; done: number; total: number }[];
   due: {
     review: number;
@@ -314,4 +327,21 @@ export function reminderDue(s: Pick<HabitSettings, "reminder_enabled" | "reminde
 
 export function localDay(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The sidebar's Now reading list: papers read lately; with none, the current path's next paper. */
+export function nowReading(t: Pick<Today, "reading" | "path"> | undefined): ReadingPaper[] {
+  if (!t) return [];
+  if (t.reading?.length) return t.reading;
+  const n = t.path?.now;
+  if (!n) return [];
+  return [{ paper_id: n.paper_id, node_id: n.id, title: n.title, short: n.short, year: n.year, page: n.page,
+            pages: n.pages, last_read_at: null, quiz: n.quiz?.status ?? null }]; // prettier-ignore
+}
+
+/** A row's second line: "quiz ready", "p.3 of 13 · today", or "start reading". */
+export function readingSub(r: ReadingPaper, day: (iso: string) => string): string {
+  if (r.quiz === "ready") return "quiz ready";
+  if (r.page && r.pages) return `p.${r.page} of ${r.pages}` + (r.last_read_at ? ` · ${day(r.last_read_at).replace(/^(Today|Yesterday)$/, (w) => w.toLowerCase())}` : "");
+  return "start reading";
 }
