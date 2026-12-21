@@ -588,8 +588,28 @@ def answer_text(responses: list[Any]) -> str:
     and only that last line was kept.) This is also what the learner watched stream."""
     from pydantic_ai.messages import TextPart
 
-    pieces = ("".join(p.content for p in m.parts if isinstance(p, TextPart)).strip() for m in responses)
-    return "\n\n".join(p for p in pieces if p)
+    kept: list[str] = []
+    for m in responses:
+        piece = "".join(p.content for p in m.parts if isinstance(p, TextPart)).strip()
+        if not piece:
+            continue
+        # Seen live (deepseek-flash): the answer, a cite_reading call, then the same answer written again.
+        # A piece that repeats an earlier one replaces it in place, so the answer shows once (its last draft).
+        same = next((i for i, k in enumerate(kept) if _repeats(k, piece)), None)
+        if same is None:
+            kept.append(piece)
+        else:
+            kept[same] = piece
+    return "\n\n".join(kept)
+
+
+def _repeats(a: str, b: str) -> bool:
+    """Whether b is a redraft of a: near-identical text of similar length (not a short follow-up line)."""
+    from difflib import SequenceMatcher
+
+    if min(len(a), len(b)) < 40 or min(len(a), len(b)) < 0.7 * max(len(a), len(b)):
+        return False
+    return SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.8
 
 
 def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
