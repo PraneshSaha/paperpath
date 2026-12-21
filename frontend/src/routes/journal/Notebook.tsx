@@ -1,20 +1,23 @@
 /** A notebook on its own page (docs/phases/M9b.md §9b.5): one editor for the cell you're in, the others as
  * highlighted text; Markdown cells rendered by the app's Markdown; outputs as the server made them safe.
  * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
- * A kernel runs cells on this Mac (M9b-1b) or an SSH host (M9b-2b); it outlives the page and PaperPath, and
- * is followed again. A host's kernel works on a copy of the folder: Push files / Pull outputs. */
+ * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b) or a RunPod pod (M9b-2c, confirmed in the
+ * paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
+ * works on a copy of the folder: Push files / Pull outputs. */
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
+import { PaidConfirmDrawer, usableRunners } from "../../components/impl/RunnerPicker";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText } from "../../components/ui/field";
 import { QueryState } from "../../components/ui/state";
+import type { PaidConfirm } from "../../lib/impl";
 import { journal } from "../../lib/journal";
 import {
   moveTarget,
@@ -30,7 +33,7 @@ import {
   type NotebookView,
   type Output,
 } from "../../lib/notebooks";
-import { useRunners, type Runner } from "../../lib/runners";
+import { money, useRunners, type Runner } from "../../lib/runners";
 import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 
@@ -100,6 +103,19 @@ function OutputView({ o }: { o: Output }) {
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, "0")}`;
 const hhmm = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 const limit = (s: number) => (s >= 3600 ? `${Math.round(s / 360) / 10} h` : `${Math.round(s / 60)} min`);
+const hm = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.max(0, Math.floor(s / 60))}m`);
+const KINDS = new Set(["local", "ssh", "runpod"]); // where a kernel can run (Modal sessions come in M9b-3)
+
+/** A ticking clock (ms), for what a paid kernel has cost so far and how long it has left. */
+function useNow(on: boolean, every = 15000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    const t = window.setInterval(() => setNow(Date.now()), every);
+    return () => window.clearInterval(t);
+  }, [on, every]);
+  return now;
+}
 
 /** Seconds left before the idle stop, counting down between server updates. */
 function useIdleLeft(k: KernelView | null): number | null {
@@ -217,7 +233,8 @@ export function NotebookPage() {
     onError: (e) => toast(e instanceof Error ? e.message : "That didn't work."),
   });
   const start = useMutation({
-    mutationFn: (runAll: boolean) => send(flush()).then(() => notebooks.start(expId, path, runAll, chosen?.id ?? "local")),
+    mutationFn: ({ runAll, confirm }: { runAll: boolean; confirm?: PaidConfirm }) =>
+      send(flush()).then(() => notebooks.start(expId, path, runAll, chosen?.id ?? "local", confirm)),
     onSuccess: () => {
       setPicking(null);
       void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
@@ -265,10 +282,12 @@ export function NotebookPage() {
   const idleLeft = useIdleLeft(kernel);
   const title = exp.data?.title ?? "Experiment";
   const env = exp.data?.nb_env.state ?? null;
-  // where a kernel can run now: this Mac and SSH hosts (RunPod and Modal sessions come later)
-  const machines = (rs.data?.runners ?? []).filter((r) => !r.is_archived && (r.kind === "local" || r.kind === "ssh"));
+  // where a kernel can run now: this Mac, SSH hosts and RunPod (once its key is saved)
+  const machines = usableRunners(rs.data?.runners).filter((r) => KINDS.has(r.kind));
   const chosen: Runner | undefined = machines.find((r) => r.id === (machine ?? kernel?.runner_id)) ?? machines.find((r) => r.kind === "local");
   const remote = chosen?.kind === "ssh";
+  const paid = chosen?.kind === "runpod";
+  const choice = <MachineChoice machines={machines} chosen={chosen} onPick={setMachine} />;
   return (
     <div className="wrap" data-testid="notebook-page">
       <div className="flex flex-col gap-1.5">
@@ -308,7 +327,8 @@ export function NotebookPage() {
             <Callout tone="info">
               <span className="flex flex-wrap items-center justify-between gap-2.5">
                 <span>
-                  No cell has run for a while. The kernel stops in <b className="tabular-nums">{mmss(idleLeft)}</b> (idle limit {limit(kernel.idle_limit_s)}).
+                  No cell has run for a while. The {kernel.paid ? "pod" : "kernel"} stops in <b className="tabular-nums">{mmss(idleLeft)}</b> (idle limit {limit(kernel.idle_limit_s)})
+                  {kernel.kind === "local" ? "." : " and outputs/ is pulled first."}
                 </span>
                 <Button size="sm" variant="primary" onClick={() => op.mutate("keepalive")} data-testid="nb-keepalive">
                   Keep alive
@@ -343,6 +363,7 @@ export function NotebookPage() {
               <span>
                 <b>{kernel.end_reason === "crashed" ? "The kernel stopped unexpectedly." : "The kernel was lost."}</b> It stopped outside PaperPath
                 {kernel.ended_at ? ` (${hhmm(kernel.ended_at)})` : ""}. Its variables are gone; the outputs below are from it.
+                {kernel.paid && kernel.cost != null ? ` Billing stopped when the pod ended: ${money(kernel.cost)}.` : ""}
               </span>
             </Callout>
           </div>
@@ -387,8 +408,29 @@ export function NotebookPage() {
           </Button>
         </div>
       </QueryState>
+      {picking !== null && paid && chosen && (
+        <PaidConfirmDrawer
+          owner={{ kind: "experiment", id: expId }}
+          provider="runpod"
+          session
+          title={`${path} · notebook session`}
+          description={picking.runAll ? "Start a new kernel on a RunPod pod, then run every cell in order" : "A pod is rented for this kernel and terminated when it stops."}
+          busy={start.isPending}
+          onClose={() => setPicking(null)}
+          onConfirm={(c) => start.mutate({ runAll: picking.runAll, confirm: c })}
+          lead={choice}
+        >
+          <p className="m-0 text-[13px] text-muted" data-testid="nb-paid-files">
+            The experiment folder (minus runs/ and outputs/) is copied to the pod. Push files sends later changes; outputs/ comes back when you stop or press Pull outputs.
+          </p>
+          <p className="m-0 text-[13px] text-muted">
+            Environment: requirements.txt plus ipykernel (added for notebooks), installed on the pod as it starts (about a minute, billed). It's a separate env from your runs'.
+          </p>
+          <ErrorText error={start.error} />
+        </PaidConfirmDrawer>
+      )}
       <Drawer
-        open={picking !== null}
+        open={picking !== null && !paid}
         onOpenChange={(o) => !o && setPicking(null)}
         title={`${path} · notebook session`}
         description={picking?.runAll ? "Start a new kernel, then run every cell in order" : "Start a kernel"}
@@ -398,31 +440,19 @@ export function NotebookPage() {
             <Button variant="ghost" onClick={() => setPicking(null)}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => start.mutate(!!picking?.runAll)} disabled={start.isPending || (!remote && env?.status !== "ready")} data-testid="nb-start">
+            <Button variant="primary" onClick={() => start.mutate({ runAll: !!picking?.runAll })} disabled={start.isPending || (!remote && env?.status !== "ready")} data-testid="nb-start">
               {start.isPending ? "Starting…" : picking?.runAll ? "Start and run all" : "Start kernel"}
             </Button>
           </div>
         }
       >
         <div className="flex flex-col gap-3" data-testid="nb-start-drawer">
-          <fieldset className="flex flex-col gap-1.5">
-            <legend className="mb-1 text-[12px] font-semibold tracking-wide text-muted uppercase">Where it runs</legend>
-            <div className="runnerseg" role="group" aria-label="Machine" data-testid="nb-machines">
-              {machines.map((r) => (
-                <button key={r.id} type="button" aria-pressed={r.id === chosen?.id} onClick={() => setMachine(r.id)} data-testid={`nb-machine-${r.kind}`}>
-                  <b>{r.kind === "local" ? "This Mac" : `${r.name} (SSH)`}</b>
-                  <small>{r.kind === "local" ? "free · runs in the experiment folder" : "free · your machine"}</small>
-                </button>
-              ))}
-            </div>
-            <span className="text-[12px] text-muted">RunPod and Modal kernels come next.</span>
-          </fieldset>
+          {choice}
           <Callout tone="info">
             {remote
               ? `Free (your machine). The folder (minus runs/ and outputs/) is copied there; Push files sends later changes, and outputs/ comes back when you stop or press Pull outputs. Stops after ${limit(kernel?.idle_limit_s ?? 7200)} idle, 12 h at most.`
               : `Runs in the experiment folder itself: what the notebook writes lands there. Stops after ${limit(kernel?.idle_limit_s ?? 7200)} idle.`}
           </Callout>
-          <p className="m-0 text-[13px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back.</p>
           {remote ? (
             <p className="m-0 text-[13px] text-muted">
               Environment: requirements.txt plus ipykernel (added for notebooks), installed on {chosen?.name} the first time (about a minute). It's a separate env from your runs', so runs aren't affected.
@@ -464,11 +494,7 @@ function KernelBar({
         <i aria-hidden="true" />
         {KPILL[s]}
       </span>
-      {k && (
-        <span className="costline" data-testid="nb-machine">
-          {k.runner} · free{s === "starting" && k.step ? ` · ${k.step}` : ""}
-        </span>
-      )}
+      {k && <MachineLine k={k} />}
       <span className="flex-1" />
       {!live && (
         <Button size="sm" variant={s === "lost" ? "default" : "primary"} onClick={() => onPick(false)} data-testid="nb-pick">
@@ -510,6 +536,51 @@ function KernelBar({
         </>
       )}
     </div>
+  );
+}
+
+/** Where the kernel runs, and for a paid one what it costs: "RunPod · RTX A4000 · $0.29 so far · 3h 20m left ·
+ * stops after 30 min idle" (counted here from the rate, between server updates). */
+function MachineLine({ k }: { k: KernelView }) {
+  const live = LIVE.has(k.status);
+  const now = useNow(live && !!k.paid);
+  const step = k.status === "starting" && k.step ? ` · ${k.step}` : "";
+  if (!k.paid) return <span className="costline" data-testid="nb-machine">{`${k.runner} · free${step}`}</span>;
+  const since = k.billing_since ? Date.parse(k.billing_since) : null;
+  const cost = k.price_per_hr && since ? (k.price_per_hr * Math.max(0, now - since)) / 3.6e6 : null;
+  const left = k.deadline_at ? (Date.parse(k.deadline_at) - now) / 1000 : null;
+  return (
+    <span className="costline" data-testid="nb-machine">
+      {k.runner}
+      {k.machine ? ` · ${k.machine}` : ""}
+      {live && cost != null && (
+        <>
+          {" · "}
+          <b data-testid="nb-cost">{money(cost)}</b> so far
+        </>
+      )}
+      {live && left != null && left > 0 && k.status !== "starting" ? ` · ${hm(left)} left` : ""}
+      {live && k.status !== "starting" ? ` · stops after ${limit(k.idle_limit_s)} idle` : ""}
+      {step}
+    </span>
+  );
+}
+
+/** "Where it runs": this Mac, SSH hosts, RunPod (paid: the drawer becomes the cost confirmation). */
+function MachineChoice({ machines, chosen, onPick }: { machines: Runner[]; chosen: Runner | undefined; onPick: (id: string) => void }) {
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1 text-[12px] font-semibold tracking-wide text-muted uppercase">Where it runs</legend>
+      <div className="runnerseg" role="group" aria-label="Machine" data-testid="nb-machines">
+        {machines.map((r) => (
+          <button key={r.id} type="button" aria-pressed={r.id === chosen?.id} onClick={() => onPick(r.id)} data-testid={`nb-machine-${r.kind}`}>
+            <b>{r.kind === "local" ? "This Mac" : r.kind === "ssh" ? `${r.name} (SSH)` : r.name}</b>
+            <small>{r.kind === "local" ? "free · runs in the experiment folder" : r.kind === "ssh" ? "free · your machine" : "paid · billed per second"}</small>
+          </button>
+        ))}
+      </div>
+      <span className="text-[12px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back. Modal kernels come next.</span>
+    </fieldset>
   );
 }
 

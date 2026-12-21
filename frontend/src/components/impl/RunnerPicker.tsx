@@ -4,7 +4,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Server } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Level, PaidConfirm, Run } from "../../lib/impl";
 import {
   isPaid,
@@ -19,6 +19,7 @@ import {
   type PaidEstimate,
   type Provider,
   type Runner,
+  type SessionLimits,
 } from "../../lib/runners";
 import { MachinePicker } from "./MachinePicker";
 import { Button } from "../ui/button";
@@ -152,15 +153,22 @@ const longDate = (iso?: string) => (iso ? new Date(iso + "T00:00:00").toLocaleDa
  * exercise level or an experiment. The shared MachinePicker (preset from the experiment, else Compute's
  * defaults), then the rate, the longest run (or when the per-run limit stops it), the most it can cost, the
  * per-run limit, this month, and what closing PaperPath does. Estimating never saves; for an experiment, the
- * machine shown is saved when you press Start. The server re-prices the machine when the run starts. */
+ * machine shown is saved when you press Start. The server re-prices the machine when the run starts.
+ * `session` (M9b-2c, docs/phases/M9b.md §9b.3): a notebook kernel instead of a run: stop when idle, stop at
+ * the latest after (within what the per-run limit buys), "it bills while it's on", the worst case = rate ×
+ * deadline. `lead` goes above the machine (the notebook's "Where it runs"), `children` below the numbers. */
 export function PaidConfirmDrawer({
   owner,
   provider,
   title,
+  description,
   onClose,
   onConfirm,
   busy,
   continueFrom,
+  session = false,
+  lead,
+  children,
 }: {
   owner: Owner;
   provider: Provider;
@@ -170,22 +178,37 @@ export function PaidConfirmDrawer({
   busy: boolean;
   /** the volume a Continue from attaches read-write (M9c-1): counted in the estimate */
   continueFrom?: ContinueFrom | null;
+  description?: string;
+  session?: boolean;
+  lead?: ReactNode;
+  children?: ReactNode;
 }) {
-  const [opt, setOpt] = useState<{ machine?: Machine; budget?: number; keep_minutes?: number }>({});
+  type Opt = { machine?: Machine; budget?: number; keep_minutes?: number; session?: SessionLimits };
+  const [opt, setOpt] = useState<Opt>(session ? { session: { idle_minutes: 30, deadline_minutes: 240 } } : {});
   const cf = continueFrom ? { volume_id: continueFrom.volume_id, version: continueFrom.version } : undefined;
-  const est = useMutation({ mutationFn: (b: { machine?: Machine; budget?: number; keep_minutes?: number }) => runners.estimate(owner, provider, { ...b, continue_from: cf }) });
+  const est = useMutation({ mutationFn: (b: Opt) => runners.estimate(owner, provider, { ...b, continue_from: cf }) });
   const { mutate } = est;
   useEffect(() => {
     mutate(opt);
   }, [mutate, opt]);
   const e: PaidEstimate | undefined = est.data;
   const modal = provider === "modal";
+  // a deadline the per-run limit can't buy: step down to the longest one it can
+  const most = e?.session?.max_deadline_minutes;
+  useEffect(() => {
+    if (!opt.session || most == null || opt.session.deadline_minutes <= most) return;
+    const fit = DEADLINE_H.filter((h) => h * 60 <= most).pop();
+    if (fit) setOpt((o) => ({ ...o, session: { ...o.session!, deadline_minutes: fit * 60 } }));
+  }, [most, opt.session]);
+  const sess = opt.session;
   return (
     <Drawer
       open
       onOpenChange={(v) => !v && onClose()}
       title={title}
-      description={modal ? "A Modal sandbox runs it, billed per second, with a hard time limit Modal enforces." : "A pod is rented for this run and terminated when it ends."}
+      description={
+        description ?? (modal ? "A Modal sandbox runs it, billed per second, with a hard time limit Modal enforces." : "A pod is rented for this run and terminated when it ends.")
+      }
       footer={
         <Toolbar>
           <Button variant="ghost" onClick={onClose}>
@@ -194,15 +217,16 @@ export function PaidConfirmDrawer({
           <Button
             variant="primary"
             disabled={!e || !e.ok || busy || est.isPending}
-            onClick={() => e && onConfirm({ machine: e.machine, budget: e.budget, total: e.total, keep_minutes: opt.keep_minutes ?? 0 })}
+            onClick={() => e && onConfirm({ machine: e.machine, budget: e.budget, total: e.total, keep_minutes: opt.keep_minutes ?? 0, session: sess })}
             data-testid="paid-confirm"
           >
-            {e ? `Start · at most ${money(e.total)}` : "Start"}
+            {e ? (session ? `Start for at most ${money(e.total)}` : `Start · at most ${money(e.total)}`) : "Start"}
           </Button>
         </Toolbar>
       }
     >
       <div className="flex flex-col gap-3" data-testid="paid-estimate">
+        {lead}
         {est.isPending && !e && <p className="text-[13px] text-muted">{modal ? "Working out the cost…" : "Getting RunPod's current prices…"}</p>}
         <ErrorText error={est.error} />
         {e && (
@@ -213,7 +237,10 @@ export function PaidConfirmDrawer({
                 {e.machine_source === "defaults" && !opt.machine ? "Your Compute defaults. " : ""}A machine changed here is saved for this experiment when you press Start. Cancel leaves it as it was.
               </span>
             )}
-            {e.volumes && e.volumes.attached.length > 0 && <VolumesUpload plan={e.volumes} keep={opt.keep_minutes ?? 0} onKeep={(k) => setOpt({ ...opt, keep_minutes: k })} />}
+            {e.volumes && e.volumes.attached.length > 0 && (
+              <VolumesUpload plan={e.volumes} keep={opt.keep_minutes ?? 0} onKeep={session ? undefined : (k) => setOpt({ ...opt, keep_minutes: k })} />
+            )}
+            {sess && <SessionFields value={sess} most={e.session?.max_deadline_minutes ?? null} budget={e.budget} onChange={(v) => setOpt({ ...opt, session: v })} />}
             <Field label="Per-run limit (USD)" htmlFor="pc-budget" hint="The run is stopped before it costs more.">
               <input id="pc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="pc-budget" />
             </Field>
@@ -222,6 +249,13 @@ export function PaidConfirmDrawer({
               <dd className="tabular-nums">
                 {modal && e.rate_s != null ? `up to $${e.rate_s.toFixed(5)}/s · up to ${money(e.price_per_hr)}/hr` : `${money(e.price_per_hr)}/hr`} · {e.machine_name}
               </dd>
+              {session ? (
+                <>
+                  <dt>While it's on</dt>
+                  <dd data-testid="pc-bills">It bills while it's on, idle or not.</dd>
+                </>
+              ) : (
+                <>
               <dt>Longest run</dt>
               <dd data-testid="pc-longest">
                 {e.stops_after_minutes != null ? (
@@ -237,20 +271,28 @@ export function PaidConfirmDrawer({
                   `${minutes(e.run_minutes ?? e.max_minutes)}, plus about ${minutes(Math.max(15, e.setup_minutes ?? 15))} to start the pod and install packages${e.volumes?.attached.length ? ", upload the volumes and keep time for their final sync" : ""}`
                 )}
               </dd>
+                </>
+              )}
               <dt>At most</dt>
               <dd>
                 <strong data-testid="paid-total">{money(e.total)}</strong>
-                {modal ? " (the limits for the whole time; most runs cost less, and PaperPath records this worst case against your cap)" : " — the pod is stopped and terminated before it costs more"}
+                {session && sess
+                  ? ` (${minutes(sess.deadline_minutes)} × ${money(e.price_per_hr)}/hr), held against your monthly cap while it's on`
+                  : modal
+                    ? " (the limits for the whole time; most runs cost less, and PaperPath records this worst case against your cap)"
+                    : " — the pod is stopped and terminated before it costs more"}
               </dd>
               <dt>This month</dt>
-              <dd>
-                {money(e.month_spent)} of {money(e.monthly_cap)} on {PROVIDER_NAME[provider]}, counting what live runs could still cost
+              <dd data-testid="pc-month">
+                {money(e.month_spent)} of {money(e.monthly_cap)} on {PROVIDER_NAME[provider]}, {session ? "live runs and sessions included" : "counting what live runs could still cost"}
               </dd>
               <dt>If you close PaperPath</dt>
               <dd>
-                {modal
-                  ? "The run carries on; its result is collected next time you open PaperPath. You're charged at most to its time limit."
-                  : "The pod shuts itself down after 15 minutes without PaperPath checking on it, and never later than its deadline."}
+                {session
+                  ? "The kernel keeps running and is picked up when you're back. The pod ends itself 10 minutes after the kernel stops (idle limit or deadline), and never later than its deadline."
+                  : modal
+                    ? "The run carries on; its result is collected next time you open PaperPath. You're charged at most to its time limit."
+                    : "The pod shuts itself down after 15 minutes without PaperPath checking on it, and never later than its deadline."}
               </dd>
             </dl>
             {!e.ok && e.reason ? (
@@ -268,6 +310,7 @@ export function PaidConfirmDrawer({
             ) : (
               <Callout tone="info">Prices from RunPod's live catalogue just now; the pod's own price is checked when it's created.</Callout>
             )}
+            {children}
           </>
         )}
       </div>
@@ -275,9 +318,44 @@ export function PaidConfirmDrawer({
   );
 }
 
+const IDLE_MIN = [15, 30, 60, 120];
+const DEADLINE_H = [1, 2, 4, 8, 24];
+
+/** A notebook session's limits (§9b.3): stop when idle; stop at the latest after (the deadlines the per-run
+ * limit can buy). */
+function SessionFields({ value, most, budget, onChange }: { value: SessionLimits; most: number | null; budget: number; onChange: (v: SessionLimits) => void }) {
+  const hours = DEADLINE_H.filter((h) => most == null || h * 60 <= most || h * 60 === value.deadline_minutes);
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="pc-session">
+      <Field label="Stop when idle for" htmlFor="pc-idle" hint="No cell running and none sent.">
+        <select id="pc-idle" value={value.idle_minutes} onChange={(x) => onChange({ ...value, idle_minutes: Number(x.target.value) })} data-testid="pc-idle">
+          {IDLE_MIN.map((m) => (
+            <option key={m} value={m}>
+              {minutes(m)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field
+        label="Stop at the latest after"
+        htmlFor="pc-deadline"
+        hint={`Even if cells are running.${most != null ? ` Your per-run limit (${money(budget)}) allows up to ${minutes(most)} on this machine.` : ""}`}
+      >
+        <select id="pc-deadline" value={value.deadline_minutes} onChange={(x) => onChange({ ...value, deadline_minutes: Number(x.target.value) })} data-testid="pc-deadline">
+          {hours.map((h) => (
+            <option key={h} value={h * 60}>
+              {h} h
+            </option>
+          ))}
+        </select>
+      </Field>
+    </div>
+  );
+}
+
 /** The RunPod confirmation's volumes (docs/phases/M9c.md §c.3, §c.7): what's uploaded, roughly how long,
  * the final-sync reserve, and how long the pod waits to be collected if PaperPath is closed (billed). */
-function VolumesUpload({ plan, keep, onKeep }: { plan: import("../../lib/volumes").VolumePlan; keep: number; onKeep: (k: number) => void }) {
+function VolumesUpload({ plan, keep, onKeep }: { plan: import("../../lib/volumes").VolumePlan; keep: number; onKeep?: (k: number) => void }) {
   const rw = plan.attached.some((v) => v.mode === "rw");
   const [lo, hi] = plan.upload_minutes;
   return (
@@ -310,7 +388,7 @@ function VolumesUpload({ plan, keep, onKeep }: { plan: import("../../lib/volumes
       <span className="text-[12px] text-muted">
         RunPod pods have no disk of their own, so volumes are uploaded each run.{rw ? " Read-write changes come back every 10 minutes and when the run ends, while PaperPath is open." : ""}
       </span>
-      {rw && (
+      {rw && onKeep && (
         <Field label="If PaperPath is closed when the run ends, keep the pod up to" htmlFor="pc-keep" hint="So the last changes can still be collected when you open it. Billed. Without it you keep the last sync (at most 10 min old).">
           <select id="pc-keep" value={keep} onChange={(x) => onKeep(Number(x.target.value))} data-testid="pc-keep">
             {KEEP_UP_MINUTES.map((m) => (

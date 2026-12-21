@@ -84,6 +84,8 @@ export interface PaidConfirm {
   total: number;
   /** RunPod: keep the pod up this long after the run if PaperPath is closed (billed, M9c-1) */
   keep_minutes?: number;
+  /** a notebook session's idle limit and deadline (M9b-2c) */
+  session?: import("./runners").SessionLimits;
 }
 export interface DatasetEntry {
   name: string;

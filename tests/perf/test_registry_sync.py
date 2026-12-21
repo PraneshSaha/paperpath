@@ -26,7 +26,7 @@ KNOWN_APPROXIMATE = frozenset(
         "library.semantic_papers", "reader.threads", "reader.outline",
         "tool.get_page_text", "tool.search_paper_fts", "tool.search_paper_vec", "pathbuilder.backward_cocited",
         "pathbuilder.forward_citers", "review.due_list", "review.cards_for_concept", "review.logs_for_card",
-        "streak.rollover_14d", "quiz.for_node", "quiz.sessions_for_quiz", "quiz.attempts_for_session",
+        "streak.rollover_14d", "quiz.sessions_for_quiz", "quiz.attempts_for_session",
         "conversations.history_walk", "conversations.lineage_entries", "conversations.list_recent",
         "jobs.events_tail", "jobs.active", "runs.recent_by_agent", "cache.purge_expired_count",
         "impl.runs_for_workspace", "impl.live_runs", "routing.resolve",
@@ -50,7 +50,9 @@ def _app_sql() -> tuple[str, tuple[re.Pattern[str], ...]]:
                 plain.append(_norm(n.value))
             elif isinstance(n, ast.JoinedStr):
                 parts = [_norm(v.value) for v in n.values if isinstance(v, ast.Constant)]
-                if any("select" in p for p in parts):
+                # a pattern needs both keywords in its fixed text: f"SELECT {cols} {frm}" would match any SQL
+                fixed = " ".join(parts)
+                if "select" in fixed and "from" in fixed:
                     fstrings.append(re.compile(".*?".join(re.escape(p) for p in parts)))
     return "\n".join(plain), tuple(fstrings)
 

@@ -6,7 +6,9 @@ flow (upload, env, detached run, log, results back) → terminate. Guards that d
 - the pod is named `paperpath-<run_id>`, and that name is saved before the create call;
 - `stopAt` (RunPod stops the pod at that time) and `restarts = {policy: NEVER, terminateOnExit: true}`;
 - the pod's main process is DEADMAN below: it exits at the deadline, when nothing has run for the idle
-  limit, or when a finished run wasn't collected within the grace period; its exit terminates the pod.
+  limit, or when a finished run (or a notebook kernel that ended) wasn't collected within the grace period;
+  its exit terminates the pod. A live kernel supervisor counts as busy, so a notebook session outlives
+  PaperPath being closed (docs/phases/M9b.md §9b.4); for a session the idle limit is a boot allowance only.
   PaperPath touches `.heartbeat` around every transfer and `.syncing` while it brings volumes home, so
   neither a long upload nor a long final sync looks idle (docs/phases/M9c.md §c.3);
 - no persistent volume, so even a stopped pod bills nothing.
@@ -50,7 +52,7 @@ _RUN_NAME = re.compile(r"^paperpath-(?:([0-9a-f]{12})-)?(run|val|nbs)-[0-9a-f]{1
 
 # The pod's main process. Its exit terminates the pod (terminateOnExit).
 DEADMAN = r"""
-import glob, os, subprocess, time
+import glob, json, os, subprocess, time
 deadline = float(os.environ["PP_DEADLINE"])
 idle = float(os.environ.get("PP_IDLE_S", "900"))
 grace = float(os.environ.get("PP_GRACE_S", "600"))
@@ -80,6 +82,25 @@ def newest_state_age():
     return min((time.time() - os.path.getmtime(s) for s in states), default=None)
 
 
+# notebook kernels (M9b-2c): (a supervisor is alive, seconds since the newest kernel ended). Alive = its
+# state.json has no end and its heartbeat is fresh; a killed supervisor's heartbeat goes stale, so it stops
+# counting without ever writing an end.
+def kernels():
+    now, alive, ended = time.time(), False, None
+    for s in glob.glob(os.path.join(base, "kernels", "*", "state.json")):
+        try:
+            with open(s) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if st.get("alive") and now - float(st.get("heartbeat") or 0) < fresh:
+            alive = True
+        elif st.get("ended_at"):
+            age = now - float(st["ended_at"])
+            ended = age if ended is None else min(ended, age)
+    return alive, ended
+
+
 def age_of(name):
     try:
         return time.time() - os.path.getmtime(os.path.join(base, name))
@@ -94,11 +115,12 @@ def why():
         return "deadline"
     hb = age_of(".heartbeat")  # PaperPath touches it while connected (every transfer, polling)
     sy = age_of(".syncing")  # PaperPath is bringing volumes home: busy, even after the run ended
-    busy = wrappers_alive() or (hb is not None and hb < fresh) or (sy is not None and sy < idle)
+    k_alive, k_ended = kernels()
+    busy = wrappers_alive() or k_alive or (hb is not None and hb < fresh) or (sy is not None and sy < idle)
     if busy:
         last_busy = now
-    age = newest_state_age()
-    if not busy and age is not None and age > grace:
+    ages = [a for a in (newest_state_age(), k_ended) if a is not None]
+    if not busy and ages and min(ages) > grace:  # a run or a kernel ended and nobody came for it
         return "not collected"
     if not busy and now - last_busy > idle:
         return "idle"
@@ -109,7 +131,11 @@ while True:
     r = why()
     if r:
         print("paperpath dead-man switch: exiting (" + r + "), which terminates this pod", flush=True)
-        subprocess.call(["pkill", "-TERM", "-f", "_pp_remote.py"])
+        # "[.]": this script's own text (in every dead-man's command line) must not match
+        subprocess.call(["pkill", "-TERM", "-f", "_pp_remote[.]py"])
+        # this folder's kernel supervisors only (a test's fake pod shares the machine with other kernels)
+        pat = "".join("\\" + ch if ch in ".^$*+?{}[]|()\\" else ch for ch in os.path.join(base, "kernels"))
+        subprocess.call(["pkill", "-TERM", "-f", pat + "/nbs-[0-9a-f]+/_pp_kernel[.]py"])
         break
     time.sleep(tick)
 """

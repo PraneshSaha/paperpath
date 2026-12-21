@@ -1,4 +1,5 @@
-"""Notebook kernel sessions (docs/phases/M9b.md §9b.2–§9b.4): on this Mac (M9b-1b) or an SSH host (M9b-2b).
+"""Notebook kernel sessions (docs/phases/M9b.md §9b.2–§9b.4): on this Mac (M9b-1b), an SSH host (M9b-2b) or a
+RunPod pod (M9b-2c).
 
 A session is a detached supervisor (`runners/_pp_kernel.py`) running ipykernel in the notebook environment.
 PaperPath talks to it only through its files, with `_pp_kcli`: requests in, output lines out, control
@@ -17,6 +18,10 @@ follows it again (`boot`). Each step (poll, put, ctl) is one function of a *link
   folder; Push files sends what changed (never deletes), Pull outputs brings `outputs/` into
   `sessions/<id>/outputs/`, and the end of a session pulls once and brings its volumes home.
 - An ended session writes one journal entry (kind `session`) when it ran any cell.
+- A paid session (RunPod) is confirmed like a paid run: its worst case (rate × deadline) is held against the
+  monthly cap from the insert; the pod is acquired and released by the runs' backend (`remote_runs`), and its
+  transfers go under the pod's heartbeat. Every poll touches `.heartbeat`, and the pod's dead-man counts a live
+  supervisor as busy, so the kernel outlives PaperPath being closed and the pod ends a grace after the kernel.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.runners import _pp_kcli as kcli
-from paperpath.runners import envs, remote
+from paperpath.runners import base, envs, remote, runpod
 from paperpath.runners.proc import scrubbed_env
 from paperpath.services import experiments as ex
 from paperpath.services import notebooks as nbs
@@ -56,7 +61,9 @@ UNREACHABLE_S = float(os.environ.get("PAPERPATH_NB_UNREACHABLE_S", "20"))
 # a few heartbeats fit in the lost window, whatever it is set to
 HEARTBEAT_S = min(float(os.environ.get("PAPERPATH_NB_HEARTBEAT_S", "10")), LOST_AFTER_S / 3.5)
 OPS = ("interrupt", "restart", "keepalive", "stop", "restart_run_all")
-KINDS = ("local", "ssh")  # RunPod and Modal sessions come in M9b-2c and M9b-3
+KINDS = ("local", "ssh", "runpod")  # Modal sessions come in M9b-3
+SYNC_RESERVE_S = 300  # a paid kernel ends this long (or the volumes' reserve) before its pod, to pull first
+POD_CHECK_S = 30.0  # while a pod doesn't answer, ask RunPod whether it still exists this often
 OUTPUTS_MB = ex.MAX_OUTPUTS // 1024**2
 _SRC = Path(kcli.__file__).parent
 
@@ -124,17 +131,22 @@ class SshLink:
 
     delays = (0.5, 2.0, 5.0)
 
-    def __init__(self, t: remote.Target, env_hash: str, sid: str) -> None:
+    def __init__(self, t: remote.Target, env_hash: str, sid: str, *, beat: bool = False) -> None:
         if not SID.match(sid):
             raise ValueError("bad session id")
         self.t = t
         self.py = volume_sync.python_for(t, env_hash)
         self.kd = f"{remote.qbase(t)}/kernels/{sid}"
+        # a pod: every call also touches the dead-man's `.heartbeat` (PaperPath is there), in the same ssh call
+        self.pre = f"touch {remote.qbase(t)}/.heartbeat; " if beat else ""
 
     async def _cli(self, cmd: str, *args: str | int, input_: bytes | None = None) -> remote.Out:
         q = " ".join(shlex.quote(str(a)) for a in args)
         o = await remote.sh(
-            self.t, f"{self.py} {self.kd}/_pp_kcli.py {cmd} {self.kd} {q}", input_=input_, timeout_s=30
+            self.t,
+            f"{self.pre}{self.py} {self.kd}/_pp_kcli.py {cmd} {self.kd} {q}",
+            input_=input_,
+            timeout_s=30,
         )
         if o.returncode == 124:
             raise remote.RemoteError(f"{self.t.host} didn't answer in time.")
@@ -174,7 +186,7 @@ Link = LocalLink | SshLink
 # ---- reading ------------------------------------------------------------------------------------------
 _COLS = (
     "id, experiment_id, notebook, runner_id, kind, status, end_reason, env_hash, idle_timeout_s, gen, "
-    "started_at, ended_at, last_activity_at, ref_json, deadline_at"
+    "started_at, ended_at, last_activity_at, ref_json, deadline_at, price_per_hr, cost_actual"
 )
 
 
@@ -213,6 +225,8 @@ def latest(c: sqlite3.Connection, eid: str, notebook: str) -> dict[str, Any] | N
 def runner_label(c: sqlite3.Connection, s: dict[str, Any]) -> str:
     if s["kind"] == "local":
         return "This Mac"
+    if s["kind"] in remote_runs.PROVIDER_NAMES:
+        return remote_runs.PROVIDER_NAMES[s["kind"]]
     r = c.execute("SELECT name FROM runners WHERE id = ?", (s["runner_id"],)).fetchone()
     return str(r[0]) if r else s["kind"]
 
@@ -259,6 +273,9 @@ class Kernels:
         self.view: dict[str, dict[str, Any]] = {}  # sid → the last kernel state shown
         self.eids: dict[str, str] = {}  # sid → experiment, for the session log
         self._vs: Any = None
+        self.closing = False
+        self.wake: dict[str, asyncio.Event] = {}  # sid → set when cells are sent, to cut the follower's wait
+        self._costed: dict[str, float] = {}  # sid → when its cost so far was last written
 
     # -- lifecycle --
     async def boot(self) -> None:
@@ -279,6 +296,7 @@ class Kernels:
             self._follow(s["id"], s["experiment_id"], s["notebook"])
 
     async def shutdown(self) -> None:
+        self.closing = True  # a start cut off here is ended `failed` at the next boot (and its pod released)
         for t in self.tasks.values():
             t.cancel()
         for t in list(self.tasks.values()):
@@ -294,8 +312,10 @@ class Kernels:
     def _link(self, s: dict[str, Any]) -> Link:
         if s["kind"] == "local":
             return LocalLink(kdir(self.home, s["experiment_id"], s["id"]))
-        if s["kind"] == "ssh":
-            return SshLink(remote_runs._target(self.home, _ref(s)), s["env_hash"], s["id"])
+        if s["kind"] in ("ssh", "runpod"):
+            return SshLink(
+                remote_runs._target(self.home, _ref(s)), s["env_hash"], s["id"], beat=s["kind"] == "runpod"
+            )
         raise KernelError(f"Kernels on {s['kind']} aren't supported yet.", 409)
 
     def _live(self, eid: str, notebook: str) -> dict[str, Any]:
@@ -315,6 +335,13 @@ class Kernels:
                 f.write(s + "\n")
         log.info("notebook kernel %s: %s", lease, s[:300])
 
+    def _drv(self) -> Any:
+        """The runs' remote driver: its backends acquire and release a session's machine (M9b-2a)."""
+        return self.rt.parts["impl"].remote
+
+    def _paid(self, s: dict[str, Any]) -> bool:
+        return bool(getattr(self._drv().backends.get(s["kind"]), "paid", False))
+
     def _vols(self) -> Any:
         """Volume sync for sessions on hosts: the runs' cache locks, this manager's log (M9c-1)."""
         if self._vs is None:
@@ -324,9 +351,12 @@ class Kernels:
 
     # -- starting --
     async def start(
-        self, eid: str, notebook: str, *, run_all: bool = False, runner_id: str = "local"
-    ) -> dict[str, Any]:
-        """`run_all`: once it's ready, run every code cell (Restart and run all after a lost kernel)."""
+        self, eid: str, notebook: str, *, run_all: bool = False, runner_id: str = "local",
+        confirm: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """`run_all`: once it's ready, run every code cell (Restart and run all after a lost kernel).
+        `confirm`: a paid machine's confirmation (machine, budget, total, session {idle_minutes,
+        deadline_minutes}), held against the monthly cap in the insert, as a paid run's is."""
         home = self.home
         nbs.path(home, eid, notebook)  # inside the folder, not a link
         if not (ex.folder(home, eid) / notebook).is_file():
@@ -342,24 +372,37 @@ class Kernels:
             env = session_env(c, home, eid)
             if kind == "local" and (not env["state"] or env["state"]["status"] != "ready"):
                 raise KernelError("Install the notebook's packages first.", 409)
+            paid = bool(self._drv().backend(kind).paid)
+            if paid and not confirm:
+                raise KernelError(
+                    f"A kernel on {runner['name']} needs your confirmation of its cost first.", 409
+                )
+            idle_s, deadline_s = IDLE_S, DEADLINE_S
+            if paid:  # the confirmation's idle limit and deadline (§9b.3)
+                lim = remote_runs.session_limits((confirm or {}).get("session"))
+                idle_s, deadline_s = lim["idle_s"], lim["deadline_s"]
             sid = f"nbs-{uuid.uuid4().hex[:12]}"
-            ref = (
+            ref: dict[str, Any] | None = (
                 {"kind": kind, "runner_id": runner_id, "target": runner["config"]}
                 if kind != "local"
                 else None
             )
             deadline = (
-                (datetime.now(UTC) + timedelta(seconds=DEADLINE_S)).isoformat() if kind != "local" else None
+                (datetime.now(UTC) + timedelta(seconds=deadline_s)).isoformat() if kind != "local" else None
             )
             try:
                 c.execute(
                     "INSERT INTO notebook_sessions(id, experiment_id, notebook, runner_id, kind, status, env_hash, "
                     "idle_timeout_s, gen, started_at, last_activity_at, ref_json, deadline_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (sid, eid, notebook, runner_id, kind, "starting", env["hash"], IDLE_S, 0, _now(), _now(),
+                    (sid, eid, notebook, runner_id, kind, "starting", env["hash"], idle_s, 0, _now(), _now(),
                      json.dumps(ref) if ref else None, deadline),
                 )  # fmt: skip
             except sqlite3.IntegrityError:
                 raise KernelError("A kernel is already running for this notebook.", 409) from None
+            # a paid one: the confirmed machine, its worst case held against the cap from now
+            if paid and ref is not None:
+                ref["confirm"] = remote_runs.admit(c, base.Owner.experiment(eid), runner, sid, confirm or {})
+                c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
             try:  # the experiment's volumes, as for its runs (M9c-1)
                 atts = volumes.attach(c, home, session_id=sid, eid=eid)
             except volumes.VolumeError as e:
@@ -372,11 +415,12 @@ class Kernels:
             "runner": label,
             "runner_id": runner_id,
             "kind": kind,
-            "idle_limit_s": IDLE_S,
+            "idle_limit_s": idle_s,
             "deadline_at": deadline,
+            "paid": paid,
         }
         if kind != "local":
-            self.view[sid] = {**v, "step": "Connecting…"}
+            self.view[sid] = {**v, "step": "Starting a pod…" if paid else "Connecting…"}
             self.tasks[f"start:{sid}"] = asyncio.create_task(self._start_remote(sid, eid, notebook, run_all))
             self._publish(eid, notebook, self.view[sid])
             return {"id": sid}
@@ -397,9 +441,10 @@ class Kernels:
         return {"id": sid}
 
     def _config(
-        self, cwd: str, extra_env: dict[str, str], sid: str, deadline_at: float | None = None
-    ) -> bytes:
-        cfg = {"cwd": cwd, "idle_s": IDLE_S, "clock": "monotonic", "heartbeat_s": HEARTBEAT_S,
+        self, cwd: str, extra_env: dict[str, str], sid: str, deadline_at: float | None = None,
+        idle_s: int = IDLE_S,
+    ) -> bytes:  # fmt: skip
+        cfg = {"cwd": cwd, "idle_s": idle_s, "clock": "monotonic", "heartbeat_s": HEARTBEAT_S,
                "deadline_at": deadline_at, "env": {"PAPERPATH_SESSION": sid, **extra_env}}  # fmt: skip
         return json.dumps(cfg).encode()
 
@@ -433,44 +478,46 @@ class Kernels:
             self._publish(eid, notebook, self.view[sid])
 
     async def _start_remote(self, sid: str, eid: str, notebook: str, run_all: bool) -> None:
-        """Connect, install the session env (the first time), copy the files and volumes, start the
-        supervisor detached; then follow it. Any failure ends the session `failed`, saying why."""
+        """Get the machine (a paid one: acquire the pod, as a run does), connect, install the session env (the
+        first time), copy the files and volumes, start the supervisor detached; then follow it. Every transfer
+        goes under a pod's heartbeat. Any failure ends the session `failed`, saying why (and releases a pod);
+        Stop while starting ends it `stopped`."""
         with self.rt.db.read() as c:
             s = session(c, sid)
-        assert s is not None
+            runner = remote_runs.runner_row(c, s["runner_id"]) if s else None
+        assert s is not None and runner is not None
         ref = _ref(s)
+        drv = self._drv()
+        be = drv.backend(s["kind"])
         try:
-            t = remote_runs._target(self.home, ref)
-            self._step(sid, eid, notebook, f"Connecting to {t.host}…")
-            await self.rt.parts["impl"].remote.backend(s["kind"]).ready(sid, t)
-            self._step(sid, eid, notebook, f"Getting the environment ready on {t.host}…")
-            reqs = session_reqs(self.home, eid)
-            await remote.ensure_env(t, s["env_hash"], reqs, envs.PYTHON_VERSION, lambda x: self.line(sid, x))
-            self._step(sid, eid, notebook, f"Copying the experiment to {t.host}…")
-            k = await asyncio.to_thread(self._stage, eid, sid)
-            for f in ("_pp_kernel.py", "_pp_kcli.py"):
-                shutil.copy2(_SRC / f, k / f)
-            vol_env = await self._vols().attach(t, sid, s["runner_id"])
-            # a volume's path is relative to the run folder ({run}); a kernel's folder is as deep
-            vol_env = {n: v.replace("{run}", "{kdir}") for n, v in vol_env.items()}
-            deadline = datetime.fromisoformat(s["deadline_at"]).timestamp()
-            (k / "config.json").write_bytes(self._config("work", vol_env, sid, deadline))
-            await remote.push_tree(t, k, f"kernels/{sid}", excludes=("session.log",))
-            link = SshLink(t, s["env_hash"], sid)
-            if vol_env:  # work/volumes/<name>, as runs have volumes/<name>
-                await remote.sh(
-                    t, f"ln -sfn ../../../runs/{sid}/volumes {link.kd}/work/volumes", timeout_s=30
-                )
-            self._step(sid, eid, notebook, f"Starting the kernel on {t.host}…")
-            await remote.start_detached(t, link.kd, "rm -f state.json", f"{link.py} {link.kd}/_pp_kernel.py {link.kd}",
-                                        "supervisor.out", "state.json")  # fmt: skip
-            ref["spawned"] = True
-            async with self.rt.db.write() as c:
-                c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
+            if be.paid:
+                self._step(sid, eid, notebook, f"Starting a pod on {runner['name']}…")
+                spec = base.RunSpec(run_id=sid, owner=base.Owner.experiment(eid), kind="command",
+                                    materialise=lambda _d: None, cmd=[], env={}, env_hash=s["env_hash"],
+                                    requirements=[], timeout_s=float(s["idle_timeout_s"]))  # fmt: skip
+                t = await be.acquire(sid, spec, runner, ref, ref.get("confirm") or {}, asyncio.Event())
+                # the kernel ends before its pod, leaving time to pull outputs/ and bring volumes home
+                pod_end = datetime.fromisoformat(ref["deadline"])
+                k_end = pod_end - timedelta(seconds=max(SYNC_RESERVE_S, float(ref.get("reserve_s") or 0)))
+                async with self.rt.db.write() as c:
+                    c.execute(
+                        "UPDATE notebook_sessions SET deadline_at = ? WHERE id = ?", (k_end.isoformat(), sid)
+                    )
+                s["deadline_at"] = k_end.isoformat()
+                if sid in self.view:
+                    self.view[sid] = {**self.view[sid], "deadline_at": s["deadline_at"]}
+            else:
+                t = remote_runs._target(self.home, ref)
+            async with drv.beating(be, t):
+                await self._set_up(sid, eid, notebook, s, ref, be, t)
         except asyncio.CancelledError:
-            raise
+            if self.closing:
+                raise  # PaperPath is closing: the next boot ends it `failed` and releases its machine
+            await self._failed(sid, eid, notebook, "Stopped while the kernel was starting.", reason="stopped")
+            return
         except Exception as e:
-            known = (remote.RemoteError, ex.ExperimentError, volumes.VolumeError, remote_runs.RunnerError)
+            known = (remote.RemoteError, ex.ExperimentError, volumes.VolumeError, remote_runs.RunnerError,
+                     runpod.RunPodError)  # fmt: skip
             msg = str(e) if isinstance(e, known) else f"The kernel couldn't start ({type(e).__name__})."
             log.warning("notebook kernel %s didn't start: %s", sid, e, exc_info=not isinstance(e, known))
             await self._failed(sid, eid, notebook, msg)
@@ -479,19 +526,60 @@ class Kernels:
         if run_all:
             self._after_restart(eid, notebook, sid, -1)
 
-    async def _failed(self, sid: str, eid: str, notebook: str, msg: str) -> None:
-        """A session that never got going: ended `failed` with the reason, which the toolbar shows."""
+    async def _set_up(
+        self, sid: str, eid: str, notebook: str, s: dict[str, Any], ref: dict[str, Any], be: Any, t: remote.Target
+    ) -> None:  # fmt: skip
+        """The steps after the machine is there, for every host kind (common to SSH hosts and pods)."""
+        self._step(sid, eid, notebook, f"Connecting to {t.host}…")
+        await be.ready(sid, t)
+        self._step(sid, eid, notebook, f"Getting the environment ready on {t.host}…")
+        reqs = session_reqs(self.home, eid)
+        await remote.ensure_env(t, s["env_hash"], reqs, envs.PYTHON_VERSION, lambda x: self.line(sid, x))
+        self._step(sid, eid, notebook, f"Copying the experiment to {t.host}…")
+        k = await asyncio.to_thread(self._stage, eid, sid)
+        for f in ("_pp_kernel.py", "_pp_kcli.py"):
+            shutil.copy2(_SRC / f, k / f)
+        vol_env = await self._vols().attach(t, sid, s["runner_id"], direct=s["kind"] == "runpod")
+        # a volume's path is relative to the run folder ({run}); a kernel's folder is as deep
+        vol_env = {n: v.replace("{run}", "{kdir}") for n, v in vol_env.items()}
+        deadline = datetime.fromisoformat(s["deadline_at"]).timestamp()
+        (k / "config.json").write_bytes(
+            self._config("work", vol_env, sid, deadline, int(s["idle_timeout_s"]))
+        )
+        await remote.push_tree(t, k, f"kernels/{sid}", excludes=("session.log",))
+        link = SshLink(t, s["env_hash"], sid)
+        if vol_env:  # work/volumes/<name>, as runs have volumes/<name>
+            await remote.sh(t, f"ln -sfn ../../../runs/{sid}/volumes {link.kd}/work/volumes", timeout_s=30)
+        self._step(sid, eid, notebook, f"Starting the kernel on {t.host}…")
+        await remote.start_detached(t, link.kd, "rm -f state.json", f"{link.py} {link.kd}/_pp_kernel.py {link.kd}",
+                                    "supervisor.out", "state.json")  # fmt: skip
+        ref["spawned"] = True
+        async with self.rt.db.write() as c:
+            c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
+
+    async def _failed(self, sid: str, eid: str, notebook: str, msg: str, reason: str = "failed") -> None:
+        """A session that never got going: ended `failed` with the reason, which the toolbar shows (or
+        `stopped`, when you stopped it while starting). A pod it got is released and billed."""
         self.line(sid, msg)
         async with self.rt.db.write() as c:
             s = session(c, sid)
             ref = _ref(s) if s else {}
             ref["error"] = msg
-            c.execute("UPDATE notebook_sessions SET status = 'ended', end_reason = 'failed', ended_at = ?, ref_json = ? "
-                      "WHERE id = ? AND status != 'ended'", (_now(), json.dumps(ref), sid))  # fmt: skip
+            c.execute("UPDATE notebook_sessions SET status = 'ended', end_reason = ?, ended_at = ?, ref_json = ? "
+                      "WHERE id = ? AND status != 'ended'", (reason, _now(), json.dumps(ref), sid))  # fmt: skip
         self.view.pop(sid, None)
         with contextlib.suppress(Exception):  # nothing came back: every attached version is unchanged
             await self._vols().leftover(sid)
+        if s is not None and self._paid(s):
+            await self._release(s)
         self._publish(eid, notebook, None)
+
+    async def _release(self, s: dict[str, Any]) -> None:
+        """A paid session's machine: terminated (if it's still there) and its cost added to the month."""
+        try:
+            await self._drv().backend(s["kind"]).release(s["id"])
+        except Exception:
+            log.warning("notebook kernel %s: releasing its machine failed", s["id"], exc_info=True)
 
     # -- sending --
     async def run(self, eid: str, notebook: str, cell_ids: list[str] | None, *, batch: bool) -> int:
@@ -540,6 +628,7 @@ class Kernels:
                           "AND seq >= ? AND state = 'queued'", (_now(), s["id"], gen, seq))  # fmt: skip
             raise KernelError(str(e), 502) from None
         self._publish(eid, notebook, None)
+        self._poke(s["id"])  # the follower may be in its idle wait: the first output shouldn't wait for it
         return len(reqs)
 
     async def _reach(self, link: Link, s: dict[str, Any]) -> Polled:
@@ -552,6 +641,17 @@ class Kernels:
         if op not in OPS:
             raise KernelError("Unknown kernel action.", 422)
         s = self._live(eid, notebook)
+        if s["kind"] != "local" and not _ref(s).get("spawned"):
+            if op != "stop":
+                raise KernelError("The kernel is still starting.", 409)
+            task = self.tasks.get(f"start:{s['id']}")  # stop the start: a pod it got is released
+            if task is not None and not task.done():
+                task.cancel()
+                return
+            await self._failed(
+                s["id"], eid, notebook, "Stopped while the kernel was starting.", reason="stopped"
+            )
+            return
         link = self._link(s)
         try:
             if op == "stop":
@@ -563,6 +663,12 @@ class Kernels:
             else:
                 await link.ctl(op)
         except remote.RemoteError as e:
+            if op == "stop" and self._paid(s):  # it can't be reached: stop the machine itself (§9b.3)
+                f = self.tasks.pop(s["id"], None)
+                if f is not None:
+                    f.cancel()
+                await self._end(s["id"], eid, notebook, "stopped")
+                return
             raise KernelError(f"Can't reach the kernel: {e}", 502) from None
 
     def _after_restart(self, eid: str, notebook: str, sid: str, old_gen: int) -> None:
@@ -639,6 +745,7 @@ class Kernels:
             seen_hb: float | None = None
             seen_at = time.monotonic()
             failing: float | None = None
+            asked = 0.0  # when RunPod was last asked whether an unreachable pod still exists
             delay = fast
             while True:
                 open_reqs = self._open(sid)
@@ -649,6 +756,13 @@ class Kernels:
                     failing = failing if failing is not None else now
                     if now - failing >= UNREACHABLE_S:
                         self._unreachable(sid, eid, notebook, s, label, str(e))
+                        if self._paid(s) and now - asked >= POD_CHECK_S:  # §R 12: check the pod first
+                            asked = now
+                            pod = _ref(s).get("pod_id")
+                            be = self._drv().backend(s["kind"])
+                            if pod and await be.gone(pod):
+                                await self._end(sid, eid, notebook, "lost")
+                                return
                     if s["deadline_at"] and datetime.now(UTC) > datetime.fromisoformat(
                         s["deadline_at"]
                     ) + timedelta(seconds=LOST_AFTER_S):
@@ -669,7 +783,9 @@ class Kernels:
                             [[g, q, len(bufs.get((g, q), b""))] for g, q, _c, _s in open_reqs]
                         )
                         await self._apply_outputs(sid, eid, notebook, open_reqs, r["out"], bufs)
-                    await self._end(sid, eid, notebook, str(st.get("end_reason") or "crashed"))
+                    await self._end(
+                        sid, eid, notebook, str(st.get("end_reason") or "crashed"), st.get("ended_at")
+                    )
                     return
                 if time.monotonic() - seen_at > LOST_AFTER_S:
                     await self._end(sid, eid, notebook, "lost")
@@ -678,11 +794,21 @@ class Kernels:
                     await self._update(sid, eid, notebook, s, label, st)
                 busy = bool(st and st.get("busy")) or bool(open_reqs)
                 delay = fast if got else (min(slow, delay * 2) if busy else idle)
-                await asyncio.sleep(delay)
+                await self._nap(sid, delay)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("notebook kernel %s: follower failed", sid)
+
+    async def _nap(self, sid: str, delay: float) -> None:
+        """The follower's wait between polls, cut short when cells are sent (`_poke`)."""
+        ev = self.wake.setdefault(sid, asyncio.Event())
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(ev.wait(), delay)
+        ev.clear()
+
+    def _poke(self, sid: str) -> None:
+        self.wake.setdefault(sid, asyncio.Event()).set()
 
     def _open(self, sid: str) -> list[tuple[int, int, str, str]]:
         with self.rt.db.read() as c:
@@ -692,7 +818,7 @@ class Kernels:
 
     def _base(self, sid: str, s: dict[str, Any], label: str) -> dict[str, Any]:
         return {"id": sid, "runner": label, "runner_id": s["runner_id"], "kind": s["kind"], "idle_limit_s": s["idle_timeout_s"],
-                "deadline_at": s["deadline_at"]}  # fmt: skip
+                "deadline_at": s["deadline_at"], **paid_view(s)}  # fmt: skip
 
     def _unreachable(
         self, sid: str, eid: str, notebook: str, s: dict[str, Any], label: str, why: str
@@ -721,6 +847,14 @@ class Kernels:
         was_in = last.get("idle_in_s") if last else None
         tick = now_in is not None and now_in < 330 and (int(was_in or 0) // 5 != now_in // 5)  # the countdown
         tick = tick or (now_in is not None and was_in is not None and now_in > int(was_in) + 5)  # Keep alive
+        if s.get("price_per_hr") and time.monotonic() - self._costed.get(sid, 0) > 60:
+            self._costed[sid] = time.monotonic()  # what it has cost so far, for the month's spend
+            async with self.rt.db.write() as c:
+                row = session(c, sid)
+                if row is not None and row["status"] != "ended":
+                    c.execute(
+                        "UPDATE notebook_sessions SET cost_actual = ? WHERE id = ?", (session_cost(row), sid)
+                    )
         if last is None or any(last.get(x) != v.get(x) for x in ("status", "gen")) or tick:
             async with self.rt.db.write() as c:
                 c.execute(
@@ -802,12 +936,36 @@ class Kernels:
                     c, "built", source="notebook", label=f"{notebook}: an edited cell ran", link=link
                 )
 
-    async def _end(self, sid: str, eid: str, notebook: str, reason: str) -> None:
+    async def _end(
+        self, sid: str, eid: str, notebook: str, reason: str, kernel_ended: float | None = None
+    ) -> None:
+        """Mark it ended (the toolbar frees at once), then wrap up. `kernel_ended`: when the supervisor says
+        the kernel ended (its clock). A paid session's billing is bounded by what is known (§R 12): a grace
+        after the kernel's end, or, lost while nothing was queued, its idle end plus the grace."""
         reason = reason if reason in ("stopped", "idle", "deadline", "crashed", "lost") else "crashed"
         async with self.rt.db.write() as c:
+            before = session(c, sid)
+            if before is None or before["status"] == "ended":
+                return  # ended already (a Stop that couldn't reach it, and the follower, both end it)
+            (open_n,) = c.execute(
+                "SELECT COUNT(*) FROM notebook_requests WHERE session_id = ? AND state IN ('queued','running')",
+                (sid,),
+            ).fetchone()
+            ref = _ref(before)
+            if before.get("price_per_hr"):
+                grace = float(ref.get("grace_s") or runpod.GRACE_S)
+                bound = None
+                if isinstance(kernel_ended, (int, float)) and not isinstance(kernel_ended, bool):
+                    bound = datetime.fromtimestamp(float(kernel_ended), UTC) + timedelta(seconds=grace)
+                elif reason == "lost" and not open_n and before["last_activity_at"]:
+                    bound = datetime.fromisoformat(before["last_activity_at"]) + timedelta(
+                        seconds=float(before["idle_timeout_s"]) + grace
+                    )
+                if bound is not None:
+                    ref["bill_bound"] = bound.isoformat()
             c.execute(
-                "UPDATE notebook_sessions SET status = 'ended', end_reason = ?, ended_at = ? WHERE id = ? AND status != 'ended'",
-                (reason, _now(), sid),
+                "UPDATE notebook_sessions SET status = 'ended', end_reason = ?, ended_at = ?, ref_json = ? WHERE id = ? AND status != 'ended'",
+                (reason, _now(), json.dumps(ref), sid),
             )
             c.execute(
                 "UPDATE notebook_requests SET state = 'aborted', finished_at = ? WHERE session_id = ? AND state IN ('queued','running')",
@@ -837,14 +995,28 @@ class Kernels:
         self.rt.bus.publish("journal.changed", experiment_id=eid)
 
     async def _wrap_up(self, s: dict[str, Any]) -> None:
-        """A host's session has ended: pull outputs/ once, bring its volumes home (§9b.3)."""
+        """A host's session has ended: pull outputs/ once, bring its volumes home (§9b.3), all under a pod's
+        heartbeat; then a paid machine is released and billed."""
+        try:
+            await self._bring_home(s)
+        finally:
+            if self._paid(s):
+                await self._release(s)
+
+    async def _bring_home(self, s: dict[str, Any]) -> None:
         sid = s["id"]
         ref = _ref(s)
         try:
             t = remote_runs._target(self.home, ref)
-        except remote.RemoteError:
+        except (remote.RemoteError, KeyError):
             await self._vols().leftover(sid)
             return
+        drv = self._drv()
+        async with drv.beating(drv.backend(s["kind"]), t, syncing=True):
+            await self._pull_and_sync(s, ref, t)
+
+    async def _pull_and_sync(self, s: dict[str, Any], ref: dict[str, Any], t: remote.Target) -> None:
+        sid = s["id"]
         got = None
         if ref.get("spawned"):
             with contextlib.suppress(remote.RemoteError, OSError):
@@ -867,6 +1039,23 @@ class Kernels:
         self.rt.bus.publish("notebook.kernel", experiment_id=eid, path=notebook, kernel=kernel)
 
 
+def session_cost(s: dict[str, Any]) -> float:
+    """A paid session's cost to when billing stopped (or now, while it's on)."""
+    if not s.get("price_per_hr") or not s.get("started_at"):
+        return 0.0
+    return remote_runs.run_cost(float(s["price_per_hr"]), s["started_at"], _ref(s))
+
+
+def paid_view(s: dict[str, Any]) -> dict[str, Any]:
+    """The toolbar's money line for a paid session: the machine, its rate and when billing started (the page
+    counts the cost so far from these), and the pod's own deadline."""
+    if not s.get("price_per_hr"):
+        return {"paid": s["kind"] in remote_runs.PROVIDER_NAMES}
+    ref = _ref(s)
+    return {"paid": True, "machine": ref.get("gpu"), "price_per_hr": s["price_per_hr"],
+            "billing_since": s["started_at"], "pod_deadline": ref.get("deadline")}  # fmt: skip
+
+
 def kernel_view(
     c: sqlite3.Connection, s: dict[str, Any] | None, shown: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -876,7 +1065,7 @@ def kernel_view(
     if s is None:
         return None
     base = {"id": s["id"], "runner": runner_label(c, s), "runner_id": s["runner_id"], "kind": s["kind"], "started_at": s["started_at"],
-            "idle_limit_s": s["idle_timeout_s"], "gen": s["gen"], "deadline_at": s["deadline_at"]}  # fmt: skip
+            "idle_limit_s": s["idle_timeout_s"], "gen": s["gen"], "deadline_at": s["deadline_at"], **paid_view(s)}  # fmt: skip
     if s["status"] == "ended":
         if s["end_reason"] == "failed" and _ref(s).get("error"):
             return {
@@ -888,5 +1077,8 @@ def kernel_view(
             }
         if s["end_reason"] not in ("lost", "crashed"):
             return None
-        return {**base, "status": "lost", "end_reason": s["end_reason"], "ended_at": s["ended_at"]}
+        out = {**base, "status": "lost", "end_reason": s["end_reason"], "ended_at": s["ended_at"]}
+        if s.get("price_per_hr"):  # "billing stopped when the pod ended: $0.31"
+            out["cost"] = s["cost_actual"] if s["cost_actual"] is not None else session_cost(s)
+        return out
     return {**base, "status": "starting", "idle_in_s": None, **(shown or {})}

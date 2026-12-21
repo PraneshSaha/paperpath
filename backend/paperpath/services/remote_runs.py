@@ -645,6 +645,31 @@ def attached_volumes(c: sqlite3.Connection, owner: base.Owner, body: dict[str, A
     return list(out.values())
 
 
+SESSION_IDLE_S = 30 * 60  # a paid notebook session's defaults (docs/phases/M9b.md §9b.3)
+SESSION_DEADLINE_S = 4 * 3600
+SESSION_MAX_S = 24 * 3600
+
+
+def session_limits(raw: Any) -> dict[str, int]:
+    """A paid session's idle limit and hard deadline, from the confirmation's `session` (minutes)."""
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        idle = int(raw.get("idle_minutes") or SESSION_IDLE_S // 60)
+        dl = int(raw.get("deadline_minutes") or SESSION_DEADLINE_S // 60)
+    except (TypeError, ValueError):
+        raise RunnerError("The idle limit and the deadline are whole minutes.", 422) from None
+    if not 5 <= idle <= 240:
+        raise RunnerError("The idle limit is between 5 minutes and 4 hours.", 422)
+    if not 10 <= dl <= SESSION_MAX_S // 60:
+        raise RunnerError("The deadline is between 10 minutes and 24 hours.", 422)
+    return {"idle_s": idle * 60, "deadline_s": dl * 60}
+
+
+def _hm(minutes: int) -> str:
+    h, m = divmod(int(minutes), 60)
+    return f"{h} h {m} min" if h and m else (f"{h} h" if h else f"{m} min")
+
+
 def keep_seconds(body: dict[str, Any]) -> float:
     return 60.0 * max(0, min(runpod.KEEP_MAX_MIN, int(body.get("keep_minutes") or 0)))
 
@@ -659,10 +684,13 @@ async def estimate_for(
     if provider not in (MODAL_ID, RUNPOD_ID):
         raise RunnerError("That runner doesn't charge, so there's nothing to confirm.", 409)
     modal = provider == MODAL_ID
+    sess = session_limits(body.get("session")) if body.get("session") is not None else None
+    if sess and modal:
+        raise RunnerError("Notebook kernels on Modal come in a later step.", 409)
     with db.read() as c:
         cfg = modal_settings(c) if modal else runpod_settings(c)
         held = committed(c, provider, exclude)
-        timeout = owner_timeout(c, owner)
+        timeout = sess["deadline_s"] if sess else owner_timeout(c, owner)
         lvl3 = owner.kind == "level" and impl._ctx(c, owner.id)["level"] == 3
         m, source = resolve_machine(c, owner, provider, body.get("machine") or legacy_machine(provider, body))
         try:
@@ -692,16 +720,28 @@ async def estimate_for(
             vols, kind=m["kind"], keep_s=keep_seconds(body), measured_bps=cfg.get("upload_bps"),
             cpu_disk_cap_gb=int(cpu.get("max_disk_gb_per_vcpu") or 10) * int(m["vcpu"]) if cpu else None,
         )  # fmt: skip
-        setup += vp["upload_s"] + vp["reserve_s"]
+        if sess:  # a session's deadline is its whole life, setup and the final sync included
+            setup = 0.0
+        else:
+            setup += vp["upload_s"] + vp["reserve_s"]
         reason = reason or vp["reason"]
         out["volumes"] = {**vp, "attached": vols}
     price, max_h, total, why = runpod.plan_run(
         price_per_gpu=price_hr, count=1, run_timeout_s=timeout, budget=budget, month_spent=held, monthly_cap=cap,
         setup_s=setup,
     )  # fmt: skip
+    if sess:  # the deadline must fit the per-run limit: say how long it allows (§9b.3)
+        most = min(SESSION_MAX_S // 60, int(budget / price * 60)) if price > 0 else 0
+        out["session"] = {"idle_minutes": sess["idle_s"] // 60, "deadline_minutes": sess["deadline_s"] // 60,
+                          "max_deadline_minutes": most}  # fmt: skip
+        if price > 0 and sess["deadline_s"] > most * 60:
+            why = (  # before the cap: the deadline is what to change
+                f"Your per-run limit of ${budget:.2f} allows up to {_hm(most)} on this machine: choose an "
+                "earlier stop, or raise the limit."
+            )
     reason = reason or why
     # Fable 2: when the per-run limit buys less than the whole run, say how long it will get
-    short = max_h * 3600 + 1 < timeout + setup
+    short = not sess and max_h * 3600 + 1 < timeout + setup
     out.update(
         setup_minutes=round(setup / 60),
         machine_name=name, price_per_hr=price, max_minutes=round(max_h * 60), total=total, ok=reason is None,
@@ -824,6 +864,10 @@ def run_cost(price_per_hr: float, started_at: str, ref: dict[str, Any], now: dat
         now or datetime.now(UTC), deadline=_ts(ref.get("deadline")), command_started=_ts(ref.get("command_started")),
         ran_s=ref.get("ran_s"), grace_s=float(ref.get("grace_s", runpod.GRACE_S)), released=_ts(ref.get("released_at")),
     )  # fmt: skip
+    # a session's: its kernel's end (or idle end) plus the pod's grace (§R 12)
+    bound = _ts(ref.get("bill_bound"))
+    if bound is not None and not ref.get("released_at"):
+        end = min(end, bound)
     return runpod.cost_of(price_per_hr, start, max(start, end))
 
 
@@ -1041,6 +1085,10 @@ class RunpodBackend(SshBackend):
         with db.read() as c:
             ref, price, started = lease_row(c, rid)
         pod_id = ref.get("pod_id")
+        if pod_id and not ref.get("terminated") and await self.gone(pod_id):
+            # it ended by itself (its dead-man or its deadline): billing stopped then, not now
+            ref["terminated"] = _now()
+            self.drv.line(rid, f"Pod {pod_id} had already ended.")
         if pod_id and not ref.get("terminated"):
             for i in range(3):
                 try:
@@ -1058,6 +1106,15 @@ class RunpodBackend(SshBackend):
         cost = run_cost(float(price), started, ref) if price and started else 0.0
         async with db.write() as c:
             _lease_billed(c, RUNPOD_ID, rid, ref, cost, bill=bool(pod_id))
+
+    async def gone(self, pod_id: str) -> bool:
+        """Whether RunPod says the pod has ended (False when it can't be asked)."""
+        try:
+            async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
+                p = await cl.get(pod_id)
+        except runpod.RunPodError:
+            return False
+        return p is None or p.get("status") in ("EXITED", "TERMINATED")
 
     async def orphans(self, is_live: Callable[[str], bool] | None = None) -> dict[str, Any]:
         """(4) Terminate `paperpath-*` pods that no live run or notebook session owns. `is_live(pod name)`
@@ -1432,6 +1489,9 @@ class Remote:
                     await be.done_syncing(t)
 
     def line(self, rid: str, s: str) -> None:
+        if _LEASE_SESSION.fullmatch(rid):  # a notebook session's machine: the session's own log
+            self.rt.parts["kernels"].line(rid, s)
+            return
         p = self.home / "runs" / rid / "log.txt"
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
@@ -1439,6 +1499,8 @@ class Remote:
         self.mgr._line(rid, "run_id", s)
 
     def publish(self, owner: base.Owner, rid: str, status: str) -> None:
+        if _LEASE_SESSION.fullmatch(rid):  # a session's status is its kernel's (notebook.kernel)
+            return
         self.rt.bus.publish("impl.changed", **owner.fields, run_id=rid, status=status)
 
     # -- start --------------------------------------------------------------------------------------

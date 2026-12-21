@@ -160,6 +160,13 @@ export interface PaidEstimate extends Omit<MachineQuote, "gpus"> {
   setup_minutes?: number;
   /** RunPod with volumes attached (M9c-1) */
   volumes?: import("./volumes").VolumePlan;
+  /** a notebook session (M9b-2c): its limits, and the longest deadline the per-run limit allows */
+  session?: SessionLimits & { max_deadline_minutes: number };
+}
+/** A paid notebook session's limits (docs/phases/M9b.md §9b.3): stop when idle, stop at the latest after. */
+export interface SessionLimits {
+  idle_minutes: number;
+  deadline_minutes: number;
 }
 export interface SshIn {
   name?: string;
@@ -171,8 +178,11 @@ export interface SshIn {
 }
 export interface RunItem {
   id: string;
-  kind: "tests" | "train" | "command";
+  /** "notebook": a notebook kernel session (M9b-2c), with `notebook` and `end_reason` */
+  kind: "tests" | "train" | "command" | "notebook";
   status: string;
+  notebook?: string;
+  end_reason?: string | null;
   /** Exercise runs: the level; experiment runs (M9a): null, with `experiment` set. */
   level: number | null;
   level_title: string | null;
@@ -210,7 +220,7 @@ export const runners = {
   choose: (levelId: string, runnerId: string | null) =>
     put<{ id: string; kind: RunnerKind; name: string; host: string | null }>(`/impl/levels/${enc(levelId)}/runner`, { runner_id: runnerId }),
   /** for a level or an experiment, on either paid provider */
-  estimate: (owner: Owner, provider: Provider, b: Partial<PaidConfirm> & { continue_from?: { volume_id: string; version: number } } = {}) =>
+  estimate: (owner: Owner, provider: Provider, b: Partial<PaidConfirm> & { continue_from?: { volume_id: string; version: number }; session?: SessionLimits } = {}) =>
     post<PaidEstimate>("/runs/estimate", { owner, provider, ...b }),
   runs: () => get<{ runs: RunItem[]; month_spent: number; spent: Record<string, number> }>("/runs"),
 };

@@ -97,6 +97,40 @@ server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
 - Not yet: removing a host's `kernels/<id>/` after the session (they stay, small); the poll touching
   `.heartbeat` (a pod's dead-man, 2c); RunPod and Modal in the machine choice ("come next").
 
+**Status (2026-12-21)**: M9b-2c built (notebook kernels on RunPod). No migration (`price_per_hr`,
+`cost_estimate`, `cost_actual` and `ref_json` were there). As built, differing from the text below:
+- **Same steps as SSH**: the pod is one `RunpodBackend.acquire` (as a run's), then the shared `_set_up`
+  (environment, staging, push, `start_detached`) over `SshLink`, which for RunPod touches
+  `<kernels>/.heartbeat` on every `_pp_kcli` call. Transfers run under `Remote.beating`, as runs do.
+- **Confirmation**: `PaidConfirmDrawer` gets a session mode (idle 15/30/60/120 min, stop after 1–24 h, the
+  choices the per-run limit allows); the estimate's `session` reply carries `max_deadline_minutes`
+  (budget ÷ price, ≤ 24 h) and a too-late stop is refused with that reason ahead of the cap's. The idle
+  limit is 5–240 min, the stop 10–1440 min (422 outside). `admit()` reserves `cost_estimate` in the insert
+  transaction, as for runs; a start without a confirmation is 409.
+- **The kernel's deadline** is the pod's minus max(5 min, the sync reserve), so `outputs/` comes home before
+  RunPod's `stopAt`.
+- **Dead-man**: busy also while a supervisor's `state.json` says alive with a fresh heartbeat; it waits the
+  grace from the newest of a kernel's `ended_at` and the state files. On exit it also kills
+  `kernels/nbs-*/_pp_kernel.py`. Its `pkill` patterns are now `_pp_remote[.]py` (the old text matched every
+  dead-man's own command line; runs too).
+- **Release checks `gone` first** (runs too): a pod RunPod already ended is marked terminated with no
+  `released_at`, so billing ends when the pod did, not at the release. A session's `bill_bound` (in
+  `ref_json`) is the kernel's end + grace; a lost pod with nothing queued gets last activity + idle + grace
+  (§R 12); `run_cost` stops there.
+- **Unreachable pods**: every 30 s the follower asks RunPod whether the pod is gone; gone → lost.
+- **Stop while starting** cancels the start and ends the session `stopped` (the pod released).
+- **The follower wakes on Run** (an event per session) instead of finishing its idle wait: the dry-run
+  latency check went from p95 4 s to p95 ≈ 1.5 s.
+- **/runs** lists every notebook session (Local, SSH, RunPod) as type "notebook" with a Stop button; the
+  month's RunPod spend includes live sessions (their cost so far, written every 60 s).
+- **Live check**: `uv run python scripts/runpod_smoke.py --session` (cheapest CPU machine, 20 s of ticks every
+  0.5 s, p50/p95/max print → applied, Stop, pod gone); `--fake` runs it against the fake API.
+- **Tests**: `tests/backend/unit/test_runpod_sessions.py` (the real DEADMAN with a live and a stale
+  supervisor, `run_cost` bound, limits); `tests/backend/integration/test_kernels_runpod.py` (confirm, cap with
+  a live session, remove refused, PaperPath closed past idle + grace with the pod still on, boot sweep spares
+  it, Stop pulls then releases, spend; idle-out while closed → pod ends a grace later and is billed to then;
+  a lost pod's bound). m9b.sh section P (headed, 390 and 1280 px).
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

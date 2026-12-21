@@ -27,10 +27,19 @@ export type KernelStatus = "starting" | "idle" | "busy" | "lost" | "unreachable"
 export interface KernelView {
   id: string;
   status: KernelStatus;
-  /** "This Mac" or the SSH runner's name */
+  /** "This Mac", the SSH runner's name, or "RunPod" */
   runner: string;
   runner_id: string;
-  kind: "local" | "ssh";
+  kind: "local" | "ssh" | "runpod";
+  /** a paid machine (M9b-2c): billed while it's on; the page counts the cost so far from the rate */
+  paid?: boolean;
+  machine?: string | null;
+  price_per_hr?: number;
+  billing_since?: string;
+  /** the pod's own end (the kernel's deadline_at is a little before it, to pull first) */
+  pod_deadline?: string | null;
+  /** a lost paid session: what it cost (billing stopped when the pod ended) */
+  cost?: number | null;
   gen: number;
   idle_limit_s: number;
   /** seconds until the idle stop, while idle */
@@ -74,9 +83,10 @@ export const notebooks = {
   get: (eid: string, path: string) => get<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`),
   apply: (eid: string, path: string, ops: CellOp[]) => patch<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`, { ops }),
   remove: (eid: string, path: string) => del(`/experiments/${enc(eid)}/notebook${q(path)}`),
-  /** a kernel on this Mac or an SSH host (`runnerId`); `runAll` runs every code cell once it's ready */
-  start: (eid: string, path: string, runAll = false, runnerId = "local") =>
-    post<{ id: string }>(`/experiments/${enc(eid)}/notebook/kernel${q(path)}`, { run_all: runAll, runner_id: runnerId }),
+  /** a kernel on this Mac, an SSH host or RunPod (`runnerId`; a pod needs the cost confirmation);
+   * `runAll` runs every code cell once it's ready */
+  start: (eid: string, path: string, runAll = false, runnerId = "local", confirm?: import("./impl").PaidConfirm) =>
+    post<{ id: string }>(`/experiments/${enc(eid)}/notebook/kernel${q(path)}`, { run_all: runAll, runner_id: runnerId, confirm }),
   /** a host's kernel: send the files changed since they were sent (never deletes there) */
   push: (eid: string, path: string) => post<{ files: string[] }>(`/experiments/${enc(eid)}/notebook/kernel/push${q(path)}`, {}),
   /** a host's kernel: bring outputs/ back into sessions/<id>/outputs/ */

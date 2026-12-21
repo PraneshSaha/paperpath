@@ -680,8 +680,10 @@ def entries(
                     "session": {"id": r[20], "notebook": r[21], "started_at": r[22], "ended_at": r[23],
                                 "end_reason": r[24], "runner_kind": r[25], "cost": r[26], "cells": r[27],
                                 "errors": r[28], "runner": r[29],
-                                # a host's session: what outputs/ held once back at its end (None: it couldn't)
-                                **{k: v for k, v in (json.loads(r[30]) if r[30] else {}).items() if k == "pulled"}}
+                                # a host's session: what outputs/ held once back at its end (None: it couldn't);
+                                # a pod's: its machine ("RTX A4000")
+                                **{("machine" if k == "gpu" else k): v
+                                   for k, v in (json.loads(r[30]) if r[30] else {}).items() if k in ("pulled", "gpu")}}
                     if r[20] else None, "finding": None})  # fmt: skip
     if not found:
         return out

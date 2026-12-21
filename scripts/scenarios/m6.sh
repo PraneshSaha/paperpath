@@ -269,7 +269,7 @@ N)  # the runs page
   check N1 "Runs lists the local, SSH and RunPod runs with result, runner, time and cost, plus the month's RunPod spend" '
     await waitFor(()=>q("[data-testid=run-row]")); const rows=qa("[data-testid=run-row]").map(r=>norm(r.innerText));
     const rp=rows.find(r=>/RunPod/.test(r)); const ssh=rows.find(r=>/gpu-box/.test(r));
-    return [!!rp && /\$\d/.test(rp) && !!ssh && /RunPod this month: \$/.test(document.body.innerText), rows.length+" rows · "+(rp||"no runpod row").slice(0,120)];'
+    return [!!rp && /\$\d/.test(rp) && !!ssh && /RunPod this month: <?\$/.test(document.body.innerText), rows.length+" rows · "+(rp||"no runpod row").slice(0,120)];'
   # a live run shows Stop, and Stop works from here
   go "$(IMPL 1)"; sleep 2
   click '[data-testid=runner]'; js 'btnByText("gpu-box").click(); return "ok";' >/dev/null; sleep 1; click '[data-testid=runner-confirm]'; sleep 1

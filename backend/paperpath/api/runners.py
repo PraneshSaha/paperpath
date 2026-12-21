@@ -142,6 +142,8 @@ class PaidEstimateIn(BaseModel):
     budget: float | None = Field(default=None, gt=0, le=500)
     keep_minutes: int = Field(default=0, ge=0, le=120)
     continue_from: dict[str, Any] | None = None  # {volume_id, version?}: the volume a Continue from attaches
+    # a notebook session (M9b-2c): {idle_minutes, deadline_minutes}; the worst case is rate × deadline
+    session: dict[str, Any] | None = None
 
 
 @router.post("/runs/estimate")
@@ -238,6 +240,44 @@ async def all_runs(rt: RT, limit: int = 100) -> dict[str, Any]:
                 "cost_actual": run["cost_actual"], "cost_estimate": run["cost_estimate"], "remote": run["remote"],
                 "experiment": {"id": xid, "title": xtitle} if xid else None,
             })  # fmt: skip
+        out += _session_rows(c, limit)
         spent = remote_runs.spent_by_provider(c)
+    out.sort(key=lambda r: r["created_at"] or "", reverse=True)
     # month_spent (RunPod) stays for the current page; `spent` is per provider (docs/phases/M9a.md §9.1)
-    return {"runs": out, "month_spent": spent["runpod"], "spent": spent}
+    return {"runs": out[:limit], "month_spent": spent["runpod"], "spent": spent}
+
+
+def _session_rows(c: Any, limit: int) -> list[dict[str, Any]]:
+    """Notebook sessions as rows of type "notebook" (docs/phases/M9b.md §9b.3): their machine, how long and
+    what they cost (so far, while one is on)."""
+    from datetime import datetime
+
+    from paperpath.services import kernels
+
+    out = []
+    for r in c.execute(
+        f"SELECT {', '.join('s.' + k.strip() for k in kernels._COLS.split(','))}, x.title, rn.name, rn.kind "
+        "FROM notebook_sessions s "
+        "JOIN experiments x ON x.id = s.experiment_id LEFT JOIN runners rn ON rn.id = s.runner_id "
+        "ORDER BY s.started_at DESC, s.rowid DESC LIMIT ?",
+        (limit,),
+    ).fetchall():
+        s = kernels._row(r[:-3])
+        live = s["status"] != "ended"
+        secs = None
+        if s["ended_at"] and s["started_at"]:
+            secs = (
+                datetime.fromisoformat(s["ended_at"]) - datetime.fromisoformat(s["started_at"])
+            ).total_seconds()
+        ref = kernels._ref(s)
+        out.append({
+            "id": s["id"], "kind": "notebook", "status": "running" if live else "ended", "end_reason": s["end_reason"],
+            "notebook": s["notebook"], "experiment": {"id": s["experiment_id"], "title": r[-3]},
+            "runner": r[-2], "runner_kind": r[-1] or s["kind"], "created_at": s["started_at"],
+            "started_at": s["started_at"], "ended_at": s["ended_at"], "seconds": secs,
+            "cost_actual": kernels.session_cost(s) if live and s["price_per_hr"] else s["cost_actual"],
+            "cost_estimate": None, "remote": {"gpu": ref.get("gpu")} if ref.get("gpu") else None,
+            "level": None, "level_title": None, "paper_title": None, "node_id": None, "path_id": None,
+            "passed": None, "total": None,
+        })  # fmt: skip
+    return out

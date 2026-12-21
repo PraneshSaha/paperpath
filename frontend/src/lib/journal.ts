@@ -100,6 +100,8 @@ export interface EntrySession {
   errors: number;
   /** a host's session: what outputs/ held when it came back at the end (null: it couldn't) */
   pulled?: string[] | null;
+  /** a pod's machine ("RTX A4000", M9b-2c) */
+  machine?: string | null;
 }
 export interface Entry {
   id: string;

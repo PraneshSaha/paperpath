@@ -288,16 +288,22 @@ async def patch_notebook(eid: str, path: str, body: CellOps, rt: RT) -> dict[str
 
 class StartKernel(BaseModel):
     run_all: bool = False
-    runner_id: str = Field(default="local", max_length=40)  # this Mac, or an SSH host (M9b-2b)
+    runner_id: str = Field(
+        default="local", max_length=40
+    )  # this Mac, an SSH host (M9b-2b) or RunPod (M9b-2c)
+    # a paid machine's confirmation: {machine, budget, total, session: {idle_minutes, deadline_minutes}}
+    confirm: dict[str, Any] | None = None
 
 
 @router.post("/experiments/{eid}/notebook/kernel")
 async def start_kernel(eid: str, path: str, rt: RT, body: StartKernel | None = None) -> dict[str, Any]:
-    """Start a kernel on the machine picked: this Mac at once; a host once it's connected and set up
-    (the toolbar follows the steps)."""
+    """Start a kernel on the machine picked: this Mac at once; a host or a pod once it's there and set up
+    (the toolbar follows the steps). A pod needs the cost confirmation's `confirm`."""
     b = body or StartKernel()
     with _Err():
-        return await _kernels(rt).start(eid, path, run_all=b.run_all, runner_id=b.runner_id)
+        return await _kernels(rt).start(
+            eid, path, run_all=b.run_all, runner_id=b.runner_id, confirm=b.confirm
+        )
 
 
 class RunCells(BaseModel):

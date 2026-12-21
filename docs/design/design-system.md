@@ -228,11 +228,16 @@ Rules:
 - **Notebook** (`/journal/$expId/nb?path=`, M9b): breadcrumb, mono h1 with the save status, then the sticky
   `.nbbar` toolbar: the kernel pill (`.kpill` none / starting / idle / busy / lost / unreachable / failed: idle
   good, busy and starting accent, lost and unreachable warn, failed bad), the `.costline` (machine · free, and
-  a starting host's step), the actions (Run all, Interrupt, Restart, Restart and run all, Push files and Pull
+  a starting host's step; a paid kernel: "RunPod · RTX A4000 · **$0.29** so far · 3h 20m left · stops after
+  30 min idle", the cost counted on the page from the rate), the actions (Run all, Interrupt, Restart, Restart and run all, Push files and Pull
   outputs for a host's kernel, Stop). Below it at most one state `Callout`: the idle countdown with Keep alive,
   "Can't reach <host>" (warn; the kernel may be fine), "didn't start on <host>" with the reason, or lost.
   **Start kernel** is a `Drawer` whose "Where it runs" is a `.runnerseg` (a grid of `aria-pressed` buttons:
   name over a muted one-line note), then an info `Callout` saying where the files live and when it stops.
+  Picking a paid machine opens `PaidConfirmDrawer` in **session mode** instead, with the same "Where it runs"
+  on top (`lead`): the machine picker, "Stop when idle for" and "Stop at the latest after" selects (deadlines
+  the per-run limit can't buy are left out, and the hint says the longest it allows), "It bills while it's on",
+  at most = deadline × rate, this month with live sessions, and Start reads "Start for at most $X".
 - **Journal entry** (`EntryItem`, `.journal-entry`): a 2px left rule (accent for a run); meta line (time,
   experiment link, paper link, run pill, runner · time · cost); a run's log tail in `.console` with no
   minimum height; the note; Edit / "+ Add what this shows" / Delete (notes only).
@@ -340,6 +345,10 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-21 (M9b-2c)**: notebook kernels on RunPod. `PaidConfirmDrawer` gains a session mode (`session`,
+  `lead`, `children`, `description`); the kernel toolbar's paid cost line; Runs lists notebook sessions (a
+  `notebook` pill, "Notebook", "ended (idle)", and a Stop that stops the kernel); a pod session's journal line
+  names its machine.
 - **2026-12-21 (M9b-2b)**: notebook kernels on SSH hosts. `.runnerseg` (the machine choice in Start kernel)
   and the `unreachable` / `failed` kernel pills; the Notebook pattern above; a session's journal line names
   the host and what `outputs/` brought back.

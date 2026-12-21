@@ -105,7 +105,10 @@ function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean 
           ) : (
             <b className="font-mono text-fg">{ns.notebook}</b>
           )}
-          <span>{ns.runner_kind ? runnerLabel({ kind: ns.runner_kind as RunnerKind, name: ns.runner ?? "" }) : ""}</span>
+          <span>
+            {ns.runner_kind ? runnerLabel({ kind: ns.runner_kind as RunnerKind, name: ns.runner ?? "" }) : ""}
+            {ns.machine ? ` · ${ns.machine}` : ""}
+          </span>
           {ns.ended_at && <span>{duration((new Date(ns.ended_at).getTime() - new Date(ns.started_at).getTime()) / 1000)}</span>}
           {ns.cost ? <span>{money(ns.cost)}</span> : null}
           <Pill tone={ns.end_reason === "lost" || ns.end_reason === "crashed" ? "warn" : "neutral"}>{SESSION_END[ns.end_reason ?? ""] ?? ns.end_reason ?? "ended"}</Pill>

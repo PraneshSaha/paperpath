@@ -7,6 +7,9 @@ It uses the API key saved in PaperPath (Preferences → Compute). It rents ONE C
 case. The pod is named with a throwaway install id, so PaperPath's sweep never mistakes it for one of yours.
 It prints PASS/FAIL per rule; exit code 0 only if every check passed.
 
+With `--session` it runs the notebook-session latency check instead (scripts/runpod_session_check.py; add
+`--fake` for a dry run against the fake RunPod).
+
 What it checks, through the same client, key and pod command PaperPath uses:
   1. the key works; the CPU catalogue lists types with a price per vCPU
   2. a CPU pod is created from a `cpu` body (no `gpu`), the CPU image, and a disk within the type's cap
@@ -151,4 +154,11 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
+    if (
+        "--session" in sys.argv
+    ):  # the notebook-session latency check (M9b-2c): scripts/runpod_session_check.py
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runpod_session_check import main as session_main
+
+        sys.exit(session_main(fake="--fake" in sys.argv))
     sys.exit(asyncio.run(main()))

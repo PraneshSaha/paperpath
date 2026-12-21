@@ -5,9 +5,12 @@
 # a lost kernel and Restart and run all, Stop and the journal entry. Driven through a real, headed browser.
 # M9b-2b (section H): a kernel on an SSH host (the user-space sshd in $WORK/sshd): pick it in Start kernel,
 # run, Push files, Pull outputs, the host going away (Can't reach the kernel) and back, Stop and the journal.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H
-# The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H needs it
-# started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H).
+# M9b-2c (section P): a kernel on a RunPod pod against the fakes (the fake RunPod on 7992, its pods the test
+# sshd): Start kernel's paid drawer in session mode, start, run, the cost line, the /runs row, Stop, the journal.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H P
+# The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
+# started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
+# PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}.
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (the scratch server's data folder), BASE; WORK for H.
 set -u
 source "${0:A:h}/lib.sh"
@@ -328,6 +331,81 @@ print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, 
   shot H-start-390
   $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
   shcheck H13 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
+  ;;
+
+P)  # M9b-2c: a kernel on RunPod (the fakes); nothing here talks to RunPod
+  : ${WORK:?}
+  E=$(EXP)
+  mkdir -p $WORK/pods
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd) >/dev/null
+  (cd $ROOT && PAPERPATH_DEV=1 nohup uv run paperpath dev fake-runpod $WORK/sshd $WORK/pods --port 7992 >> $WORK/fake.log 2>&1 & echo $! > $WORK/fake.pid)
+  for i in $(seq 1 30); do curl -s http://127.0.0.1:7992/__calls >/dev/null && break; sleep 0.5; done
+  apiSh PUT /runners/runpod '{"api_key":"rp_fake_test_key","budget":2,"monthly_cap":20}' >/dev/null
+  apiSh POST /experiments/$E/notebooks '{"name":"pod"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=pod.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  OPS=$(C0=$C0 python3 -c '
+import json,os
+print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/pod.txt\").write_text(\"ok\")\nprint(\"on the pod\", 6*7)"}]}))')
+  apiSh PATCH "/experiments/$E/notebook?path=pod.ipynb" "$OPS" >/dev/null
+  shcheck P0 "setup: the test sshd, the fake RunPod on 7992 and its key saved" $(curl -s http://127.0.0.1:7992/__calls >/dev/null && [ -f $WORK/sshd/port ] && echo 1 || echo 0) "port=$(cat $WORK/sshd/port 2>/dev/null)"
+  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  click '[data-testid=nb-machine-runpod]'; sleep 0.5
+  check P1 "picking RunPod turns Start kernel into the cost confirmation: idle 30 min, at the latest 4 h, bills while on, at most rate × deadline, this month with sessions" '
+    const d=await waitFor(()=>q("[data-testid=paid-total]") && q("[data-testid=pc-session]") && q("[role=dialog]"),20000); const t=norm(d?.innerText);
+    const total=txt("[data-testid=paid-total]"); const btn=txt("[data-testid=paid-confirm]");
+    return [q("[data-testid=nb-machine-runpod]")?.getAttribute("aria-pressed")==="true" && q("#pc-idle")?.value==="30" && q("#pc-deadline")?.value==="240"
+      && /bills while it.s on, idle or not/.test(t) && total==="$0.68" && /4 h × \$0\.17\/hr/.test(t) && /live runs and sessions included/.test(t)
+      && /allows up to 11 h 45 min/.test(t) && btn==="Start for at most $0.68" && /copied to the pod/.test(t), total+" · "+btn+" · "+t.slice(0,160)];'
+  shot P-drawer-1280
+  pick '#pc-deadline' 120; sleep 1.5
+  check P2 "a 2 h deadline halves the worst case" '
+    await waitFor(()=>txt("[data-testid=paid-total]")==="$0.34",10000); return [txt("[data-testid=paid-confirm]")==="Start for at most $0.34", txt("[data-testid=paid-confirm]")];'
+  click '[data-testid=paid-confirm]'
+  check P3 "starting: the toolbar says RunPod and the step (the pod, then the environment)" '
+    await waitFor(()=>kst()==="starting"||kst()==="idle",15000); const m=txt("[data-testid=nb-machine]"); return [/^RunPod/.test(m), kst()+" · "+m];'
+  waitJs 600 'q("[data-testid=kernel]")?.dataset.status==="idle"'
+  check P4 "ready on the pod: the cost line shows the machine, the cost so far, the time left and the idle limit" '
+    const m=txt("[data-testid=nb-machine]"); return [kst()==="idle" && /^RunPod · RTX A4000 · (\$0\.\d\d|<\$0\.01) so far · 1h \d+m left · stops after 30 min idle/.test(m) && !!q("[data-testid=nb-push]"), kst()+" · "+m];'
+  shot P-ready-1280
+  js 'sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check P5 "a cell runs on the pod" '
+    await waitFor(()=>/on the pod 42/.test(outTxt(0)),40000); return [/on the pod 42/.test(outTxt(0)), outTxt(0)];'
+  go /runs; sleep 2.5
+  check P6 "Runs lists the live session as a notebook on RunPod · RTX A4000, running, with Stop" '
+    const r=await waitFor(()=>qa("[data-testid=run-row]").find(x=>/pod\.ipynb/.test(x.innerText)),15000); const t=norm(r?.innerText);
+    return [!!r && /notebook/.test(t) && /Notebook/.test(t) && /RunPod · RTX A4000/.test(t) && /running/.test(t) && !!r.querySelector("[data-testid=runs-stop-kernel]"), t.slice(0,180)];'
+  shot P-runs-live-1280
+  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  click '[data-testid=nb-stop]'
+  check P7 "Stop ends the kernel (outputs/ pulled, the pod terminated)" '
+    const t=await waitFor(()=>/Kernel stopped/.test(toastTxt()) && toastTxt(),10000);
+    await waitFor(()=>kst()==="none",60000); return [kst()==="none" && !!t, kst()+" · "+(t||"no toast")];'
+  sleep 3
+  POD=$(sqlite3 "$DB" "select json_extract(ref_json,'$.pod_id') from notebook_sessions where notebook='pod.ipynb' order by started_at desc limit 1")
+  ST=$(curl -s http://127.0.0.1:7992/__calls | python3 -c "import json,sys; print(next((p['status'] for p in json.load(sys.stdin)['pods'] if p['id']=='$POD'),'?'))")
+  shcheck P8 "the pod is terminated and outputs/pod.txt came back" $([ "$ST" = TERMINATED ] && ls $HOMEDIR/experiments/$E/sessions/nbs-*/outputs/pod.txt >/dev/null 2>&1 && echo 1 || echo 0) "pod=$POD status=$ST"
+  go /runs; sleep 2.5
+  check P9 "Runs: the session ended (stopped), with its cost, and RunPod this month counts it" '
+    const r=await waitFor(()=>qa("[data-testid=run-row]").find(x=>/pod\.ipynb/.test(x.innerText) && /ended/.test(x.innerText)),15000); const t=norm(r?.innerText);
+    return [!!r && /ended \(stopped\)/.test(t) && /(\$0\.\d\d|<\$0\.01)/.test(t) && /RunPod this month/.test(norm(document.body.innerText)), t.slice(0,180)];'
+  go /journal/$E; sleep 2
+  check P10 "the journal has the pod session: RunPod · RTX A4000, its cost, stopped, outputs/ pulled" '
+    const x=await waitFor(()=>qa("[data-testid=entry-session]").map(e=>norm(e.innerText)).find(t=>/pod\.ipynb/.test(t)),20000);
+    return [!!x && /RunPod · RTX A4000/.test(x) && /(\$0\.\d\d|<\$0\.01)/.test(x) && /stopped/.test(x) && /pod\.txt/.test(x), (x||"none").slice(0,180)];'
+  shot P-journal-1280
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  click '[data-testid=nb-machine-runpod]'; sleep 2
+  check P11 "390 px: the session confirmation fits, no horizontal page scroll" '
+    await waitFor(()=>q("[data-testid=pc-session]"),15000); const r=q("[data-testid=paid-confirm]")?.getBoundingClientRect();
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!r && r.right<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
+  shot P-drawer-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  shcheck P12 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
+  [ -s "$WORK/fake.pid" ] && { p=$(cat "$WORK/fake.pid"); pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null; : > "$WORK/fake.pid"; }
   (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
   ;;
 
