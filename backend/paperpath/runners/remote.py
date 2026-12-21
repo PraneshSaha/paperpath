@@ -429,8 +429,10 @@ async def ensure_uv(t: Target, on_line: Callable[[str], Any]) -> None:
         on_line(ln)
 
 
-async def touch_heartbeat(t: Target) -> None:
-    await sh(t, f"mkdir -p {qbase(t)} && touch {qbase(t)}/.heartbeat", timeout_s=30)
+async def touch_heartbeat(t: Target, *, syncing: bool = False) -> None:
+    """A pod's dead-man reads these: `.heartbeat` (PaperPath is there) and `.syncing` (volumes coming home)."""
+    extra = f" {qbase(t)}/.syncing" if syncing else ""
+    await sh(t, f"mkdir -p {qbase(t)} && touch {qbase(t)}/.heartbeat{extra}", timeout_s=30)
 
 
 async def env_python_device(t: Target, h: str, probe_src: str) -> str:

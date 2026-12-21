@@ -1,5 +1,8 @@
-"""Volumes on an SSH host (docs/phases/M9c.md §c.3): a per-host cache of each volume, a copy of it per run,
-syncs back while PaperPath is open and once at the end.
+"""Volumes on an SSH host or a RunPod pod (docs/phases/M9c.md §c.3): a per-host cache of each volume (SSH), a
+copy of it per run, syncs back while PaperPath is open and once at the end.
+
+A pod is new for every run, so there's no cache there: each version goes straight into the run's copy
+(`direct`), alongside the environment install, and the upload rate is kept for the next estimate.
 
 On the host, under the runner folder:
 - `volumes/<vol-id>/cache/`: the last version sent there (`volume_caches` says which); refreshed by
@@ -24,6 +27,7 @@ import os
 import re
 import shlex
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -35,7 +39,8 @@ log = logging.getLogger(__name__)
 
 SYNC_S = float(os.environ.get("PAPERPATH_VOLUME_SYNC_S", "600"))  # a pref with the UI step
 QUIET_S = float(os.environ.get("PAPERPATH_VOLUME_QUIET_S", "60"))
-SUPPORTED = ("ssh",)  # RunPod and Modal get volumes in their own steps
+SUPPORTED = ("ssh", "runpod")  # Modal gets volumes in its own step
+FINAL_TRIES = 3
 
 LIST_PY = r"""
 import json, os, stat, sys, time
@@ -119,50 +124,41 @@ class VolumeSync:
             return [a for a in vol.lease_attachments(c, lease) if a["state"] != "released"]
 
     # -- to the host --------------------------------------------------------------------------------
-    async def attach(self, t: remote.Target, lease: str, runner_id: str) -> dict[str, str]:
+    async def attach(
+        self, t: remote.Target, lease: str, runner_id: str, *, direct: bool = False
+    ) -> dict[str, str]:
         """Send each attached version to the host's cache (if it isn't there), make the run's copies, and
-        return the variables for run.json (paths relative to the run folder, which the wrapper resolves)."""
+        return the variables for run.json (paths relative to the run folder, which the wrapper resolves).
+        `direct` (a pod): no cache; each version goes straight into the run's copy, once."""
         atts = self.attachments(lease)
         if not atts:
             return {}
-        need = sum(a["bytes"] for a in self._sizes(atts))
+        sizes = [x["bytes"] for x in self._sizes(atts)]
+        need = sum(sizes)
+        copies = 1 if direct else 2
         info = await remote.probe(t)
         free = int(info.get("free_kb") or 0) * 1024
-        if free and need * 2 + vol.DISK_MARGIN > free:
+        if free and need * copies + vol.DISK_MARGIN > free:
             raise vol.VolumeError(
-                f"{t.host} has {free / 1024**3:.1f} GB free; the attached volumes need about {need * 2 / 1024**3:.1f} GB.",
+                f"{t.host} has {free / 1024**3:.1f} GB free; the attached volumes need about {need * copies / 1024**3:.1f} GB.",
                 409,
             )
         env: dict[str, str] = {}
         links: list[str] = []
-        for a in atts:
+        sent, t0 = 0, time.monotonic()
+        for a, size in zip(atts, sizes, strict=True):
             vid, n = a["volume_id"], a["version_in"]
-            async with self.locks.setdefault((runner_id, vid), asyncio.Lock()):
-                with self.db.read() as c:
-                    r = c.execute(
-                        "SELECT version FROM volume_caches WHERE volume_id = ? AND runner_id = ?",
-                        (vid, runner_id),
-                    ).fetchone()
-                if r and r[0] == n:
-                    self.drv.line(lease, f"{a['name']} v{n} is on {t.host} already.")
-                else:
-                    self.drv.line(lease, f"Sending {a['name']} v{n} to {t.host} (only what changed)…")
-                    await remote.sh(t, f"mkdir -p {remote.qbase(t)}/volumes/{vid}/cache", timeout_s=30)
-                    o = await remote.call(
-                        rsync_push(t, vol.version_dir(self.home, vid, n), f"volumes/{vid}/cache/"),
-                        timeout_s=6 * 3600,
-                    )
-                    if o.returncode:
-                        raise remote.RemoteError(
-                            f"Sending {a['name']} to {t.host} failed: {o.stderr.strip()[-300:]}"
-                        )
-                    async with self.db.write() as c:
-                        c.execute(
-                            "INSERT INTO volume_caches(volume_id, runner_id, version, synced_at) VALUES (?,?,?,?) "
-                            "ON CONFLICT(volume_id, runner_id) DO UPDATE SET version = excluded.version, synced_at = excluded.synced_at",
-                            (vid, runner_id, n, _now()),
-                        )
-                await self._copy(t, lease, a)
+            if direct:  # a pod: straight into the run's copy
+                self.drv.line(lease, f"Sending {a['name']} v{n} to {t.host}…")
+                work = _work(t, lease, vid)
+                await self._send(t, a, f"volwork/{lease}/{vid}/", work)
+                if a["mode"] == "ro":
+                    await self._read_only(t, a, work)
+                sent += size
+            else:
+                async with self.locks.setdefault((runner_id, vid), asyncio.Lock()):
+                    await self._cached(t, lease, runner_id, a)
+                    await self._copy(t, lease, a)
             if a["mode"] == "rw":  # the local staging clone the syncs pull into
                 w = vol.work_dir(self.home, vid, lease)
                 if not w.exists():
@@ -174,7 +170,61 @@ class VolumeSync:
             links.append(f"ln -sfn ../../../volwork/{lease}/{vid} {shlex.quote(a['name'])}")
         d = f"{remote.qbase(t)}/runs/{lease}/volumes"
         await remote.sh(t, f"mkdir -p {d} && cd {d} && " + " && ".join(links), timeout_s=30)
+        if direct and sent >= 32 * 1024**2:  # enough to time: the rate the next estimate uses
+            await self._measured(runner_id, sent / max(1e-3, time.monotonic() - t0))
         return env
+
+    async def _send(self, t: remote.Target, a: dict[str, Any], dst_rel: str, dst_q: str) -> None:
+        await remote.sh(t, f"mkdir -p {dst_q}", timeout_s=30)
+        o = await remote.call(
+            rsync_push(t, vol.version_dir(self.home, a["volume_id"], a["version_in"]), dst_rel),
+            timeout_s=6 * 3600,
+        )
+        if o.returncode:
+            raise remote.RemoteError(f"Sending {a['name']} to {t.host} failed: {o.stderr.strip()[-300:]}")
+
+    async def _cached(self, t: remote.Target, lease: str, runner_id: str, a: dict[str, Any]) -> None:
+        """The host's cache holds this version (sent only if it doesn't)."""
+        vid, n = a["volume_id"], a["version_in"]
+        with self.db.read() as c:
+            r = c.execute(
+                "SELECT version FROM volume_caches WHERE volume_id = ? AND runner_id = ?", (vid, runner_id)
+            ).fetchone()
+        if r and r[0] == n:
+            self.drv.line(lease, f"{a['name']} v{n} is on {t.host} already.")
+            return
+        self.drv.line(lease, f"Sending {a['name']} v{n} to {t.host} (only what changed)…")
+        await self._send(
+            t, a, f"volumes/{vid}/cache/", f"{remote.qbase(t)}/volumes/{vol.check_id(vid)}/cache"
+        )
+        async with self.db.write() as c:
+            c.execute(
+                "INSERT INTO volume_caches(volume_id, runner_id, version, synced_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(volume_id, runner_id) DO UPDATE SET version = excluded.version, synced_at = excluded.synced_at",
+                (vid, runner_id, n, _now()),
+            )
+
+    async def _measured(self, runner_id: str, bps: float) -> None:
+        """Keep the runner's upload rate (a running average) for the next estimate (§R 17)."""
+        async with self.db.write() as c:
+            r = c.execute("SELECT config_json FROM runners WHERE id = ?", (runner_id,)).fetchone()
+            if r is None:
+                return
+            cfg = json.loads(r[0] or "{}")
+            old = float(cfg.get("upload_bps") or 0)
+            cfg["upload_bps"] = round(bps if not old else 0.5 * old + 0.5 * bps)
+            c.execute("UPDATE runners SET config_json = ? WHERE id = ?", (json.dumps(cfg), runner_id))
+
+    async def _read_only(self, t: remote.Target, a: dict[str, Any], dst: str) -> None:
+        o = await remote.sh(
+            t,
+            f"find {dst} -type f -exec chmod a-w {{}} + && find {dst} -type d -exec chmod a-w {{}} +",
+            timeout_s=3600,
+        )
+        if o.returncode:
+            raise remote.RemoteError(
+                f"Making {a['name']} read-only on {t.host} failed: {(o.stderr or o.stdout).strip()[-300:]}"
+            )
 
     def _sizes(self, atts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         q = "SELECT bytes FROM volume_versions WHERE volume_id = ? AND n = ?"
@@ -191,15 +241,13 @@ class VolumeSync:
             f"mkdir -p {remote.qbase(t)}/volwork/{lease} && if test ! -e {dst}; then "
             f"if cp --version >/dev/null 2>&1; then {gnu} {src} {dst}; else cp -Rp {src} {dst}; fi; fi"
         )
-        if ro:
-            cmd += (
-                f" && find {dst} -type f -exec chmod a-w {{}} + && find {dst} -type d -exec chmod a-w {{}} +"
-            )
         o = await remote.sh(t, cmd, timeout_s=3600)
         if o.returncode:
             raise remote.RemoteError(
                 f"Copying {a['name']} on {t.host} failed: {(o.stderr or o.stdout).strip()[-300:]}"
             )
+        if ro:
+            await self._read_only(t, a, dst)
 
     # -- back -----------------------------------------------------------------------------------------
     async def _list(self, t: remote.Target, python: str, path: str) -> dict[str, Any]:
@@ -298,24 +346,31 @@ class VolumeSync:
             await self.sync_now(t, python, lease)
         self.last.setdefault(lease, loop_time)
 
-    async def final(self, t: remote.Target, python: str, lease: str) -> None:
-        """At the end of the run: each read-write copy becomes the run-end version (3 tries); read-only
-        copies are dropped; the host's copies are removed once they're safe here."""
+    async def final(self, t: remote.Target, python: str, lease: str, *, until: float | None = None,
+                    host_goes: bool = False) -> dict[str, str]:  # fmt: skip
+        """At the end of the run: each read-write copy becomes the run-end version; read-only copies are
+        dropped; the host's copies are removed once they're safe here. Tries FINAL_TRIES times, and on until
+        `until` (epoch seconds: a pod's reserve) while there's time. A copy that can't come back ends
+        `partial` (what the interval syncs brought is kept as a version) or `failed`; `host_goes`: the copy
+        on the host is lost with it (a pod), which the run says. → {volume name: sync state}."""
         self.last.pop(lease, None)
         atts = self.attachments(lease)
+        states: dict[str, str] = {}
         if not atts:
-            return
+            return states
         all_safe = True
         for a in atts:
             if a["mode"] != "rw":
                 async with self.db.write() as c:
                     c.execute("UPDATE volume_attachments SET state = 'released', sync_state = 'synced', last_sync_at = ? "
                               "WHERE id = ?", (_now(), a["id"]))  # fmt: skip
+                states[a["name"]] = "synced"
                 continue
             async with self.db.write() as c:
                 c.execute("UPDATE volume_attachments SET state = 'syncing' WHERE id = ?", (a["id"],))
             err: Exception | None = None
-            for i in range(3):
+            i = 0
+            while True:
                 try:
                     r = await self.pull(t, python, lease, a, final=True)
                     staging = vol.work_dir(self.home, a["volume_id"], lease)
@@ -332,21 +387,63 @@ class VolumeSync:
                         )
                         vol.prune(c, self.home, a["volume_id"])
                     self.drv.line(lease, f"Kept {a['name']} as v{n} ({r['files']} files from {t.host}).")
+                    states[a["name"]] = "synced"
                     err = None
                     break
                 except (remote.RemoteError, vol.VolumeError, OSError, ValueError) as e:
                     err = e
-                    await asyncio.sleep(2 * (i + 1))
+                    i += 1
+                    wait = min(30.0, 2.0 * i)
+                    if i >= FINAL_TRIES and (until is None or time.time() + wait + 60 > until):
+                        break
+                    if i >= FINAL_TRIES:
+                        self.drv.line(
+                            lease,
+                            f"Couldn't bring {a['name']} back yet ({e}); trying again while the pod is held.",
+                        )
+                    await asyncio.sleep(wait)
             if err is not None:
                 all_safe = False
-                msg = (f"Couldn't bring {a['name']} back from {t.host} ({err}). It's still there in "
-                       f"volwork/{lease}/{a['volume_id']}; v{a['version_in']} here is unchanged.")  # fmt: skip
-                async with self.db.write() as c:
-                    c.execute("UPDATE volume_attachments SET state = 'released', sync_state = 'failed', message = ? WHERE id = ?",
-                              (msg, a["id"]))  # fmt: skip
-                self.drv.line(lease, msg)
+                states[a["name"]] = await self._not_back(t, lease, a, err, host_goes)
         if all_safe:
             await self._cleanup(t, lease)
+        return states
+
+    async def _not_back(
+        self, t: remote.Target, lease: str, a: dict[str, Any], err: Exception, host_goes: bool
+    ) -> str:
+        """The final sync failed. What the interval syncs brought (whole, settled files) becomes a version
+        marked partial; else nothing changed. Either way the run says what was lost."""
+        staging = vol.work_dir(self.home, a["volume_id"], lease)
+        where = (f"It was on {t.host}, which is now released, so the rest is lost" if host_goes
+                 else f"The rest is still on {t.host} in volwork/{lease}/{a['volume_id']}")  # fmt: skip
+        if a.get("last_sync_at") and staging.exists():
+            man = await asyncio.to_thread(
+                vol.manifest, staging, vol.read_manifest(self.home, a["volume_id"], a["version_in"])
+            )
+            col = "session_id" if lease.startswith("nbs-") else "run_id"
+            async with self.db.write() as c:
+                n = vol.commit_version(c, self.home, a["volume_id"], staging, man,
+                                       note=f"partial: as of the sync at {a['last_sync_at']}", **{col: lease})  # fmt: skip
+                msg = (f"Couldn't bring {a['name']} back at the end ({err}). Kept what the last sync brought "
+                       f"({a['last_sync_at']}) as v{n}; files written after it are missing. {where}.")  # fmt: skip
+                c.execute("UPDATE volume_attachments SET version_out = ?, state = 'released', sync_state = 'partial', "
+                          "message = ? WHERE id = ?", (n, msg, a["id"]))  # fmt: skip
+                vol.prune(c, self.home, a["volume_id"])
+            self.drv.line(lease, msg)
+            return "partial"
+        with self.db.read() as c:
+            made = c.execute("SELECT created_at FROM volume_versions WHERE volume_id = ? AND n = ?",
+                             (a["volume_id"], a["version_in"])).fetchone()  # fmt: skip
+        msg = (f"Couldn't bring {a['name']} back ({err}). Nothing this run wrote to it came home; the newest "
+               f"version here is still v{a['version_in']} ({made[0] if made else 'unknown date'}). {where}.")  # fmt: skip
+        async with self.db.write() as c:
+            c.execute("UPDATE volume_attachments SET state = 'released', sync_state = 'failed', message = ? WHERE id = ?",
+                      (msg, a["id"]))  # fmt: skip
+        if staging.exists():
+            await asyncio.to_thread(vol.discard, self.home, staging, f"{a['volume_id']}-work-{lease}")
+        self.drv.line(lease, msg)
+        return "failed"
 
     async def _cleanup(self, t: remote.Target, lease: str) -> None:
         """Remove the run's copies on the host: a validated literal path, moved aside, then deleted."""

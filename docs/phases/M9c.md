@@ -52,6 +52,31 @@ the screens come with the UI step). As built:
 - Notebook kernels on this Mac attach the experiment's volumes in the session's insert transaction (one
   writer still holds), get the clones' variables in the kernel env, and release at `_end`.
 
+**Step 3 (2026-12-21)**: RunPod fixes and volumes (backend; the drawer's volume lines and "keep the pod up"
+come with the UI step). As built:
+- **Dead-man** (`runpod.DEADMAN`): busy = a live wrapper, a `.heartbeat` younger than `FRESH_S` (120 s), or
+  a `.syncing` marker younger than the idle limit; so a fresh heartbeat or a sync in progress keeps a pod
+  whose run has ended (bounded by the deadline). A stale marker (PaperPath gone mid-sync) doesn't.
+  `PP_GRACE_S` = max(grace, keep-up).
+- **Heartbeat around every transfer**: `Remote.beating` touches the heartbeat every `BEAT_S` (45 s) for
+  backends with a dead-man, around everything from install to start (install, volumes, dataset, run
+  folder) and around `_collect` (report, outputs, the final sync, with `.syncing`, removed after).
+- **Volumes on a pod**: `VolumeSync.attach(direct=True)` sends each version straight into
+  `volwork/<run>/<id>/` (no cache; ro made `a-w`), in an `asyncio.TaskGroup` with the env install (SSH
+  uses the same group). Uploads of 32 MB or more record the runner's `upload_bps` (running average).
+- **Estimate** (`attached_volumes` → `runpod.plan_volumes`): the run's own attachments at acquire, the
+  experiment's volumes plus a Continue-from one in the drawer, so both see the same versions. Upload (worst
+  case: half the measured rate, else 4 MB/s of a 4–10 MB/s range), the reserve (read-write volumes back,
+  each at least `RW_MIN_BYTES` = 1 GB, plus `keep_minutes` ≤ 120), and the disk (default 40/20 GB, or half
+  that plus the attached GB). `setup_s` += upload + reserve. A CPU pod whose cap can't hold the disk is
+  refused with a sentence. The estimate returns `volumes` and `setup_minutes`.
+- **The reserve**: the wrapper's limit = min(run limit, deadline − reserve − now − 30 s) (refused under a
+  minute); the budget stop fires at budget − price × reserve.
+- **Final sync**: tries `FINAL_TRIES` (3) and then retries while within the reserve (never past the
+  deadline). A failure ends `partial` (what the interval syncs brought is kept as a version noted
+  "partial: as of the sync at …") or `failed` (the run says the newest version and its date); either says
+  the rest is lost with the pod. `release` records `released_at`; `billed_until` ends there.
+
 ## c.0 What exists today (read from the code)
 - **Outputs**: the transfer skips files over 200 MB (`remote.py:568-569`, Modal `remote_runs.py:1165`), the
   experiment keeps 200 MB in total (`experiments.py:30`, `:412-433`), and a pull is killed after 600 s

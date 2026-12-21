@@ -123,6 +123,7 @@ class PaidConfirm(BaseModel):
     cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")  # RunPod only
     budget: float = Field(gt=0, le=500)
     total: float = Field(ge=0)
+    keep_minutes: int = Field(default=0, ge=0, le=120)  # RunPod: keep the pod up after the run (billed)
 
 
 class RunIn(BaseModel):

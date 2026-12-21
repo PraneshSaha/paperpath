@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ MODAL_ID = "modal"
 LIVE = ("queued", "provisioning", "running")
 POLL_S = 1.5
 TB_SYNC_S = 30.0
+BEAT_S = 45.0  # a pod's heartbeat during transfers (its dead-man waits runpod.FRESH_S)
 
 
 class RunnerError(impl.ImplError):
@@ -619,6 +620,35 @@ async def machine_quote(db: Any, provider: str, raw: dict[str, Any] | None) -> d
     return {**await quote(provider, m), "default": dflt}
 
 
+def attached_volumes(c: sqlite3.Connection, owner: base.Owner, body: dict[str, Any], rid: str | None = None
+                     ) -> list[dict[str, Any]]:  # fmt: skip
+    """[{name, bytes, mode}] a run attaches: the run's own attachments once it exists (acquire), else the
+    experiment's volumes plus a Continue-from one (the drawer). The same versions, so the same estimate."""
+    q = "SELECT bytes FROM volume_versions WHERE volume_id = ? AND n = ?"
+    if rid:
+        atts = [a for a in volumes.lease_attachments(c, rid) if a["state"] != "released"]
+        if atts:
+            return [{"name": a["name"], "mode": a["mode"],
+                     "bytes": (c.execute(q, (a["volume_id"], a["version_in"])).fetchone() or [0])[0] or 0} for a in atts]  # fmt: skip
+    if owner.kind != "experiment":
+        return []
+    out = {v["volume_id"]: {"name": v["name"], "mode": v["mode"], "bytes": v["bytes"]}
+           for v in volumes.experiment_volumes(c, owner.id)}  # fmt: skip
+    cf = body.get("continue_from") or None
+    if cf:
+        vid = volumes.check_id(str(cf.get("volume_id")))
+        n = int(cf.get("version") or volumes.latest(c, vid) or 0)
+        row = c.execute("SELECT v.name, vv.bytes FROM volumes v JOIN volume_versions vv ON vv.volume_id = v.id "
+                        "WHERE v.id = ? AND vv.n = ?", (vid, n)).fetchone()  # fmt: skip
+        if row:
+            out[vid] = {"name": row[0], "mode": "rw", "bytes": row[1] or 0}
+    return list(out.values())
+
+
+def keep_seconds(body: dict[str, Any]) -> float:
+    return 60.0 * max(0, min(runpod.KEEP_MAX_MIN, int(body.get("keep_minutes") or 0)))
+
+
 async def estimate_for(
     db: Any, owner: base.Owner, provider: str, body: dict[str, Any], exclude: str | None = None
 ) -> dict[str, Any]:
@@ -635,6 +665,10 @@ async def estimate_for(
         timeout = owner_timeout(c, owner)
         lvl3 = owner.kind == "level" and impl._ctx(c, owner.id)["level"] == 3
         m, source = resolve_machine(c, owner, provider, body.get("machine") or legacy_machine(provider, body))
+        try:
+            vols = attached_volumes(c, owner, body, exclude)
+        except volumes.VolumeError as e:
+            raise RunnerError(str(e), 422) from None
     budget, cap = float(body.get("budget") or cfg["budget"]), float(cfg["monthly_cap"])
     out: dict[str, Any] = {"provider": provider, "machine": m, "machine_source": source, "budget": budget,
                            "month_spent": held, "monthly_cap": cap, "run_minutes": round(timeout / 60)}  # fmt: skip
@@ -652,6 +686,15 @@ async def estimate_for(
         )
     elif lvl3 and m["kind"] != "gpu":
         reason = reason or "Level 3 trains on a GPU pod: choose a GPU."
+    if not modal:  # volumes: the upload and the reserve are billed; the disk is sized for them (§c.3)
+        cpu = next((x for x in q.get("cpus") or [] if x["id"] == m.get("cpu_id")), None)
+        vp = runpod.plan_volumes(
+            vols, kind=m["kind"], keep_s=keep_seconds(body), measured_bps=cfg.get("upload_bps"),
+            cpu_disk_cap_gb=int(cpu.get("max_disk_gb_per_vcpu") or 10) * int(m["vcpu"]) if cpu else None,
+        )  # fmt: skip
+        setup += vp["upload_s"] + vp["reserve_s"]
+        reason = reason or vp["reason"]
+        out["volumes"] = {**vp, "attached": vols}
     price, max_h, total, why = runpod.plan_run(
         price_per_gpu=price_hr, count=1, run_timeout_s=timeout, budget=budget, month_spent=held, monthly_cap=cap,
         setup_s=setup,
@@ -660,6 +703,7 @@ async def estimate_for(
     # Fable 2: when the per-run limit buys less than the whole run, say how long it will get
     short = max_h * 3600 + 1 < timeout + setup
     out.update(
+        setup_minutes=round(setup / 60),
         machine_name=name, price_per_hr=price, max_minutes=round(max_h * 60), total=total, ok=reason is None,
         reason=reason, stops_after_minutes=max(0, round((max_h * 3600 - setup) / 60)) if short else None,
         # the names the drawer used before machines
@@ -778,7 +822,7 @@ def run_cost(price_per_hr: float, started_at: str, ref: dict[str, Any], now: dat
     assert start is not None
     end = base.billed_until(
         now or datetime.now(UTC), deadline=_ts(ref.get("deadline")), command_started=_ts(ref.get("command_started")),
-        ran_s=ref.get("ran_s"), grace_s=float(ref.get("grace_s", runpod.GRACE_S)),
+        ran_s=ref.get("ran_s"), grace_s=float(ref.get("grace_s", runpod.GRACE_S)), released=_ts(ref.get("released_at")),
     )  # fmt: skip
     return runpod.cost_of(price_per_hr, start, max(start, end))
 
@@ -874,6 +918,7 @@ class RunpodBackend(SshBackend):
 
     kind = "runpod"
     paid = True
+    deadman = True  # the pod's own dead-man switch: Remote.beating keeps it fed during transfers
 
     async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
                       confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
@@ -896,6 +941,9 @@ class RunpodBackend(SshBackend):
             cloud=est["cloud"],
             deadline=deadline.isoformat(),
             budget=est["budget"],
+            reserve_s=est["volumes"]["reserve_s"],
+            keep_s=est["volumes"]["keep_s"],
+            grace_s=max(runpod.GRACE_S, est["volumes"]["keep_s"]),
         )
         # (1) the name is saved before anything exists on RunPod
         await _set_ref(db, rid, ref, status="provisioning", started_at=_now(), price_per_hr=est["price_per_hr"],
@@ -905,16 +953,18 @@ class RunpodBackend(SshBackend):
                            f"at most {est['max_minutes']} min, at most ${est['total']:.2f}).")  # fmt: skip
         env = {
             "PUBLIC_KEY": runpod.public_key(self.drv.home), "PP_DEADMAN": runpod.DEADMAN,
-            "PP_DEADLINE": str(deadline.timestamp()), "PP_IDLE_S": str(runpod.IDLE_S), "PP_GRACE_S": str(runpod.GRACE_S),
+            "PP_DEADLINE": str(deadline.timestamp()), "PP_IDLE_S": str(runpod.IDLE_S),
+            "PP_GRACE_S": str(ref["grace_s"]), "PP_FRESH_S": str(runpod.FRESH_S),
         }  # fmt: skip
+        disk = int(est["volumes"]["disk_gb"])
         async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
             if m["kind"] == "gpu":
                 pod = await cl.create(name=name, gpu_id=m["gpu_id"], count=m["count"], cloud=m["cloud"],
-                                      stop_at=deadline, env=env, args=runpod.pod_args())  # fmt: skip
+                                      stop_at=deadline, env=env, args=runpod.pod_args(), disk_gb=disk)  # fmt: skip
             else:  # a CPU pod: the CPU image, a disk within the type's cap (Fable 8)
                 cpu = next(x for x in est["cpus"] if x["id"] == m["cpu_id"])
                 pod = await cl.create(name=name, cpu_id=m["cpu_id"], vcpu=m["vcpu"], stop_at=deadline, env=env,
-                                      args=runpod.pod_args(), disk_gb=machines.runpod_cpu_disk_gb(m, cpu))  # fmt: skip
+                                      args=runpod.pod_args(), disk_gb=machines.runpod_cpu_disk_gb(m, cpu, disk))  # fmt: skip
             pod_id = str(pod["id"])
             ref["pod_id"] = pod_id
             await _set_ref(db, rid, ref)
@@ -961,8 +1011,29 @@ class RunpodBackend(SshBackend):
         await remote.touch_heartbeat(t)
         await remote.ensure_uv(t, lambda s: self.drv.line(rid, s))
 
-    async def heartbeat(self, t: remote.Target) -> None:
-        await remote.touch_heartbeat(t)
+    async def heartbeat(self, t: remote.Target, syncing: bool = False) -> None:
+        await remote.touch_heartbeat(t, syncing=syncing)
+
+    async def done_syncing(self, t: remote.Target) -> None:
+        await remote.sh(t, f"rm -f {remote.qbase(t)}/.syncing", timeout_s=30)
+
+    def run_timeout(self, ref: dict[str, Any], spec: base.RunSpec) -> float:
+        """The run's own limit: what's left before the deadline once the reserve (bringing volumes home, keep
+        the pod up) is set aside (§c.3)."""
+        d = _ts(ref.get("deadline"))
+        if d is None:
+            return float(spec.timeout_s)
+        left = (d - datetime.now(UTC)).total_seconds() - float(ref.get("reserve_s") or 0) - 30
+        if left < 60:
+            raise impl.ImplError("Setting up took the time this run's budget buys; nothing is left to run it. "
+                                 "Raise the per-run limit and start again.")  # fmt: skip
+        return min(float(spec.timeout_s), left)
+
+    def sync_until(self, ref: dict[str, Any]) -> float | None:
+        """Retries of the final sync hold the pod for at most the reserve, and never past the deadline."""
+        d = _ts(ref.get("deadline"))
+        until = time.time() + float(ref.get("reserve_s") or 0)
+        return min(until, d.timestamp() - 60) if d else until
 
     def past_deadline(self, ref: dict[str, Any]) -> bool:
         d = _ts(ref.get("deadline"))
@@ -980,6 +1051,7 @@ class RunpodBackend(SshBackend):
                     async with runpod.Client(secrets.get_secret(SECRET_RUNPOD) or "") as cl:
                         await cl.terminate(pod_id)
                     ref["terminated"] = _now()
+                    ref["released_at"] = ref["terminated"]  # billing stopped here, not at ran_s + grace
                     self.drv.line(rid, f"Pod {pod_id} terminated.")
                     break
                 except runpod.RunPodError as e:
@@ -1338,6 +1410,31 @@ class Remote:
             raise RunnerError(f"Runs on {kind} aren't supported.", 409)
         return b
 
+    @contextlib.asynccontextmanager
+    async def beating(self, be: Any, t: Any, *, syncing: bool = False) -> AsyncIterator[None]:
+        """Keep a pod's dead-man from taking a long transfer for idleness: touch its heartbeat (and the
+        `.syncing` marker) every BEAT_S while the block runs (§c.3). Backends without a dead-man: nothing."""
+        if not getattr(be, "deadman", False):
+            yield
+            return
+
+        async def beat() -> None:
+            while True:
+                with contextlib.suppress(remote.RemoteError):
+                    await be.heartbeat(t, syncing=syncing)
+                await asyncio.sleep(BEAT_S)
+
+        task = asyncio.create_task(beat())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            if syncing:
+                with contextlib.suppress(remote.RemoteError):
+                    await be.done_syncing(t)
+
     def line(self, rid: str, s: str) -> None:
         p = self.home / "runs" / rid / "log.txt"
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1363,21 +1460,34 @@ class Remote:
             t = await be.acquire(rid, spec, runner, ref, confirm or {}, stop)
             if stop.is_set():
                 raise asyncio.CancelledError
-            await be.install(rid, t, spec)
-            env = {**spec.env, **await be.env(t, spec)}
-            if be.kind in volume_sync.SUPPORTED:  # the attached volumes, on the host (M9c-1 §c.3)
-                ref["vol_python"] = volume_sync.python_for(t, spec.env_hash)
-                env.update(await self.vols.attach(t, rid, runner["id"]))
-            if spec.dataset:
-                (rdir / "dataset.json").write_text(json.dumps(await be.push_dataset(t, rid, spec.dataset)))
-            if spec.entry and not (rdir / spec.entry).exists():
-                raise impl.ImplError(f"There's no {spec.entry} in this workspace to run.")
-            cmd, _ = spec.resolve(be.python(spec))
-            (rdir / "run.json").write_text(json.dumps(remote.run_json(cmd, env, spec.timeout_s, None)))
-            await be.push(t, rdir, rid)
-            if stop.is_set():
-                raise asyncio.CancelledError
-            await be.start(t, rid, spec)
+            async with self.beating(be, t):  # every transfer below, under the pod's heartbeat
+                vol_env: dict[str, str] = {}
+                try:
+                    async with asyncio.TaskGroup() as tg:  # the environment and the volumes go up together
+                        tg.create_task(be.install(rid, t, spec))
+                        if be.kind in volume_sync.SUPPORTED:  # the attached volumes, on the host (M9c-1 §c.3)
+                            ref["vol_python"] = volume_sync.python_for(t, spec.env_hash)
+                            va = tg.create_task(
+                                self.vols.attach(t, rid, runner["id"], direct=be.kind == "runpod")
+                            )
+                except BaseExceptionGroup as eg:  # the first failure, as the handler below knows it
+                    raise eg.exceptions[0] from None
+                if be.kind in volume_sync.SUPPORTED:
+                    vol_env = va.result()
+                env = {**spec.env, **await be.env(t, spec), **vol_env}
+                if spec.dataset:
+                    (rdir / "dataset.json").write_text(
+                        json.dumps(await be.push_dataset(t, rid, spec.dataset))
+                    )
+                if spec.entry and not (rdir / spec.entry).exists():
+                    raise impl.ImplError(f"There's no {spec.entry} in this workspace to run.")
+                cmd, _ = spec.resolve(be.python(spec))
+                limit = be.run_timeout(ref, spec) if hasattr(be, "run_timeout") else spec.timeout_s
+                (rdir / "run.json").write_text(json.dumps(remote.run_json(cmd, env, limit, None)))
+                await be.push(t, rdir, rid)
+                if stop.is_set():
+                    raise asyncio.CancelledError
+                await be.start(t, rid, spec)
             ref["started"] = True
             ref["command_started"] = _now()
             async with db.write() as c:
@@ -1468,8 +1578,13 @@ class Remote:
                 cost = run_cost(float(run["price_per_hr"]), run["started_at"], ref)
                 async with db.write() as c:
                     c.execute("UPDATE impl_runs SET cost_actual = ? WHERE id = ?", (cost, rid))
-                if cost >= float(ref.get("budget") or 1e9) and not stop.is_set():
-                    self.line(rid, f"This run reached its ${ref['budget']:.2f} budget: stopping it.")
+                limit = (
+                    float(ref.get("budget") or 1e9)
+                    - float(run["price_per_hr"]) * float(ref.get("reserve_s") or 0) / 3600
+                )
+                if cost >= limit and not stop.is_set():
+                    self.line(rid, f"This run reached its ${ref['budget']:.2f} budget (less what bringing its volumes home "
+                                   "needs): stopping it." if ref.get("reserve_s") else f"This run reached its ${ref['budget']:.2f} budget: stopping it.")  # fmt: skip
                     stop.set()
             if p.state is not None:
                 if partial:
@@ -1502,6 +1617,13 @@ class Remote:
 
     async def _end(self, rid: str, run: dict[str, Any], owner: base.Owner, be: Any, t: remote.Target, ref: dict[str, Any],
                    state: dict[str, Any], note: str | None = None) -> str:  # fmt: skip
+        async with self.beating(be, t, syncing=bool(ref.get("vol_python"))):
+            rep = await self._collect(rid, run, be, t, ref, state)
+        return await self._finish_end(rid, run, owner, t.host, ref, state, rep, note)
+
+    async def _collect(self, rid: str, run: dict[str, Any], be: Any, t: remote.Target, ref: dict[str, Any],
+                       state: dict[str, Any]) -> dict[str, Any] | None:  # fmt: skip
+        """The report, TensorBoard, outputs/ and each read-write volume home: while the machine is held."""
         rep = None
         if state.get("returncode") is not None or state.get("cancelled") or state.get("timed_out"):
             with contextlib.suppress(remote.RemoteError, OSError, ValueError):
@@ -1514,9 +1636,14 @@ class Remote:
                 with contextlib.suppress(remote.RemoteError, OSError):
                     await be.pull(t, rid, "outputs/", self.home / "runs" / rid / "outputs", max_mb=200)
         if ref.get("vol_python") and not state.get("missing"):  # each read-write volume's run-end version
-            await self.vols.final(t, ref["vol_python"], rid)
+            until = be.sync_until(ref) if hasattr(be, "sync_until") else None
+            await self.vols.final(t, ref["vol_python"], rid, until=until, host_goes=be.kind == "runpod")
+        return rep
+
+    async def _finish_end(self, rid: str, run: dict[str, Any], owner: base.Owner, host: str, ref: dict[str, Any],
+                          state: dict[str, Any], rep: dict[str, Any] | None, note: str | None) -> str:  # fmt: skip
         if state.get("missing"):
-            note = note or f"The run's folder is gone from {t.host}."
+            note = note or f"The run's folder is gone from {host}."
         if note:
             self.line(rid, note)
         if state.get("seconds"):  # how long the command ran: billing stopped soon after (run_cost)

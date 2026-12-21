@@ -140,6 +140,8 @@ class PaidEstimateIn(BaseModel):
     count: int | None = Field(default=None, ge=1, le=8)
     cloud: str | None = Field(default=None, pattern="^(SECURE|COMMUNITY)$")
     budget: float | None = Field(default=None, gt=0, le=500)
+    keep_minutes: int = Field(default=0, ge=0, le=120)
+    continue_from: dict[str, Any] | None = None  # {volume_id, version?}: the volume a Continue from attaches
 
 
 @router.post("/runs/estimate")

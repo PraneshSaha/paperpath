@@ -6,7 +6,9 @@ flow (upload, env, detached run, log, results back) → terminate. Guards that d
 - the pod is named `paperpath-<run_id>`, and that name is saved before the create call;
 - `stopAt` (RunPod stops the pod at that time) and `restarts = {policy: NEVER, terminateOnExit: true}`;
 - the pod's main process is DEADMAN below: it exits at the deadline, when nothing has run for the idle
-  limit, or when a finished run wasn't collected within the grace period; its exit terminates the pod;
+  limit, or when a finished run wasn't collected within the grace period; its exit terminates the pod.
+  PaperPath touches `.heartbeat` around every transfer and `.syncing` while it brings volumes home, so
+  neither a long upload nor a long final sync looks idle (docs/phases/M9c.md §c.3);
 - no persistent volume, so even a stopped pod bills nothing.
 
 The app's own SSH key (`<home>/runpod/id_ed25519`) goes in as the pod's PUBLIC_KEY: your account's SSH keys
@@ -37,6 +39,12 @@ DEFAULT_MONTHLY_CAP = 20.0
 IDLE_S = 15 * 60
 GRACE_S = 10 * 60
 SETUP_S = 15 * 60  # pull, boot, env install before the run's own time limit starts
+FRESH_S = 120  # a heartbeat younger than this means PaperPath is there
+KEEP_MAX_MIN = 120  # "keep the pod up N min after the run" (billed)
+# volumes go to a pod over your connection: a range until this runner has measured its own (§c.3)
+UPLOAD_BPS = (4 * 1024**2, 10 * 1024**2)
+DISK_GB = {"gpu": 40, "cpu": 20}  # a pod's container disk without volumes
+RW_MIN_BYTES = 1024**3  # a read-write volume grows during the run: reserve for at least this coming back
 # install id since M9a-3; a notebook session (nbs-) holds a pod too since M9b-2a
 _RUN_NAME = re.compile(r"^paperpath-(?:([0-9a-f]{12})-)?(run|val|nbs)-[0-9a-f]{12}$")
 
@@ -46,6 +54,8 @@ import glob, os, subprocess, time
 deadline = float(os.environ["PP_DEADLINE"])
 idle = float(os.environ.get("PP_IDLE_S", "900"))
 grace = float(os.environ.get("PP_GRACE_S", "600"))
+fresh = float(os.environ.get("PP_FRESH_S", "120"))
+tick = float(os.environ.get("PP_TICK_S", "5"))
 base = os.path.expanduser(os.environ.get("PP_BASE", "~/pp"))
 boot = time.time()
 last_busy = boot
@@ -70,9 +80,9 @@ def newest_state_age():
     return min((time.time() - os.path.getmtime(s) for s in states), default=None)
 
 
-def heartbeat_age():
+def age_of(name):
     try:
-        return time.time() - os.path.getmtime(os.path.join(base, ".heartbeat"))
+        return time.time() - os.path.getmtime(os.path.join(base, name))
     except OSError:
         return None
 
@@ -82,9 +92,10 @@ def why():
     now = time.time()
     if now >= deadline:
         return "deadline"
-    busy = wrappers_alive()
-    hb = heartbeat_age()  # the server touches it while it's connected (setup, polling)
-    if busy or (hb is not None and hb < 120):
+    hb = age_of(".heartbeat")  # PaperPath touches it while connected (every transfer, polling)
+    sy = age_of(".syncing")  # PaperPath is bringing volumes home: busy, even after the run ended
+    busy = wrappers_alive() or (hb is not None and hb < fresh) or (sy is not None and sy < idle)
+    if busy:
         last_busy = now
     age = newest_state_age()
     if not busy and age is not None and age > grace:
@@ -100,7 +111,7 @@ while True:
         print("paperpath dead-man switch: exiting (" + r + "), which terminates this pod", flush=True)
         subprocess.call(["pkill", "-TERM", "-f", "_pp_remote.py"])
         break
-    time.sleep(5)
+    time.sleep(tick)
 """
 
 
@@ -194,6 +205,44 @@ def plan_run(
             ),
         )
     return price, max_h, total, None
+
+
+def transfer_s(nbytes: float, bps: float) -> float:
+    """Worst-case seconds to move `nbytes` at `bps` (a minute of overhead per transfer)."""
+    return 0.0 if nbytes <= 0 else 60 + nbytes / bps
+
+
+def upload_rate(measured: float | None) -> tuple[float, float]:
+    """(slow, fast) bytes/s for estimates: the measured rate (half of it for the worst case) or the range."""
+    if measured and measured > 0:
+        return max(256 * 1024, measured / 2), measured
+    return UPLOAD_BPS
+
+
+def plan_volumes(vols: list[dict[str, Any]], *, kind: str, keep_s: float = 0, measured_bps: float | None = None,
+                 cpu_disk_cap_gb: int | None = None) -> dict[str, Any]:  # fmt: skip
+    """What attached volumes add to a pod (§c.3, §R 16-17): the upload before the run (billed), the reserve
+    kept at the end to bring read-write volumes home (each at least RW_MIN_BYTES, since the run fills them;
+    plus "keep the pod up"), and the disk they need (sent
+    straight into the run's folder: no cache, so ×1). `vols`: [{bytes, mode}]. Refuses a CPU pod whose disk
+    can't hold them."""
+    total = sum(int(v.get("bytes") or 0) for v in vols)
+    back = sum(max(RW_MIN_BYTES, int(v.get("bytes") or 0)) for v in vols if v.get("mode") == "rw")
+    slow, fast = upload_rate(measured_bps)
+    disk = max(DISK_GB[kind], DISK_GB[kind] // 2 + math.ceil(total / 1024**3))
+    reason = None
+    if kind == "cpu" and total and cpu_disk_cap_gb is not None and disk > cpu_disk_cap_gb:
+        reason = (
+            f"The attached volumes need about {disk} GB of disk; this CPU pod holds at most {cpu_disk_cap_gb} GB. "
+            "Choose more vCPUs or a GPU pod, or attach less."
+        )
+    return {
+        "bytes": total, "back_bytes": back,
+        "upload_s": transfer_s(total, slow),
+        "upload_minutes": [round(transfer_s(total, fast) / 60), round(transfer_s(total, slow) / 60)] if total else [0, 0],
+        "reserve_s": transfer_s(back, slow) + max(0.0, keep_s), "keep_s": max(0.0, keep_s),
+        "disk_gb": disk, "reason": reason,
+    }  # fmt: skip
 
 
 def deadline_for(max_hours: float, now: datetime | None = None) -> datetime:

@@ -1014,7 +1014,7 @@ class Manager:
                 atts and be.detached and runner["kind"] not in volume_sync.SUPPORTED
             ):  # RunPod, Modal: their steps
                 raise ImplError(
-                    "Volumes attach to runs on this Mac and SSH hosts for now; detach them or run there. "
+                    "Volumes attach to runs on this Mac, SSH hosts and RunPod for now; detach them or run there. "
                     f"{runner['name']} gets volumes next.",
                     409,
                 )

@@ -82,13 +82,17 @@ def billed_until(
     command_started: datetime | None = None,
     ran_s: float | None = None,
     grace_s: float = 0.0,
+    released: datetime | None = None,
 ) -> datetime:
     """When a paid machine stopped billing, as best we know: never after now or its deadline, and, once
     the wrapper reported how long the command ran, no later than that plus the grace the machine waits
-    before stopping itself. A run collected days after its pod died isn't charged for the days."""
+    before stopping itself. A run collected days after its pod died isn't charged for the days. Once PaperPath
+    released the machine itself (`released`), that time is the end, however long the collecting took."""
     end = now
     if deadline is not None:
         end = min(end, deadline)
+    if released is not None:  # PaperPath released it (after collecting): that's when billing stopped
+        return min(end, released)
     if command_started is not None and ran_s is not None and ran_s > 0:
         end = min(end, command_started + timedelta(seconds=ran_s + grace_s))
     return end
