@@ -311,15 +311,55 @@ output and state come back as files on the Volume, read through the Volume API. 
 - **Runs**: Stop keeps exec-then-terminate (the DNS message added). A graceful Stop for runs over stdin is
   a possible follow-up, not M9b.
 
-**Follow-up spike** (the user runs it, ~5 minutes; `scripts/modal_spike.py --follow-up`):
-- F1: a 4 KB `state.json` plus a growing part folder written and committed every second by a sandbox,
-  read from the Mac every second for 3 minutes: write-to-visible latency (p50 / p95 / max), API errors or
-  throttling.
-- F2: a file uploaded from the Mac while the sandbox runs: does the mount show it without `reload()`, and
-  after how long (poll 3 minutes).
-- F3: stdin throughput with 256 KB and 1 MB lines (for Push over stdin).
-- F4: the 100 000-file folder: the actual error of a recursive `listdir`, the count by listing each
-  sub-folder, and the count seen inside the sandbox after the commit.
+**Changes from Fable §R3** (these override the bullets above where they differ):
+- **One stdin writer per sandbox, index persisted** (R3-1): a new handle's writer starts at index 1
+  (`io_streams.py:745`) and `from_id` makes a new one, so the adapter keeps one cached writer per sandbox
+  behind a lock, stores the next index in the session row, restores it after a PaperPath restart (private
+  `_index`, listed in `USES`), and on a failed write resends the same index and bytes. Spike F5 settles what
+  the server does with a repeated index and a gap; if it rejects or drops them unrecoverably, a restart of
+  PaperPath ends the Modal session (output kept) instead.
+- **Outbox** (R3-2): `notebook_outbox (session_id, id INTEGER, body, acked_at)`, ids allocated in the same
+  transaction as the request (ctl included); the bridge applies only `id == in_applied + 1` and buffers
+  later ones, so resends can't reorder a `restart` and an `execute`. Unacked rows are resent after a
+  restart. Applied ids live in the bridge's memory (R3-10: its death ends the sandbox anyway).
+- **Gen** (R3-3): an execute carries the gen PaperPath believes current; the bridge answers one for an old
+  gen with an `aborted` done part, so no request is stranded.
+- **Parts** (R3-4, R3-5, R3-9): byte ranges of `out/<seq>.jsonl` (not line-aligned; the mirror reader
+  already stops at the last newline), ≤ 1 MB, numbered sequentially `p<n:06d>` and written tmp + rename;
+  `state.json` lists per seq `{parts, out_bytes, done}` and the bridge sets `done` only after copying
+  through the done line. PaperPath reads part n+1 only after part n, accepts it only if its length matches
+  `out_bytes` bookkeeping, otherwise retries next poll. **No `listdir`** in the loop. Commit cadence: every
+  1 s for a cell's first 30 s, then when 4 KB or 5 s has accumulated; a cap on parts per seq.
+- **Bounded reads** (R3-6): `read(path, max_bytes)` stops iterating at the cap; NUL padding and length
+  mismatches are rejected.
+- **`sandbox_v2`** (R3-7): set once when the adapter is built, never toggled; `find` lists under both
+  settings while any V2 handle is live (spike F6 checks whether the V1 list RPC sees V2 sandboxes); a unit
+  test asserts the create path picks V1.
+- **Cleanup** (R3-8): `ModalClient.remove` (and the fake, with the same check) accepts `sessions/nbs-…`;
+  the existing `RemoteError` escaping `remote_runs.py:1333` is fixed; a boot sweep removes unowned
+  `sessions/*` with a non-recursive listing.
+- **Readiness** (R3-11): nothing is sent until the first `state.json` with `bridge_at`; the bridge survives
+  stdin EOF. Spike F7 writes immediately after `create`.
+- **ctl file names** (R3-12) zero-padded so filename order is id order.
+- **Commit scope** (R3-13): the bridge's `sessions/<sid>` is a second, sub-path mount and it runs `sync` on
+  that mount only; spike F8 checks a Volume can be mounted twice and whether `sync` of one mount waits on
+  dirty data in the other. If not, the liveness window grows while a commit is in flight.
+
+**Follow-up spike** (the user runs it, ~40 minutes, cents; `scripts/modal_spike.py --follow-up`):
+- F1a: stdin message → state.json + part committed → read from the Mac (latency, 60 times).
+- F1b: 30 minutes of the real call pattern in its own sandbox (commit every second, read state.json every
+  second from the Mac): API errors, throttling, state age. Runs alongside the rest.
+- F2: a file uploaded from the Mac while the sandbox runs: does the mount show it without `reload()`.
+- F3: stdin with 256 KB and 768 KB lines.
+- F4: the 100 000-file folder: the real error of a recursive listing, folder-by-folder count, count inside.
+- F5: stdin across handles: write via the create handle; write via a `from_id` handle (index restarts at
+  1); write again via the first; a deliberate index gap. Which messages arrive.
+- F6: a V2 sandbox alive while listing with `sandbox_v2` off: is it found by tag.
+- F7: a stdin write straight after `create`, before the process is up: does it arrive.
+- F8: the Volume mounted twice (whole + `sessions/x` sub-path): allowed? `sync` of the small mount while
+  500 MB is dirty on the other: how long, and is the small file visible.
+- F9: a large file written slowly without `sync`: does the Mac ever see it at a partial size
+  (a background commit capturing a half-written file).
 
 ## 9b.5 The notebook editor (screen)
 - **Its own full-width route** `/journal/experiments/$id/nb/$path` (the Files card's 340 px pane is too
@@ -431,3 +471,9 @@ Fable, 2026-12-21 (§R2, the Modal transport without `exec`), read-only against 
 10. `modal` in the kernel's env → own `--target` dir (B only).
 11. Spike gaps (rate limits, resume, sleep) → S0 / Q measurements.
 12. Queue lifecycle details → B's lifecycle bullet.
+
+Fable, 2026-12-21 (§R3, the decided Modal design), read-only against the code and modal 1.7.1. 13
+findings; all taken (see "Changes from Fable §R3" in §9b.4a): stdin index per handle (F5), outbox with
+ordered ids, gen of executes, parts as byte ranges written by rename and numbered (no listdir, slower
+cadence), bounded reads, `sandbox_v2` set once + dual listing (F6), `remove` of `sessions/` (and the
+uncaught `RemoteError`), readiness (F7), zero-padded ctl names, commit scope (F8), half-written parts (F9).
