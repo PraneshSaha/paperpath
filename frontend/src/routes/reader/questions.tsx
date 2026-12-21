@@ -1,5 +1,5 @@
 /** Note a question or experiment idea while reading: from a selection (the passage becomes its source) or
- * from the panel's Questions tab. Each one goes to the Questions bank, tied to this paper and, by default,
+ * from the panel's Questions tab. Each one goes to the Research board, tied to this paper and, by default,
  * the path it's read for. */
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { ErrorText } from "../../components/ui/field";
+import { VerdictPill } from "../../components/research/Findings";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { useToast } from "../../components/toast";
@@ -157,21 +158,24 @@ export function QuestionsTab({ paperId, pathId, page }: { paperId: number; pathI
             {items.map((i) => (
               <li key={i.id} className="flex flex-col gap-1 rounded-md border border-line p-2 text-[13px]" data-testid="reader-question">
                 {i.quote && <blockquote className="line-clamp-2 border-l-[3px] border-accent pl-2 font-paper text-[12.5px] italic text-muted">“{i.quote}”</blockquote>}
-                <span className="whitespace-pre-wrap">{i.text}</span>
+                <Link to="/research" search={{ item: i.id }} className="whitespace-pre-wrap hover:text-accent">
+                  {i.text}
+                </Link>
                 <span className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
                   <Pill tone={i.kind === "experiment" ? "warn" : "acc"}>{i.kind === "experiment" ? "experiment idea" : "question"}</Pill>
                   <span>
                     {i.stage} · {dayLabel(i.created_at)}
                   </span>
                   {i.source?.label && <span>· {i.source.label}</span>}
+                  {i.findings.length > 0 && <VerdictPill f={i.findings[i.findings.length - 1]} />}
                 </span>
               </li>
             ))}
           </ul>
         )}
       </QueryState>
-      <Link to="/questions" className="text-[12px] text-muted hover:text-accent">
-        All your questions are in Questions →
+      <Link to="/research" className="text-[12px] text-muted hover:text-accent">
+        All your questions are on the Research board →
       </Link>
     </>
   );

@@ -194,7 +194,7 @@ function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pa
         <div className="flex flex-col gap-3">
           {primary ? (
             <Callout>
-              Primary paper. Your answers are yours: the tutor reviews them when you ask, and never fills them in. Select text in an answer to send it to <b>Questions</b>.
+              Primary paper. Your answers are yours: the tutor reviews them when you ask, and never fills them in. Select text in an answer to send it to your <b>Research</b> board.
             </Callout>
           ) : (
             <Callout>

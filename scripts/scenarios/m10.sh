@@ -130,7 +130,7 @@ J)  # turning talk into work: Save to journal, New question, New experiment, Sav
     return [!!e && e.source.agent==="Skeptic" && e.source.discussion==="Smaller pooling grid" && /Saved to the journal/.test(toastTxt()), e ? e.source.agent+" in "+e.source.discussion : "none"];'
   js 'agentTurns()[1].querySelector("[data-act=new-question]").click(); return 1;' >/dev/null; sleep 0.8
   shot J2-new-question
-  js 'btnByText("Add to Questions").click(); return 1;' >/dev/null; sleep 1.2
+  js 'btnByText("Add to Research").click(); return 1;' >/dev/null; sleep 1.2
   check J2 "New question: added to Questions with the turn quoted and Discussion as its source" '
     const r=(await api("/research-items")).body.items; const i=r.find(x=>x.source&&x.source.label==="Discussion");
     return [!!i && /round|seed|weakest/i.test(i.quote||"") && i.papers.length===1, i ? i.text.slice(0,60) : "none"];'
@@ -148,33 +148,35 @@ J)  # turning talk into work: Save to journal, New question, New experiment, Sav
   check J5 "…saved as a journal note marked as the discussion's summary" 'const r=(await api("/journal?experiment_id='"$(EXP)"'")).body.entries; return [r.some(x=>x.source&&x.source.summary&&/## Decisions/.test(x.body)), String(r.length)+" entries"];'
   ;;
 
-Q)  # a question discussion, started from Questions
-  go /questions; sleep 2
-  js 'qa("[data-testid=bank-item]").find(e=>/fixed grid lose/.test(e.innerText)).querySelector("[data-testid=item-discuss]").click(); return 1;' >/dev/null; sleep 1
-  check Q1 "Discuss on a question opens the drawer for it" 'return [/Discuss this question/.test(txt("[role=dialog]")), txt("[role=dialog] h2")];'
+Q)  # a question discussion, started from the question on the Research board
+  go /research; sleep 2
+  js 'qa("[data-testid=board-card]").find(e=>/fixed grid lose/.test(e.innerText)).querySelector("[data-testid=board-open]").click(); return 1;' >/dev/null; sleep 1.2
+  js 'q("[data-testid=bank-item] [data-testid=item-discuss]").click(); return 1;' >/dev/null; sleep 1
+  check Q1 "Discuss on a question opens the drawer for it" 'const d=qa("[role=dialog]").pop(); return [/Discuss this question/.test(d.innerText), norm(d.querySelector("h2")?.innerText)];'
   click '[data-testid=start-discussion]'; sleep 2
   say "Where does the detail go?"
   idle 60
   check Q2 "the discussion is about the question, with its paper, and both agents answer" 'return [/fixed grid/.test(txt("header")) && /GridPool/.test(txt("[data-testid=papers]")) && agentTurns().length===2 && agentTurns().every(e=>e.dataset.status==="ok"), txt("h1")];'
-  go /questions; sleep 2
-  check Q3 "the question card links its discussion" 'return [/Discussions:/.test(txt("[data-testid=item-discussions]")), txt("[data-testid=item-discussions]")];'
+  go /research; sleep 2
+  js 'qa("[data-testid=board-card]").find(e=>/fixed grid lose/.test(e.innerText)).querySelector("[data-testid=board-open]").click(); return 1;' >/dev/null; sleep 1.2
+  check Q3 "the opened question links its discussion" 'await waitFor(()=>q("[data-testid=item-discussions]")); return [/Discussions:/.test(txt("[data-testid=item-discussions]")), txt("[data-testid=item-discussions]")];'
   ;;
 
-L)  # the journal over dates, and the Discussions tab
-  go /journal; sleep 2
+L)  # the journal over dates, and the Discussions view
+  go "/research?view=journal"; sleep 2
   click '[data-testid=discuss-entries]'; sleep 1
   check L1 "Discuss these entries: the last 7 days by default" 'const d=q("[role=dialog]"); return [/Last 7 days/.test(d.innerText) && q("[role=dialog] [aria-pressed=true]")?.innerText==="Last 7 days", norm(q("[role=dialog] [aria-pressed=true]")?.innerText)];'
   click '[data-testid=start-discussion]'; sleep 2
   say "@skeptic use the journal: what's the weakest thing I did this week?"
   idle 60
   check L2 "a journal discussion is named after its dates and reads the entries in range" 'const last=agentTurns().at(-1); return [/^Journal, /.test(txt("h1")) && /I checked the journal: [1-9]/.test(last?.innerText||""), txt("h1")+" · "+norm(last?.innerText||"").slice(0,60)];'
-  go "/journal?tab=discussions"; sleep 2
+  go "/research?view=discussions"; sleep 2
   shot L3-discussions-tab
-  check L3 "the Journal's Discussions tab lists all three, newest first" 'const r=qa("[data-testid=discussion-list] .drow").map(e=>norm(e.innerText)); return [r.length===3 && /^Journal/.test(r[0]), r.map(x=>x.slice(0,24)).join(" | ")];'
+  check L3 "Research's Discussions view lists all three, newest first" 'const r=qa("[data-testid=discussion-list] .drow").map(e=>norm(e.innerText)); return [r.length===3 && /^Journal/.test(r[0]), r.map(x=>x.slice(0,24)).join(" | ")];'
   ;;
 
 B)  # Look back (M10-4): the Reviewer leads, opens with a question, and "Write it up" drafts a journal note
-  go /journal; sleep 2
+  go "/research?view=journal"; sleep 2
   click '[data-testid=look-back]'; sleep 1
   check B1 "the Look back drawer: the Reviewer leads (not a checkbox), others are optional, Start Look back" '
     const d=q("[role=dialog]"); const boxes=qa("[role=dialog] input[data-agent]");
@@ -195,7 +197,7 @@ B)  # Look back (M10-4): the Reviewer leads, opens with a question, and "Write i
   shot B4-write-it-up
   check B4 "Write it up drafts what you set out to do, what the runs showed and what is next, for you to edit" 'const v=q("[role=dialog] textarea[aria-label=Summary]")?.value||""; return [/What I set out to do/.test(v) && /What the runs showed/.test(v) && /What.s next/.test(v) && /write-up/.test(txt("[role=dialog]")), v.slice(0,50)];'
   click '[data-testid=save-summary]'; sleep 1.2
-  go "/journal?tab=discussions"; sleep 2
+  go "/research?view=discussions"; sleep 2
   check B5 "saved: the Look back is listed as written up, and the note is in the journal" '
     const r=qa("[data-testid=discussion-list] .drow").map(e=>norm(e.innerText)).find(x=>/^Look back/.test(x)); const es=(await api("/journal")).body.entries;
     return [!!r && /written up/.test(r) && es.some(e=>e.source&&e.source.summary&&/What I set out to do/.test(e.body)), r||"none"];'
@@ -213,7 +215,7 @@ W)  # layout at 1280 and 390 px
   D=$(sql "select id from discussions where kind='experiment' limit 1")
   for w in 1280 390; do
     $AB set viewport $w 900 >/dev/null 2>&1
-    for p in "/discussions/$D" /preferences/agents "/journal?tab=discussions"; do
+    for p in "/discussions/$D" /preferences/agents "/research?view=discussions"; do
       go "$p"; sleep 2.5
       n=$(echo "$p" | tr '/?=' '___')
       check "W$w$n" "no horizontal scroll at ${w}px on $p" 'await sleep(400); return [document.documentElement.scrollWidth<=innerWidth+1, document.documentElement.scrollWidth+"/"+innerWidth];'

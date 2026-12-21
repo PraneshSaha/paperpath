@@ -15,7 +15,7 @@ import { cn } from "../../lib/utils";
 const WRITE: Record<string, { placeholder: string; made: string; hint: string }> = {
   uncertainty: {
     placeholder: "A question you're looking into…",
-    made: "a question in Questions",
+    made: "a question on the Research board",
     hint: "Or: a turn in a discussion or the Socratic debate, a question you ask on a paper.",
   },
   learned: {
@@ -25,8 +25,8 @@ const WRITE: Record<string, { placeholder: string; made: string; hint: string }>
   },
   next: {
     placeholder: "The next smallest experiment…",
-    made: "an experiment idea in Questions",
-    hint: "Or: an idea added in Questions, an experiment started from one.",
+    made: "an experiment idea on the Research board",
+    hint: "Or: an idea added on the Research board, an experiment testing one.",
   },
 };
 const RUN_HINT: Record<string, string> = {
@@ -51,9 +51,9 @@ function Target({ link, children }: { link: ResearchLink | null; children: strin
     case "paper":
       return <Link className={cls} to="/read/$paperId" params={{ paperId: String(link.id) }}>{children}</Link>;
     case "item":
-      return <Link className={cls} to="/questions">{children}</Link>;
+      return <Link className={cls} to="/research" search={{ item: String(link.id) }}>{children}</Link>;
     case "entry":
-      return <Link className={cls} to="/journal">{children}</Link>;
+      return <Link className={cls} to="/research" search={{ view: "journal" }}>{children}</Link>;
     case "path":
       return <Link className={cls} to="/paths/$pathId" params={{ pathId: String(link.id) }}>{children}</Link>;
     default:
@@ -120,7 +120,7 @@ function Row({ it, exp }: { it: ResearchItem; exp: Day["experiment"] }) {
               Open {exp.title} →
             </Link>
           ) : (
-            <Link className="text-accent underline-offset-2 hover:underline" to="/journal">
+            <Link className="text-accent underline-offset-2 hover:underline" to="/research" search={{ view: "journal" }}>
               Start an experiment →
             </Link>
           )}
@@ -144,7 +144,7 @@ export function ResearchDayCard({ day }: { day: Day }) {
             <b className="text-lg text-fg">{day.done}</b> of {day.items.length} · {day.points} of {day.max} points
           </div>
         </div>
-        <span className="text-xs text-muted">Ticked by what you do in PaperPath: runs, the journal, discussions, Questions.</span>
+        <span className="text-xs text-muted">Ticked by what you do in PaperPath: runs, findings, the journal, discussions, the Research board.</span>
       </div>
       <div className="rd-meter" aria-hidden="true">
         {day.items.map((it) => (

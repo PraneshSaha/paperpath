@@ -157,7 +157,7 @@ export function SelectionMenu({
         <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={() => onCompose(true)} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
           Ask in thread
         </MenuItem>
-        <MenuItem icon={<HelpCircle {...ICON} />} onSelect={onQuestion} hint={<Kbd>q</Kbd>} title="Save a question or experiment idea about this passage to Questions">
+        <MenuItem icon={<HelpCircle {...ICON} />} onSelect={onQuestion} hint={<Kbd>q</Kbd>} title="Save a question or experiment idea about this passage to your Research board">
           Note a question
         </MenuItem>
         <MenuItem icon={<Layers {...ICON} />} onSelect={onReview} disabled={busy} title="Highlight it and make a review card: the quote on the front, your note or the thread's answer on the back">

@@ -92,13 +92,13 @@ function ToBank({ data, k, text, anchor, onClose }: { data: PaperPasses; k: stri
     mutationFn: (kind: ItemKind) =>
       bank.create({ kind, text, path_id: data.path?.id ?? null, source_paper_id: data.paper_id, source_key: k, source_quote: text, paper_ids: [data.paper_id] }),
     onSuccess: (_r, kind) => {
-      toast(`Added to Questions as ${kind === "experiment" ? "an experiment idea" : "a question"}`);
+      toast(`Added to Research as ${kind === "experiment" ? "an experiment idea" : "a question"}`);
       void qc.invalidateQueries({ queryKey: ["bank"] });
       onClose();
     },
   });
   return (
-    <Popover anchor={anchor} onClose={onClose} label="Send to Questions" width={290} autoFocus={false}>
+    <Popover anchor={anchor} onClose={onClose} label="Send to Research" width={290} autoFocus={false}>
       <div className="flex flex-wrap gap-1.5" data-testid="to-bank">
         <Button size="sm" onClick={() => add.mutate("question")} disabled={add.isPending}>
           → Question

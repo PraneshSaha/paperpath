@@ -68,19 +68,16 @@ const passesPage = createRoute({
   component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
   validateSearch: (s: Record<string, unknown>): { path?: string } => (typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
 });
-// The question bank (M7): questions and experiment ideas across paths.
-const questionsPage = createRoute({
-  getParentRoute: () => root,
-  path: "/questions",
-  component: lazyRouteComponent(() => import("./routes/questions/Questions"), "QuestionsPage"),
-});
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
-// The research journal (M9a): experiments and notes across papers.
-const journalPage = createRoute({
+// Research (M11): the Board of questions, the journal and discussions, in one place.
+const researchPage = createRoute({
   getParentRoute: () => root,
-  path: "/journal",
-  validateSearch: (s: Record<string, unknown>): { tab?: "discussions" } => (s.tab === "discussions" ? { tab: "discussions" } : {}),
-  component: lazyRouteComponent(() => import("./routes/journal/Journal"), "JournalPage"),
+  path: "/research",
+  validateSearch: (s: Record<string, unknown>): { view?: "journal" | "discussions"; item?: string } => ({
+    ...(s.view === "journal" || s.view === "discussions" ? { view: s.view } : {}),
+    ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
+  }),
+  component: lazyRouteComponent(() => import("./routes/research/Research"), "ResearchPage"),
 });
 // A discussion with your research agents (M10)
 const discussionPage = createRoute({
@@ -164,8 +161,7 @@ export const routeTree = root.addChildren([
   library,
   read,
   passesPage,
-  questionsPage,
-  journalPage,
+  researchPage,
   discussionPage,
   experimentPage,
   notebookPage,

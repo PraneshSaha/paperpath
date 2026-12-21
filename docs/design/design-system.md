@@ -196,20 +196,36 @@ Rules:
 - **Path page, primary** (M7): "Accept all suggestions (n)" leads the header toolbar while there are
   suggestions; the meta line counts primary and suggested; the List view has a Primary column; the
   view switch gains Dimensions (primary papers × dimensions; "not yet" in muted italics for gaps).
-- **Questions** (`/questions`, nav between Library and Review): `Page`, then status `Segmented` with
-  counts, kind `Segmented`, a path select (≤220px) and New question. One card per item: kind pill
-  (question acc, experiment idea warn), source line, status select; the text at 14.5px; the quote as
-  `.quote-line`; linked papers as wrapping pills with ×. Start experiment opens `StartExperimentDrawer`;
-  an item with an experiment shows "Experiment: <title>" in its place.
-- **Journal** (`/journal`, nav after Questions, `NotebookPen`): `Page` with New experiment; a timeline
-  card (All/Notes/Runs `Segmented`, experiment select, `Composer`, entries grouped by day under `.label`
-  headings) beside a 340px experiments column (cards: title, status pill, papers · last entry).
+- **Research** (`/research`, nav after Library, `FlaskConical`; M11): `Page`, then the view `.tabs`
+  (Board, Journal, Discussions; `?view=`) with the shared Paper select at the right. Experiment and notebook
+  pages (`/journal/$expId…`) and discussions light up Research in the nav.
+  - **Board** (`components/research/Board`): kind `Segmented` and a path select (≤220px); four columns
+    (Open, which holds exploring items, Testing, Answered, Dropped) on `surface-2` with a count chip, 1 / 2 / 4
+    across. A card: checkbox (not on Dropped), the text as a button that opens the item (`?item=`), the quote,
+    kind pill and source, the path link when exploring, the latest finding (`VerdictPill` + 3 lines), "Tested
+    in …". Ticking shows a sticky selection bar (surface, border, shadow; primary "Test in an experiment").
+  - **Item drawer** (`ItemCard`): kind pill and source; the derived stage beside the learner's mark select
+    (open/answered/dropped); papers; Extend path / Test in an experiment / Record finding / Discuss / Notes /
+    delete; "Tested in"; `FindingList`; discussions.
+  - **Journal view**: the M9a layout below, with a Findings filter.
+- **Findings** (`FindingDrawer`, `FindingList`, `VerdictPill`): verdict tones from `VERDICT_TONE`
+  (supported good, refuted bad, mixed warn, inconclusive neutral); "· answers it" in the pill. The form: About
+  (checkboxes when an experiment tests several; one finding per ticked question), Verdict `Segmented`,
+  Evidence (run select, only on an experiment), Your words, "This answers the question"; the Save toolbar
+  says what's missing.
+- **Questions under test** (`QuestionsUnderTest`, top of the experiment's left column): rows with the
+  question (opens it on the Board), stage, Record finding, Stop testing, and its findings from this
+  experiment; "Record finding…" for several and "+ Add question" in the header. Finished runs offer
+  "Record finding…" (run preselected).
+- **Test in an experiment** (`StartExperimentDrawer` with `itemIds`): the questions as `.quote-line`s, "Also
+  tested in…", then New experiment (the M9a form) or Add to an existing one (`Segmented`, shown only when
+  experiments exist).
 - **Journal entry** (`EntryItem`, `.journal-entry`): a 2px left rule (accent for a run); meta line (time,
   experiment link, paper link, run pill, runner · time · cost); a run's log tail in `.console` with no
   minimum height; the note; Edit / "+ Add what this shows" / Delete (notes only).
 - **Experiment** (`/journal/$expId`): breadcrumb, h1 with a status select, Open folder / Export Markdown /
-  Remove… (inline confirm); hypothesis; paper pills with × and + Link paper (`PaperSearch`); the idea it
-  came from. Left: Files (file list + lazy `CodeEditor`, autosave, + New file, dropped requirement lines
+  Remove… (inline confirm); hypothesis; paper pills with × and + Link paper (`PaperSearch`). The
+  breadcrumb leads to Research → Journal. Left: Files (file list + lazy `CodeEditor`, autosave, + New file, dropped requirement lines
   in a warn `Callout`), then its journal. Right (360px): Run (command, runner select limited to Local and
   SSH, time limit, `EnvConfirm` with `noun="experiment"` until the env is ready, Run/Stop, live console)
   and Runs.

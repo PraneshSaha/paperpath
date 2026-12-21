@@ -142,14 +142,14 @@ function Header({ d, onSummary }: { d: D; onSummary: () => void }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["discussions"] });
       toast("Discussion deleted");
-      void navigate(d.experiment_id ? { to: "/journal/$expId", params: { expId: d.experiment_id } } : { to: "/journal", search: { tab: "discussions" } });
+      void navigate(d.experiment_id ? { to: "/journal/$expId", params: { expId: d.experiment_id } } : { to: "/research", search: { view: "discussions" } });
     },
   });
   const hasAgentTurn = d.turns.some((t) => t.speaker === "agent" && t.status === "ok");
   return (
     <header className="flex flex-col gap-1.5">
       <span className="text-[12.5px] text-muted">
-        <Link to="/journal" search={{ tab: "discussions" }} className="text-accent hover:underline">
+        <Link to="/research" search={{ view: "discussions" }} className="text-accent hover:underline">
           Journal
         </Link>
         {" / "}
@@ -160,7 +160,7 @@ function Header({ d, onSummary }: { d: D; onSummary: () => void }) {
             {d.about.label}
           </Link>
         ) : d.kind === "question" && !d.about.removed ? (
-          <Link to="/questions" className="text-accent hover:underline">
+          <Link to="/research" search={d.item_id ? { item: d.item_id } : {}} className="text-accent hover:underline">
             Question
           </Link>
         ) : (

@@ -1,108 +1,33 @@
-/** The question bank (docs/phases/M7.md §7.4): research questions and experiment ideas across paths, from
- * passes, open problems, or typed. M8: build a path toward one. M9a: start an experiment from one. */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+/** One question or experiment idea in full (docs/phases/M7.md §7.4, M11): where it came from, its papers, the
+ * path built toward it, the experiments testing it, your findings, notes and discussions; and the New question
+ * form. Shown from the Research Board. */
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
-import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
-import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
-import { useDiscussions, type DiscussionRow } from "../../lib/discussions";
-import { ExtendQuestionDrawer } from "../../components/path/Onward";
-import { PaperSearch } from "../../components/PaperSearch";
-import { useToast } from "../../components/toast";
-import { Segmented } from "../../components/ui/bits";
-import { Button } from "../../components/ui/button";
-import { Card } from "../../components/ui/card";
-import { ErrorText, Field } from "../../components/ui/field";
-import { Page } from "../../components/ui/page";
-import { Pill } from "../../components/ui/pill";
-import { QueryState } from "../../components/ui/state";
+import { DiscussDrawer } from "../discussion/DiscussDrawer";
+import type { DiscussionRow } from "../../lib/discussions";
+import { PaperSearch } from "../PaperSearch";
+import { useToast } from "../toast";
+import { Segmented } from "../ui/bits";
+import { Button } from "../ui/button";
+import { Card } from "../ui/card";
+import { ErrorText, Field } from "../ui/field";
+import { Pill } from "../ui/pill";
 import { bank, type ItemKind, type ItemList, type ItemStage, type ItemStatus, type ResearchItem } from "../../lib/passes";
+import { FindingList } from "./Findings";
 
-const STAGES: ItemStage[] = ["open", "exploring", "testing", "answered", "dropped"];
 const STATUSES: ItemStatus[] = ["open", "answered", "dropped"];
-const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+export const STAGE_LABEL: Record<ItemStage, string> = { open: "open", exploring: "exploring", testing: "testing", answered: "answered", dropped: "dropped" };
 const short = (t: string) => t.split(":")[0];
 
-export function QuestionsPage() {
-  const talks = useDiscussions({ kind: "question" }).data?.discussions ?? [];
-  const [stage, setStage] = useState<"all" | ItemStage>("all");
-  const [kind, setKind] = useState<"all" | ItemKind>("all");
-  const [pathId, setPathId] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [extending, setExtending] = useState<string | null>(null);
-  const [starting, setStarting] = useState<string | null>(null);
-  // counts come from the unfiltered-by-stage list so every segment shows its number
-  const q = useQuery({
-    queryKey: ["bank", kind, pathId],
-    queryFn: () => bank.list({ kind: kind === "all" ? undefined : kind, path_id: pathId || undefined }),
-  });
-  const items = (q.data?.items ?? []).filter((i) => stage === "all" || i.stage === stage);
-  return (
-    <Page
-      title="Questions"
-      subtitle="Questions and experiment ideas from your reading, across all your paths. They come from your passes, from open problems, or from you."
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            label="Stage"
-            value={stage}
-            onChange={setStage}
-            options={(["all", ...STAGES] as const).map((s) => ({ value: s, label: `${cap(s)} ${q.data?.counts[s] ?? 0}` }))}
-          />
-          <Segmented
-            label="Kind"
-            value={kind}
-            onChange={setKind}
-            options={[
-              { value: "all", label: "All" },
-              { value: "question", label: "Questions" },
-              { value: "experiment", label: "Experiment ideas" },
-            ]}
-          />
-          <select aria-label="Path" value={pathId} onChange={(e) => setPathId(e.target.value)} className="!w-auto max-w-[220px]">
-            <option value="">All paths</option>
-            {(q.data?.paths ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-        </div>
-        <Button variant="primary" onClick={() => setCreating(true)} data-testid="new-item">
-          New question
-        </Button>
-      </div>
-      {creating && <NewItemForm paths={q.data?.all_paths ?? []} onDone={() => setCreating(false)} />}
-      <QueryState pending={q.isPending} error={q.error}>
-        <div className="flex flex-col gap-2.5" data-testid="bank-list">
-          {items.length ? (
-            items.map((i) => <ItemCard key={i.id} item={i} talks={talks.filter((t) => t.item_id === i.id)} onExtend={() => setExtending(i.id)} onStart={() => setStarting(i.id)} />)
-          ) : (
-            <Card>
-              <p className="m-0 text-muted">
-                {q.data?.items.length
-                  ? "Nothing here with these filters."
-                  : "No questions yet. Select text in a pass answer and send it here, add an open problem from a path's last stage, or write one with New question."}
-              </p>
-            </Card>
-          )}
-        </div>
-      </QueryState>
-      <ExtendQuestionDrawer itemId={extending} onClose={() => setExtending(null)} />
-      <StartExperimentDrawer open={starting !== null} itemId={starting} onClose={() => setStarting(null)} />
-    </Page>
-  );
-}
-
-function useRefresh() {
+export function useBankRefresh() {
   const qc = useQueryClient();
   return () => void qc.invalidateQueries({ queryKey: ["bank"] });
 }
 
-function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () => void }) {
-  const refresh = useRefresh();
+export function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () => void }) {
+  const refresh = useBankRefresh();
   const toast = useToast((s) => s.show);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<ItemKind>("question");
@@ -158,8 +83,8 @@ function NewItemForm({ paths, onDone }: { paths: ItemList["paths"]; onDone: () =
   );
 }
 
-function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talks: DiscussionRow[]; onExtend: () => void; onStart: () => void }) {
-  const refresh = useRefresh();
+export function ItemCard({ item, talks, onExtend, onTest, onRecord }: { item: ResearchItem; talks: DiscussionRow[]; onExtend: () => void; onTest: () => void; onRecord: () => void }) {
+  const refresh = useBankRefresh();
   const [discuss, setDiscuss] = useState(false);
   const [notesOpen, setNotesOpen] = useState(Boolean(item.notes));
   const [notes, setNotes] = useState(item.notes);
@@ -184,13 +109,18 @@ function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talk
             {item.path ? ` · ${item.path.title}` : ""}
           </span>
         </div>
-        <select aria-label="Status" value={item.status} onChange={(e) => update.mutate({ status: e.target.value as ItemStatus })} className="!w-auto" data-testid="item-status">
-          {STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          <span className="text-xs text-muted" data-testid="item-stage">
+            {STAGE_LABEL[item.stage]}
+          </span>
+          <select aria-label="Your mark" title="Your own mark: answered by reading, or dropped. Testing and exploring follow from experiments and paths." value={item.status} onChange={(e) => update.mutate({ status: e.target.value as ItemStatus })} className="!w-auto" data-testid="item-status">
+            {STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </span>
       </div>
       <p className="m-0 text-[14.5px]">{item.text}</p>
       {item.quote && item.quote !== item.text && <p className="quote-line m-0">“{item.quote}”</p>}
@@ -221,16 +151,11 @@ function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talk
             Extend path from this
           </Button>
         )}
-        {item.experiments.map((e) => (
-          <span key={e.id} className="flex min-w-0 max-w-[320px] items-baseline gap-1 text-[13px] text-muted" data-testid="item-experiment" title={e.title}>
-            <span className="shrink-0">Experiment:</span>
-            <Link to="/journal/$expId" params={{ expId: e.id }} className="truncate text-accent hover:underline">
-              {e.title}
-            </Link>
-          </span>
-        ))}
-        <Button size="sm" onClick={onStart} data-testid="item-start">
-          Start experiment
+        <Button size="sm" onClick={onTest} data-testid="item-start">
+          Test in an experiment
+        </Button>
+        <Button size="sm" onClick={onRecord} data-testid="item-record">
+          Record finding
         </Button>
         <Button size="sm" onClick={() => setDiscuss(true)} data-testid="item-discuss">
           Discuss…
@@ -253,6 +178,17 @@ function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talk
           </Button>
         )}
       </div>
+      {item.experiments.length > 0 && (
+        <span className="flex flex-wrap items-baseline gap-x-2 text-[13px] text-muted" data-testid="item-experiments">
+          Tested in:
+          {item.experiments.map((e) => (
+            <Link key={e.id} to="/journal/$expId" params={{ expId: e.id }} className="text-accent hover:underline" data-testid="item-experiment">
+              {e.title}
+            </Link>
+          ))}
+        </span>
+      )}
+      <FindingList list={item.findings} />
       {talks.length > 0 && (
         <span className="flex flex-wrap items-baseline gap-x-2 text-[13px] text-muted" data-testid="item-discussions">
           Discussions:

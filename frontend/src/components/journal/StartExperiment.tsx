@@ -1,5 +1,6 @@
-/** "Start experiment" (docs/phases/M9a.md §9.2): from an idea in Questions, or a blank one from the Journal.
- * Creates the experiment and its folder (main.py, requirements.txt), then opens its page. */
+/** Start an experiment (docs/phases/M9a.md §9.2), or test questions in one (M11 §11.4): with questions, a new
+ * experiment testing them or an existing one they're added to; without, a blank one. Creating makes the folder
+ * (main.py, requirements.txt) and opens the experiment's page. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
@@ -21,31 +22,41 @@ import { Toolbar } from "../ui/toolbar";
 /** `prefill` (a discussion turn, M10): the title and hypothesis to start from; never a command or files. */
 export function StartExperimentDrawer({
   open,
-  itemId,
+  itemIds,
   onClose,
   prefill,
 }: {
   open: boolean;
-  itemId?: string | null;
+  /** the questions to test (M11) */
+  itemIds?: string[] | null;
   onClose: () => void;
   prefill?: { title: string; hypothesis: string; papers: PaperBrief[]; from?: string };
 }) {
-  const description = itemId ? "From your experiment idea. Everything here can be changed later." : prefill?.from ? `From ${prefill.from}. Everything here can be changed later.` : "A folder you edit and run, with its own journal.";
+  const testing = Boolean(itemIds?.length);
+  const description = testing ? "Everything here can be changed later." : prefill?.from ? `From ${prefill.from}. Everything here can be changed later.` : "A folder you edit and run, with its own journal.";
   return (
-    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title="Start an experiment" description={description}>
-      {open && (itemId ? <FromIdea key={itemId} itemId={itemId} onClose={onClose} /> : <ExperimentForm onClose={onClose} title={prefill?.title} hypothesis={prefill?.hypothesis} papers={prefill?.papers} />)}
+    <Drawer open={open} onOpenChange={(v) => !v && onClose()} title={testing ? "Test in an experiment" : "Start an experiment"} description={description}>
+      {open && (testing ? <TestQuestions key={itemIds!.join(",")} itemIds={itemIds!} onClose={onClose} /> : <ExperimentForm onClose={onClose} title={prefill?.title} hypothesis={prefill?.hypothesis} papers={prefill?.papers} />)}
     </Drawer>
   );
 }
 
-function FromIdea({ itemId, onClose }: { itemId: string; onClose: () => void }) {
-  const pre = useQuery({ queryKey: ["journal", "prefill", itemId], queryFn: () => journal.prefill([itemId]) });
+function TestQuestions({ itemIds, onClose }: { itemIds: string[]; onClose: () => void }) {
+  const pre = useQuery({ queryKey: ["journal", "prefill", ...itemIds], queryFn: () => journal.prefill(itemIds) });
+  const exps = useQuery({ queryKey: ["journal", "experiments"], queryFn: journal.experiments });
+  const [target, setTarget] = useState<"new" | "existing">("new");
   const d = pre.data;
   return (
     <QueryState pending={pre.isPending} error={pre.error}>
       {d && (
-        <>
-          <p className="quote-line m-0">{d.items[0]?.text}</p>
+        <div className="flex flex-col gap-4" data-testid="test-questions">
+          <ul aria-label="Questions to test" className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {d.items.map((i) => (
+              <li key={i.id} className="quote-line m-0">
+                {i.text}
+              </li>
+            ))}
+          </ul>
           {d.existing.length > 0 && (
             <Callout tone="info">
               Also tested in{" "}
@@ -60,10 +71,64 @@ function FromIdea({ itemId, onClose }: { itemId: string; onClose: () => void }) 
               . A question can have several tests.
             </Callout>
           )}
-          <ExperimentForm onClose={onClose} itemIds={[itemId]} title={d.title} papers={d.papers} />
-        </>
+          {(exps.data?.experiments.length ?? 0) > 0 && (
+            <Segmented
+              label="Experiment"
+              value={target}
+              onChange={setTarget}
+              options={[
+                { value: "new", label: "New experiment" },
+                { value: "existing", label: "Add to an existing one" },
+              ]}
+            />
+          )}
+          {target === "new" ? (
+            <ExperimentForm onClose={onClose} itemIds={itemIds} title={d.title} papers={d.papers} />
+          ) : (
+            <AddToExisting itemIds={itemIds} experiments={exps.data?.experiments ?? []} onClose={onClose} />
+          )}
+        </div>
       )}
     </QueryState>
+  );
+}
+
+function AddToExisting({ itemIds, experiments, onClose }: { itemIds: string[]; experiments: { id: string; title: string }[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const toast = useToast((s) => s.show);
+  const [eid, setEid] = useState(experiments[0]?.id ?? "");
+  const add = useMutation({
+    mutationFn: () => journal.linkItems(eid, itemIds),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["journal"] });
+      void qc.invalidateQueries({ queryKey: ["bank"] });
+      onClose();
+      toast(`${itemIds.length} question${itemIds.length === 1 ? "" : "s"} under test`);
+      void navigate({ to: "/journal/$expId", params: { expId: eid } });
+    },
+  });
+  return (
+    <div className="flex flex-col gap-3">
+      <Field label="Experiment" htmlFor="test-exp">
+        <select id="test-exp" value={eid} onChange={(e) => setEid(e.target.value)}>
+          {experiments.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.title}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Toolbar end>
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={() => add.mutate()} disabled={!eid || add.isPending} data-testid="add-to-experiment">
+          Add and open
+        </Button>
+      </Toolbar>
+      <ErrorText error={add.error} />
+    </div>
   );
 }
 
@@ -107,7 +172,7 @@ function ExperimentForm({
       void qc.invalidateQueries({ queryKey: ["journal"] });
       void qc.invalidateQueries({ queryKey: ["bank"] });
       onClose();
-      toast(itemIds?.length ? "Experiment created · the idea is under test" : "Experiment created");
+      toast(itemIds?.length ? `Experiment created · ${itemIds.length} question${itemIds.length === 1 ? "" : "s"} under test` : "Experiment created");
       void navigate({ to: "/journal/$expId", params: { expId: r.id } });
     },
   });
@@ -170,7 +235,7 @@ function ExperimentForm({
       )}
       <Callout tone="info">
         A folder is made for it with <code>main.py</code> and <code>requirements.txt</code>, under <code>~/.paperpath/experiments/</code>.
-        {itemIds?.length ? " The idea shows on it as under test." : null}
+        {itemIds?.length ? " The questions show on it, under test." : null}
       </Callout>
       <Toolbar end>
         <Button variant="ghost" onClick={onClose}>

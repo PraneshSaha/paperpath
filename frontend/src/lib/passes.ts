@@ -143,6 +143,27 @@ export const bank = {
   linkPaper: (id: string, paperId: number) => put<{ ok: boolean }>(`/research-items/${enc(id)}/papers/${paperId}`, {}),
   unlinkPaper: (id: string, paperId: number) => del(`/research-items/${enc(id)}/papers/${paperId}`),
   fromOpenProblem: (problemId: string) => post<{ id: string }>(`/open-problems/${enc(problemId)}/to-bank`),
+  get: (id: string) => get<ResearchItem & { discussions: { id: string; title: string; created_at: string }[] }>(`/research-items/${enc(id)}`),
+};
+
+export interface NewFinding {
+  item_ids: string[];
+  verdict: Verdict;
+  body: string;
+  answers: boolean;
+  experiment_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  paper_id?: number | null;
+  metrics?: Record<string, number> | null;
+  drafted?: boolean;
+}
+export const VERDICTS: Verdict[] = ["supported", "refuted", "mixed", "inconclusive"];
+/** Findings (M11): the learner's verdict and words on a question. */
+export const findings = {
+  create: (b: NewFinding) => post<{ ids: string[] }>("/findings", b),
+  update: (id: string, b: Partial<Pick<NewFinding, "verdict" | "answers" | "body">>) => patch<{ ok: boolean }>(`/findings/${enc(id)}`, b),
+  remove: (id: string) => del(`/findings/${enc(id)}`),
 };
 
 /** One paper's passes; refreshes when dimensions arrive or passes change elsewhere. */

@@ -7,6 +7,8 @@ import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
 import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { Composer, EntryItem, RUN_LABEL, RUN_TONE } from "../../components/journal/Entry";
+import { FindingDrawer, type FindingTarget } from "../../components/research/FindingForm";
+import { QuestionsUnderTest } from "../../components/research/QuestionsUnderTest";
 import { PaperSearch } from "../../components/PaperSearch";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -53,12 +55,15 @@ function Body({ e }: { e: Experiment }) {
   const refresh = () => void qc.invalidateQueries({ queryKey: ["journal"] });
   const update = useMutation({ mutationFn: (b: Parameters<typeof journal.update>[1]) => journal.update(e.id, b), onSuccess: refresh });
   const ents = useQuery({ queryKey: ["journal", "entries", "exp", e.id], queryFn: () => journal.entries({ experiment_id: e.id }) });
+  const [recording, setRecording] = useState<FindingTarget | null>(null);
+  const recordRun = (runId: string) => setRecording({ candidates: e.items, itemIds: e.items.length === 1 ? [e.items[0].id] : [], experiment: { id: e.id, runs: e.runs }, runId });
   return (
     <>
       <Header e={e} onStatus={(s) => update.mutate({ status: s })} />
       <ErrorText error={update.error} />
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-4">
+          <QuestionsUnderTest e={e} onRecord={setRecording} />
           <Files e={e} />
           <Card className="min-w-0" data-testid="experiment-journal">
             <h2>Journal for this experiment</h2>
@@ -78,13 +83,14 @@ function Body({ e }: { e: Experiment }) {
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <RunCard e={e} />
-          <Runs e={e} />
+          <Runs e={e} onRecord={e.items.length ? recordRun : undefined} />
           <Card className="min-w-0 gap-2" data-testid="experiment-discussions">
             <h2>Discussions</h2>
             <DiscussionList filter={{ experiment_id: e.id }} showAbout={false} empty="None yet. “Discuss…” asks your agents about this experiment." />
           </Card>
         </div>
       </div>
+      <FindingDrawer target={recording} onClose={() => setRecording(null)} />
     </>
   );
 }
@@ -105,14 +111,14 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
     onSuccess: (r) => {
       refresh();
       toast(r.moved_to ? `Removed. Its folder was moved to ${r.moved_to}` : "Removed");
-      void navigate({ to: "/journal" });
+      void navigate({ to: "/research", search: { view: "journal" } });
     },
   });
   return (
     <header className="flex flex-col gap-1.5">
       <span className="text-[12.5px] text-muted">
-        <Link to="/journal" className="text-accent hover:underline">
-          Journal
+        <Link to="/research" search={{ view: "journal" }} className="text-accent hover:underline">
+          Research
         </Link>{" "}
         / experiment
       </span>
@@ -169,14 +175,6 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
         <Button size="sm" variant="ghost" onClick={() => setLinking((v) => !v)}>
           + Link paper
         </Button>
-        {e.items.map((i) => (
-          <span key={i.id} className="min-w-0 max-w-[420px] truncate text-[13px] text-muted" title={i.text}>
-            From your idea:{" "}
-            <Link to="/questions" className="text-accent hover:underline">
-              “{i.text}”
-            </Link>
-          </span>
-        ))}
       </div>
       {linking && <PaperSearch onPick={(id) => link.mutate({ id, on: true })} exclude={e.papers.map((p) => p.id)} error={link.error} />}
       <ErrorText error={open.error ?? exp.error ?? remove.error} />
@@ -483,7 +481,7 @@ function MachineField({ e, provider }: { e: Experiment; provider: Provider }) {
   );
 }
 
-function Runs({ e }: { e: Experiment }) {
+function Runs({ e, onRecord }: { e: Experiment; onRecord?: (runId: string) => void }) {
   return (
     <Card className="min-w-0 gap-2" data-testid="experiment-runs">
       <h2>Runs</h2>
@@ -499,6 +497,11 @@ function Runs({ e }: { e: Experiment }) {
                 <Pill tone={RUN_TONE[r.status] ?? "neutral"}>{LIVE.includes(r.status) ? r.status : (RUN_LABEL[r.status] ?? r.status)}</Pill>
                 <span className="tabular-nums text-muted">{r.seconds != null ? duration(r.seconds) : ""}</span>
                 {r.cost ? <span className="tabular-nums text-muted">{money(r.cost)}</span> : null}
+                {onRecord && !LIVE.includes(r.status) && (
+                  <Button size="sm" variant="ghost" onClick={() => onRecord(r.id)} data-testid="run-record">
+                    Record finding…
+                  </Button>
+                )}
               </span>
             </li>
           ))}

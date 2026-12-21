@@ -145,7 +145,7 @@ function NewQuestion({ anchor, d, t, onClose }: { anchor: Anchor; d: Discussion;
   const add = useMutation({
     mutationFn: () => bank.create({ kind: "question", text, source_key: `ds:${d.id}`, source_quote: t.text.slice(0, 2000), paper_ids: d.papers.map((p) => p.id).slice(0, 20) }),
     onSuccess: () => {
-      toast("Added to Questions, with the turn quoted");
+      toast("Added to Research, with the turn quoted");
       void qc.invalidateQueries({ queryKey: ["bank"] });
       onClose();
     },
@@ -159,7 +159,7 @@ function NewQuestion({ anchor, d, t, onClose }: { anchor: Anchor; d: Discussion;
       <textarea id={`nq-${t.id}`} rows={3} value={text} onChange={(e) => setText(e.target.value)} className="w-full" />
       <span className="text-xs text-muted">The whole turn is kept as its quote, from {t.agent_name}.</span>
       <Button size="sm" variant="primary" className="self-start" disabled={!text.trim() || add.isPending} onClick={() => add.mutate()}>
-        Add to Questions
+        Add to Research
       </Button>
     </Popover>
   );

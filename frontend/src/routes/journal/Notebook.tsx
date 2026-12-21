@@ -245,8 +245,8 @@ export function NotebookPage() {
     <div className="wrap" data-testid="notebook-page">
       <div className="flex flex-col gap-1.5">
         <nav className="text-[12.5px] text-muted" aria-label="Breadcrumb">
-          <Link to="/journal" className="hover:underline">
-            Journal
+          <Link to="/research" search={{ view: "journal" }} className="hover:underline">
+            Research
           </Link>{" "}
           /{" "}
           <Link to="/journal/$expId" params={{ expId }} className="hover:underline">

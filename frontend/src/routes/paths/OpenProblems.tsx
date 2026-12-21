@@ -313,13 +313,13 @@ function ProblemCard({ p, pathId, missed }: { p: OpenProblem; pathId: string; mi
       void navigate({ to: "/paths/$pathId", params: { pathId: r.id } });
     },
   });
-  // M8: keep the problem as a question, to build toward later from Questions
+  // M8: keep the problem as a question, to build toward later from the Research board
   const toBank = useMutation({
     mutationFn: () => bank.fromOpenProblem(p.id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["open-problems", pathId] });
       void qc.invalidateQueries({ queryKey: ["bank"] });
-      toast("Added to Questions");
+      toast("Added to Research");
     },
   });
   const inBank = p.bank_item_id || toBank.isSuccess;
@@ -365,13 +365,13 @@ function ProblemCard({ p, pathId, missed }: { p: OpenProblem; pathId: string; mi
         {inBank ? (
           <span className="text-[13px] text-muted" data-testid="op-in-bank">
             In{" "}
-            <Link to="/questions" className="text-accent hover:underline">
-              Questions
+            <Link to="/research" search={p.bank_item_id ? { item: p.bank_item_id } : {}} className="text-accent hover:underline">
+              Research
             </Link>
           </span>
         ) : (
           <Button size="sm" variant="ghost" onClick={() => toBank.mutate()} disabled={toBank.isPending} data-testid="op-to-bank">
-            Add to Questions
+            Add to Research
           </Button>
         )}
       </Toolbar>

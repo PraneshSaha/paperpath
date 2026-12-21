@@ -59,24 +59,31 @@ S)  # a finalised path whose papers can be linked, and an experiment idea from i
   shcheck S1 "setup: an active path, an experiment idea linked to one of its papers, a question" $([ "$n" = 2 ] && echo 1 || echo 0) "A=$A paper=$P"
   ;;
 
-Q)  # Questions → Start experiment → the experiment page; the idea is under test there and links to it
-  go /questions; sleep 2
-  check Q1 "every idea and question offers Start experiment (enabled)" '
-    await waitFor(()=>qa("[data-testid=item-start]").length===2); return [qa("[data-testid=item-start]").every(b=>!b.disabled), qa("[data-testid=item-start]").length+" buttons"];'
-  js 'const i=qa("[data-testid=bank-item]").find(x=>/RoIAlign/.test(x.innerText)); i.querySelector("[data-testid=item-start]").click(); return "ok";' >/dev/null; sleep 2
+Q)  # the Research board → Test in an experiment → the experiment page; the idea is under test there and links to it
+  go /research; sleep 2
+  check Q1 "both items are Open on the board and can be ticked; the idea, opened, offers Test in an experiment (enabled)" '
+    await waitFor(()=>qa("[data-testid=column-open] [data-testid=board-card]").length===2); const boxes=qa("[data-testid=board-card] input[type=checkbox]");
+    qa("[data-testid=board-card]").find(x=>/RoIAlign/.test(x.innerText)).querySelector("[data-testid=board-open]").click();
+    await waitFor(()=>q("[data-testid=bank-item] [data-testid=item-start]"));
+    return [boxes.length===2 && !q("[data-testid=item-start]").disabled, boxes.length+" boxes"];'
+  click '[data-testid=bank-item] [data-testid=item-start]'; sleep 2
   check Q2 "the drawer is filled from the idea: a short title, the idea shown (not copied into the hypothesis), its paper ticked" '
-    await waitFor(()=>q("[data-testid=start-experiment]")); const t=q("#exp-title").value, h=q("#exp-hyp").value;
-    return [t==="Swap RoI pooling for RoIAlign and compare box accuracy" && h==="" && /3 seeds/.test(txt("[role=dialog]")) && qa("[data-testid=start-experiment] input[type=checkbox]:checked").length===1 && /under test/.test(txt("[data-testid=start-experiment]")), t];'
+    await waitFor(()=>q("[data-testid=start-experiment]")); const t=q("#exp-title").value, h=q("#exp-hyp").value; const d=q("[data-testid=start-experiment]").closest("[role=dialog]");
+    return [t==="Swap RoI pooling for RoIAlign and compare box accuracy" && h==="" && /3 seeds/.test(txt("[data-testid=test-questions] [aria-label=\"Questions to test\"]")) && /Test in an experiment/.test(d.innerText) && qa("[data-testid=start-experiment] input[type=checkbox]:checked").length===1 && /under test/.test(txt("[data-testid=start-experiment]")), t];'
   shot Q2-start
   click '[data-testid=create-experiment]'; sleep 0.8
   made_toast=$(js 'return toastTxt();')
-  check Q3 "Create opens the experiment page; the toast says the idea is under test" '
+  check Q3 "Create opens the experiment page; the toast says the question is under test" '
     await waitFor(()=>/\/journal\/exp-/.test(location.pathname) && q("[data-testid=experiment-files]")); return [/under test/.test('"'$made_toast'"') && /RoIAlign/.test(txt("h1")), location.pathname+" · "+'"'$made_toast'"'];'
   shot Q3-experiment
-  go /questions; sleep 2
-  check Q4 "Questions: the idea shows Experiment: <title>, is under Testing, and can still be tested again" '
-    await waitFor(()=>q("[data-testid=item-experiment]")); const i=q("[data-testid=item-experiment]").closest("[data-testid=bank-item]");
-    return [i.querySelector("[data-testid=item-status]").value==="open" && /Testing 1/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=item-start]").length===2, norm(q("[data-testid=item-experiment]").innerText)];'
+  check Q3b "the experiment lists it under Questions under test, stage testing" '
+    await waitFor(()=>q("[data-testid=test-row]")); return [qa("[data-testid=test-row]").length===1 && /RoIAlign/.test(txt("[data-testid=test-row]")) && /testing/.test(txt("[data-testid=test-row] [data-testid=item-stage]")), norm(txt("[data-testid=test-row]")).slice(0,100)];'
+  go /research; sleep 2
+  check Q4 "Board: the idea is under Testing with its experiment, its own mark still open, and it can be tested again" '
+    await waitFor(()=>q("[data-testid=column-testing] [data-testid=board-card]")); const c=q("[data-testid=column-testing] [data-testid=board-card]");
+    const r=(await api("/research-items")).body.items.find(x=>/RoIAlign/.test(x.text)); c.querySelector("[data-testid=board-open]").click();
+    await waitFor(()=>q("[data-testid=item-experiment]"));
+    return [/RoIAlign/.test(c.innerText) && /Tested in/.test(c.innerText) && r.status==="open" && !q("[data-testid=bank-item] [data-testid=item-start]").disabled, norm(q("[data-testid=item-experiment]").innerText)];'
   ;;
 
 X)  # the experiment page: files, the editor saving to disk, dropped requirement lines, env install, a run, its entry
@@ -194,7 +201,7 @@ G)  # M9a-4 on FakeModal: Compute's default machine, Where it runs in Start expe
   check G2 "saving the default machine: CPU only, 1 core, 2 GiB is what Modal now starts from" '
     const s=(await api("/runners")).body.modal; return [s.machine.gpu==="" && s.machine.cpu===1 && s.machine.memory_gib===2, JSON.stringify(s.machine)];'
   shot G2-compute-default
-  go /journal; sleep 2; click '[data-testid=new-experiment]'; sleep 1.5
+  go "/research?view=journal"; sleep 2; click '[data-testid=new-experiment]'; sleep 1.5
   fill '#exp-title' 'Machine choice on the fake'
   js 'btnByText("Modal", q("[data-testid=start-where]")).click(); return "ok";' >/dev/null; sleep 2
   check G3 "Start experiment: Where it runs lists the runners; choosing Modal shows the picker preset from the Compute defaults" '
@@ -244,10 +251,11 @@ G)  # M9a-4 on FakeModal: Compute's default machine, Where it runs in Start expe
   ;;
 J)  # the Journal page: nav, timeline by day, filters, a free note about a paper, the experiments list
   go /; sleep 1.5
-  js 'qa("nav a").find(a=>norm(a.innerText)==="Journal").click(); return "ok";' >/dev/null; sleep 2
-  check J1 "Journal is in the nav after Questions and opens the timeline, grouped by day" '
-    await waitFor(()=>q("[data-testid=journal-timeline] [data-testid=journal-entry]")); const nav=qa("nav a").map(a=>norm(a.innerText));
-    return [location.pathname==="/journal" && nav.indexOf("Journal")===nav.indexOf("Questions")+1 && /^today$/i.test(txt("[data-testid=journal-timeline] h3")), nav.join(",")];'
+  js 'qa("nav a").find(a=>norm(a.innerText)==="Research").click(); return "ok";' >/dev/null; sleep 2
+  click '[data-testid=view-journal]'; sleep 1.5
+  check J1 "Research is in the nav after Library (no Questions or Journal items); its Journal view opens the timeline, grouped by day" '
+    await waitFor(()=>q("[data-testid=journal-timeline] [data-testid=journal-entry]")); const nav=qa("nav[aria-label=Main] a").map(a=>norm(a.innerText));
+    return [location.pathname==="/research" && /view=journal/.test(location.search) && nav.indexOf("Research")===nav.indexOf("Library")+1 && !nav.includes("Questions") && !nav.includes("Journal") && /^today$/i.test(txt("[data-testid=journal-timeline] h3")), nav.join(",")];'
   js 'btnByText("Runs", q("[data-testid=journal-timeline] [role=group]")).click(); return "ok";' >/dev/null; sleep 1.5
   check J2 "Runs shows only run entries" '
     await waitFor(()=>qa("[data-testid=journal-timeline] [data-testid=journal-entry]").length>0); const k=qa("[data-testid=journal-timeline] [data-testid=journal-entry]").map(e=>e.dataset.kind);
@@ -285,8 +293,8 @@ D)  # removing an experiment moves its folder aside; it leaves the journal; its 
   js 'btnByText("Remove").click(); return "ok";' >/dev/null; sleep 0.6
   click '[data-testid=experiment-remove-confirm]'; sleep 0.8
   rm_toast=$(js 'return toastTxt();')
-  check D1 "Remove → the Journal; the toast names where the folder went" '
-    await waitFor(()=>location.pathname==="/journal"); return [/moved to .*\.trash-/.test('"'$rm_toast'"'), '"'$rm_toast'"'.slice(0,140)];'
+  check D1 "Remove → Research, Journal view; the toast names where the folder went" '
+    await waitFor(()=>location.pathname==="/research" && /view=journal/.test(location.search)); return [/moved to .*\.trash-/.test('"'$rm_toast'"'), '"'$rm_toast'"'.slice(0,140)];'
   moved=$(ls -d $HOMEDIR/experiments/$E.trash-* 2>/dev/null | head -1)
   okm=$([ -n "$moved" ] && [ -f "$moved/main.py" ] && [ ! -e "$HOMEDIR/experiments/$E" ] && echo 1 || echo 0)
   shcheck D2 "the folder was moved aside with its files, not deleted" $okm "${moved:-missing}"
@@ -306,9 +314,9 @@ A)  # alignment: no sideways scroll at 1280 and 390 px; screenshots for review
   E=$(apiSh POST /experiments '{"title":"Alignment check: a long experiment title that has to wrap on a phone","hypothesis":"Long text wraps.","paper_ids":[]}' | jid)
   for w in 1280 390; do
     $AB set viewport $w 900 >/dev/null 2>&1
-    for p in /journal "/journal/$E" /questions /runs /preferences/compute; do
+    for p in "/research?view=journal" "/journal/$E" /research /runs /preferences/compute; do
       go "$p"; sleep 2.5
-      n=$(echo "$p" | tr '/' '_')
+      n=$(echo "$p" | tr '/?=' '___')
       check "A$w$n" "no horizontal scroll at ${w}px on $p, and nothing spills out of a card" 'await sleep(500);
         const spill=qa(".card").flatMap(c=>{const r=c.getBoundingClientRect(); return [...c.querySelectorAll("*")].filter(x=>{const b=x.getBoundingClientRect(); return b.width>0 && b.right>r.right+1 && getComputedStyle(x).position!=="fixed" && !x.closest(".overflow-auto,.overflow-x-auto,.cm-editor,[class*=overflow-hidden]");}).map(x=>x.tagName+"."+(x.className||"").toString().slice(0,30));});
         return [document.documentElement.scrollWidth<=innerWidth+1 && spill.length===0, document.documentElement.scrollWidth+"/"+innerWidth+(spill.length?" spill: "+spill.slice(0,3).join(", "):"")];'

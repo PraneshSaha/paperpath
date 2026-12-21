@@ -621,7 +621,7 @@ function Lineage({ p }: { p: Path }) {
       {!p.parent && p.question && (
         <span>
           Built toward your question:{" "}
-          <Link to="/questions" className="text-accent hover:underline">
+          <Link to="/research" search={{ item: p.question.id }} className="text-accent hover:underline">
             “{clip(p.question.text)}”
           </Link>
         </span>

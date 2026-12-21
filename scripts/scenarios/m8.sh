@@ -57,11 +57,13 @@ S)  # two finalised topic paths; on the first: 3 papers read (one quiz failed), 
   ;;
 
 Q)  # Questions → Extend path from this → the new path never repeats what you've read; Add back
-  go /questions; sleep 2
-  check Q1 "each open question offers Extend path from this and (since M9a) Start experiment" '
-    await waitFor(()=>qa("[data-testid=item-extend]").length===2); const i=qa("[data-testid=bank-item]").find(x=>/region proposals/.test(x.innerText));
-    return [!!i && !btnByText("Extend path from this",i).disabled && !btnByText("Start experiment",i).disabled, qa("[data-testid=item-extend]").length+" extend buttons"];'
-  js 'const i=qa("[data-testid=bank-item]").find(x=>/region proposals/.test(x.innerText)); i.querySelector("[data-testid=item-extend]").click(); return "ok";' >/dev/null; sleep 2
+  go /research; sleep 2
+  check Q1 "both questions are Open on the board; opened, one offers Extend path from this and (since M11) Test in an experiment" '
+    await waitFor(()=>qa("[data-testid=column-open] [data-testid=board-card]").length===2);
+    qa("[data-testid=board-card]").find(x=>/region proposals/.test(x.innerText)).querySelector("[data-testid=board-open]").click();
+    await waitFor(()=>q("[data-testid=bank-item] [data-testid=item-extend]")); const i=q("[data-testid=bank-item]");
+    return [/region proposals/.test(i.innerText) && !btnByText("Extend path from this",i).disabled && !btnByText("Test in an experiment",i).disabled, norm(i.innerText).slice(0,90)];'
+  click '[data-testid=bank-item] [data-testid=item-extend]'; sleep 2
   check Q2 "the drawer defaults to the question's path and lists the papers you've read, the linked one first; a failed quiz still counts" '
     await waitFor(()=>q("[data-testid=onward-known] li")); const sel=q("#onward-from"); const li=qa("[data-testid=onward-known] li").map(x=>norm(x.innerText));
     return [sel.value==="'"$(A_)"'" && li.length===4 && /linked to the question/.test(li[0]) && li.some(x=>/62%.*needs review/.test(x)) && checked("[data-testid=onward-known]")===4, li.length+" read · "+li[0].slice(0,60)];'
@@ -83,10 +85,11 @@ Q)  # Questions → Extend path from this → the new path never repeats what yo
   js 'const li=qa("[data-testid=built-on] li").find(x=>/quiz 80%/.test(x.innerText)); li.querySelector("[data-testid=add-back]").click(); return "ok";' >/dev/null; sleep 2
   check Q6 "Add back puts a read paper on the draft; it leaves the Built-on list" '
     await waitFor(()=>qa("[data-testid=add-back]").length===3); return [/Added back/.test(toastTxt()) && /Built on 3 papers/.test(txt("[data-testid=built-on]")), txt("[data-testid=built-on] b")];'
-  go /questions; sleep 2
-  check Q7 "the question is Exploring and links to its path; the other still offers Extend" '
-    await waitFor(()=>q("[data-testid=item-child]")); const i=q("[data-testid=item-child]").closest("[data-testid=bank-item]");
-    return [i.querySelector("[data-testid=item-status]").value==="open" && /Exploring 1/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=item-extend]").length===1, norm(q("[data-testid=item-child]").innerText)];'
+  go /research; sleep 2
+  check Q7 "the question is exploring, still under Open, and links to its path; the other is plain open" '
+    await waitFor(()=>q("[data-testid=board-child]")); const c=q("[data-testid=board-child]").closest("[data-testid=board-card]"); const all=qa("[data-testid=column-open] [data-testid=board-card]");
+    const r=(await api("/research-items")).body.items.find(x=>/region proposals/.test(x.text));
+    return [c.dataset.stage==="exploring" && r.status==="open" && !!c.closest("[data-testid=column-open]") && all.filter(x=>x.dataset.stage==="open").length===1, norm(q("[data-testid=board-child]").innerText)];'
   shot Q7-questions
   ;;
 
@@ -150,34 +153,36 @@ O)  # an open problem → Questions
   A=$(A_)
   sql "insert into open_problems values ('op-m8', '$A', 'Proposals still need a separate stage at inference.', '[]', '[]', 1, 0, 'Shared features help but the region step remains serial.', datetime('now'), NULL)"
   go "/paths/$A/open-problems"; sleep 2
-  check O1 "a revealed problem offers Add to Questions next to Build a path" '
+  check O1 "a revealed problem offers Add to Research next to Build a path" '
     await waitFor(()=>q("[data-testid=op-to-bank]")); return [!!q("[data-testid=op-extend]"), norm(q("[data-testid=op-problem] .flex.flex-wrap.items-center")?.innerText ?? "").slice(0,80)];'
   click '[data-testid=op-to-bank]'; sleep 1.5
-  check O2 "Add to Questions puts it in the bank once (the button becomes a link)" '
-    await waitFor(()=>q("[data-testid=op-in-bank]")); const r=await api("/research-items"); return [r.body.items.filter(i=>/separate stage at inference/.test(i.text)).length===1 && /Added to Questions/.test(toastTxt()), txt("[data-testid=op-in-bank]")];'
+  check O2 "Add to Research puts it in the bank once (the button becomes a link)" '
+    await waitFor(()=>q("[data-testid=op-in-bank]")); const r=await api("/research-items"); return [r.body.items.filter(i=>/separate stage at inference/.test(i.text)).length===1 && /Added to Research/.test(toastTxt()), txt("[data-testid=op-in-bank]")];'
   shot O2-problem
   ;;
 
 A)  # alignment at desktop and phone width
   for w in 1280 390; do
     $AB set viewport $w 860 >/dev/null 2>&1; sleep 0.6
-    for u in "/questions" "/paths/$(QCHILD)" "/paths/$(CCHILD)" "/paths/new?combine=$(A_)" "/paths/$(A_)"; do
+    for u in "/research" "/paths/$(QCHILD)" "/paths/$(CCHILD)" "/paths/new?combine=$(A_)" "/paths/$(A_)"; do
       go "$u"; sleep 2
       check A-$w-${u//[^a-z]/} "no horizontal page scroll at ${w}px on ${u%%\?*}" '
         return [document.documentElement.scrollWidth<=innerWidth+1, document.documentElement.scrollWidth+" ≤ "+innerWidth];'
       shot A-$w-${u//[^a-z]/}
     done
   done
-  go /questions; sleep 2
-  js 'q("[data-testid=item-extend]").click(); return "ok";' >/dev/null; sleep 2
+  go /research; sleep 2
+  js 'qa("[data-testid=board-card]").find(x=>x.dataset.stage==="open").querySelector("[data-testid=board-open]").click(); return "ok";' >/dev/null; sleep 1.2
+  js 'q("[data-testid=bank-item] [data-testid=item-extend]").click(); return "ok";' >/dev/null; sleep 2
   check A-390-drawer "the build drawer fits a phone (full width, nothing cut off)" '
-    const d=q("[role=dialog]").getBoundingClientRect(); return [d.width<=innerWidth+1 && document.documentElement.scrollWidth<=innerWidth+1, Math.round(d.width)+"px drawer"];'
+    const d=qa("[role=dialog]").pop().getBoundingClientRect(); return [d.width<=innerWidth+1 && document.documentElement.scrollWidth<=innerWidth+1, Math.round(d.width)+"px drawer"];'
   shot A-390-drawer
   $AB press Escape >/dev/null 2>&1
   $AB set viewport 1280 860 >/dev/null 2>&1
-  go /questions; sleep 2
+  go /research; sleep 2
+  js 'qa("[data-testid=board-card]").find(x=>x.dataset.stage==="open").querySelector("[data-testid=board-open]").click(); return "ok";' >/dev/null; sleep 1.2
   check A-row "Extend path from this lines up with the other small buttons in the card's toolbar" '
-    const b=q("[data-testid=item-extend]"); const o=btnByText("Start experiment",b.closest("[data-testid=bank-item]"));
+    const b=q("[data-testid=item-extend]"); const o=btnByText("Test in an experiment",b.closest("[data-testid=bank-item]"));
     const r1=b.getBoundingClientRect(), r2=o.getBoundingClientRect(); return [Math.abs(r1.top-r2.top)<1 && Math.abs(r1.height-r2.height)<1, Math.round(r1.height)+"px both"];'
   ;;
 esac

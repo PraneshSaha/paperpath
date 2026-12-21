@@ -93,7 +93,7 @@ R)  # the reader's Passes tab: answers save, dots move, selection → question, 
   js 'btnByText("→ Question").click(); return "ok";' >/dev/null; sleep 1.5
   check R4 "it lands in the bank as a question, with the quote, Pass 1 as source, the paper linked" '
     const r=(await api("/research-items")).body.items; const i=r.find(x=>/Region proposals/.test(x.text));
-    return [!!i && i.kind==="question" && i.source.label==="Pass 1" && i.papers.some(p=>p.id==='"$PID"') && /Questions/.test(toastTxt()), i ? i.source.label+" · "+i.papers.length+" paper" : "missing"];'
+    return [!!i && i.kind==="question" && i.source.label==="Pass 1" && i.papers.some(p=>p.id==='"$PID"') && /Added to Research/.test(toastTxt()), i ? i.source.label+" · "+i.papers.length+" paper" : "missing"];'
   click '[data-testid=done-1]'; sleep 1.5
   check R5 "Mark done turns pass 1 done (✓) and its button becomes Reopen" '
     await waitFor(()=>/✓/.test(q("[data-testid=passes] summary")?.innerText||"")); return [/Reopen/.test(txt("[data-testid=done-1]")), txt("[data-testid=done-1]")];'
@@ -149,24 +149,30 @@ W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep
     return [/Two stages: proposals/.test(b) && !/Selective search/.test(b), qa("[data-testid=comparison] tbody td:not(.empty)").length+" filled cells (titles included)"];'
   ;;
 
-Q)  # the question bank
-  go /questions; sleep 2
-  check Q1 "Questions is in the nav; the pass question is there with its quote and source, Extend (M8) is on and (since M9a) so is Start experiment" '
-    await waitFor(()=>qa("[data-testid=bank-item]").length); const i=qa("[data-testid=bank-item]")[0];
-    return [!!q("a[href=\"/questions\"]") && /Pass 1/.test(i.innerText) && !btnByText("Extend path from this",i).disabled && !btnByText("Start experiment",i).disabled, norm(i.innerText).slice(0,140)];'
+Q)  # the question bank: the Research board (M11)
+  go /research; sleep 2
+  check Q1 "Research is in the nav; the pass question is on the board under Open with its source; opened, Extend (M8) and Test in an experiment are on" '
+    await waitFor(()=>qa("[data-testid=board-card]").length, 45000); const c=qa("[data-testid=board-card]")[0];
+    const inOpen=!!c.closest("[data-testid=column-open]"); c.querySelector("[data-testid=board-open]").click();
+    await waitFor(()=>q("[data-testid=bank-item]")); const i=q("[data-testid=bank-item]");
+    return [!!q("a[href=\"/research\"]") && inOpen && /Pass 1/.test(c.innerText) && !btnByText("Extend path from this",i).disabled && !btnByText("Test in an experiment",i).disabled && /item=/.test(location.search), norm(i.innerText).slice(0,140)];'
+  go /research; sleep 1.5
   click '[data-testid=new-item]'; fill '#bank-text' "Would a learned proposal head close the speed gap on its own?"
   js 'btnByText("Experiment idea").click(); return "ok";' >/dev/null; sleep 0.4
   js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 1.5
-  check Q2 "New question adds an experiment idea; the counts follow" '
-    await waitFor(()=>qa("[data-testid=bank-item]").length===2); return [/All 2/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=bank-item]").some(x=>/experiment idea/.test(x.innerText)), txt("[role=group][aria-label=Stage]")];'
+  check Q2 "New question adds an experiment idea to Open; the column count follows" '
+    await waitFor(()=>qa("[data-testid=column-open] [data-testid=board-card]").length===2); const h=txt("[data-testid=column-open] h3");
+    return [/2/.test(h) && qa("[data-testid=board-card]").some(x=>/experiment idea/.test(x.innerText)), h];'
+  js 'qa("[data-testid=board-card]").find(x=>/learned proposal head/.test(x.innerText)).querySelector("[data-testid=board-open]").click(); return "ok";' >/dev/null; sleep 1
   js 'const s=q("[data-testid=item-status]"); s.value="answered"; s.dispatchEvent(new Event("change",{bubbles:true})); return "ok";' >/dev/null
   sleep 1.2
-  js 'btnByText("Answered 1")?.click(); return "ok";' >/dev/null; sleep 1
-  check Q3 "marking one answered moves it; the Answered filter shows just it" '
-    return [qa("[data-testid=bank-item]").length===1 && /Answered 1/.test(txt("[role=group][aria-label=Stage]")), txt("[role=group][aria-label=Stage]")];'
-  js 'btnByText("Experiment ideas").click(); btnByText("All 2")?.click(); return "ok";' >/dev/null; sleep 1
+  check Q3 "marking one answered moves it to the Answered column, and the drawer shows its stage" '
+    await waitFor(()=>qa("[data-testid=column-answered] [data-testid=board-card]").length===1);
+    return [/answered/.test(txt("[data-testid=item-stage]")) && qa("[data-testid=column-open] [data-testid=board-card]").length===1, txt("[data-testid=column-answered] h3")+" · "+txt("[data-testid=item-stage]")];'
+  go /research; sleep 1.5
+  js 'btnByText("Experiment ideas").click(); return "ok";' >/dev/null; sleep 1
   check Q4 "the kind filter shows only experiment ideas" '
-    const it=qa("[data-testid=bank-item]"); return [it.length===1 && /experiment idea/.test(it[0].innerText), it.length+" shown"];'
+    const it=qa("[data-testid=board-card]"); return [it.length===1 && /experiment idea/.test(it[0].innerText), it.length+" shown"];'
   shot Q4-questions
   js 'btnByText("All").click(); return "ok";' >/dev/null; sleep 1
   ;;
@@ -175,7 +181,7 @@ A)  # alignment: every M7 screen at desktop and phone width, no horizontal scrol
   PID=$(ANCHOR1)
   for w in 1280 390; do
     $AB set viewport $w 860 >/dev/null 2>&1; sleep 0.6
-    for u in "/paths/$(PATHID)" "/read/$PID/passes?path=$(PATHID)" "/questions"; do
+    for u in "/paths/$(PATHID)" "/read/$PID/passes?path=$(PATHID)" "/research"; do
       go "$u"; sleep 2
       check A-$w-${u//[^a-z]/} "no horizontal page scroll at ${w}px on $u" '
         return [document.documentElement.scrollWidth<=innerWidth+1, document.documentElement.scrollWidth+" ≤ "+innerWidth];'

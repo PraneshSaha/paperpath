@@ -91,7 +91,7 @@ D)  # a question in a discussion is an uncertainty you investigated; the next id
     return [ticked("uncertainty") && /discussion/.test(row("uncertainty").innerText) && /\/discussions\//.test(a?.getAttribute("href")||""), norm(row("uncertainty").innerText).slice(0,100)];'
   fill '[data-testid=rd-next] input' "Try a 3x3 grid on small objects only"
   js 'row("next").querySelector("button[type=submit]").click(); return "ok";' >/dev/null; sleep 1.5
-  check D2 "an idea from the card ticks next and lands in Questions as an experiment idea; 5 of 5 is 15 points" '
+  check D2 "an idea from the card ticks next and lands on the Research board as an experiment idea; 5 of 5 is 15 points" '
     await waitFor(()=>ticked("next")); const it=(await api("/research-items?kind=experiment")).body;
     const has=JSON.stringify(it).includes("3x3 grid");
     return [ticked("next") && /^5 of 5 · 15 of 15/.test(count()) && has, count()];'

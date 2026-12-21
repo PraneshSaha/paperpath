@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, CircleHelp, Cpu, Home, Layers, Library, NotebookPen, Plus, Settings, Waypoints } from "lucide-react";
+import { BookOpen, Cpu, FlaskConical, Home, Layers, Library, Plus, Settings, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConceptDrawer } from "../components/path/ConceptDrawer";
 import { Toaster } from "../components/toast";
@@ -17,8 +17,7 @@ const NAV = [
   { to: "/", label: "Today", icon: Home, exact: true },
   { to: "/paths", label: "Paths", icon: Waypoints },
   { to: "/library", label: "Library", icon: Library },
-  { to: "/questions", label: "Questions", icon: CircleHelp },
-  { to: "/journal", label: "Journal", icon: NotebookPen },
+  { to: "/research", label: "Research", icon: FlaskConical },
   { to: "/review", label: "Review", icon: Layers },
   { to: "/runs", label: "Runs", icon: Cpu },
   { to: "/preferences", label: "Preferences", icon: Settings },
@@ -137,7 +136,8 @@ export function Shell() {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const due = useReviewCount();
   useReminder();
-  const isOn = (to: string, exact?: boolean) => (exact ? path === to : path === to || path.startsWith(`${to}/`));
+  // experiments and their notebooks keep /journal/… addresses and belong to Research
+  const isOn = (to: string, exact?: boolean) => (exact ? path === to : path === to || path.startsWith(`${to}/`) || (to === "/research" && path.startsWith("/journal/")) || (to === "/research" && path.startsWith("/discussions/")));
   const focus = useFocusMode((s) => s.on);
   return (
     <div className={cn("grid h-full", focus ? "grid-cols-1" : "grid-cols-[212px_minmax(0,1fr)] max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]")}>

@@ -87,7 +87,7 @@ export function HabitPrefs() {
           onChange={(v) => set({ research_checklist: v })}
         />
         <p className="text-[13px] text-muted">
-          Five research habits, ticked by what you do in PaperPath (runs, the journal, discussions, Questions); 3 points each, up to
+          Five research habits, ticked by what you do in PaperPath (runs, findings, the journal, discussions, the Research board); 3 points each, up to
           15 a day. They count toward the day's goal but don't raise it. Off hides the card and stops new research points; past days
           keep theirs.
         </p>

@@ -195,8 +195,8 @@ export function TowardQuestionDrawer({ p, open, onOpenChange }: { p: Path; open:
               <Card>
                 <p className="m-0 text-muted">
                   No open questions on this path. Send lines from your passes to{" "}
-                  <Link to="/questions" className="text-accent hover:underline">
-                    Questions
+                  <Link to="/research" className="text-accent hover:underline">
+                    your Research board
                   </Link>
                   , or write one there.
                 </p>
