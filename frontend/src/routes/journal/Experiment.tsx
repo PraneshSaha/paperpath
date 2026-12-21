@@ -21,7 +21,8 @@ import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
 import { notebooks } from "../../lib/notebooks";
-import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type Experiment, type ExperimentStatus } from "../../lib/journal";
+import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type ContinueFrom, type Experiment, type ExperimentStatus } from "../../lib/journal";
+import { ExperimentVolumes, RunVolumes } from "../../components/volumes/ExperimentVolumes";
 import { shortTitle } from "../../lib/onward";
 import { isPaid, machineSummary, money, PROVIDER_NAME, runnerLabel, useRunners, type Machine, type Provider, type RunnerKind } from "../../lib/runners";
 import { MachinePicker, useMachineQuote } from "../../components/impl/MachinePicker";
@@ -57,6 +58,7 @@ function Body({ e }: { e: Experiment }) {
   const update = useMutation({ mutationFn: (b: Parameters<typeof journal.update>[1]) => journal.update(e.id, b), onSuccess: refresh });
   const ents = useQuery({ queryKey: ["journal", "entries", "exp", e.id], queryFn: () => journal.entries({ experiment_id: e.id }) });
   const [recording, setRecording] = useState<FindingTarget | null>(null);
+  const [cont, setCont] = useState<ContinueFrom | null>(null);
   const recordRun = (runId: string) => setRecording({ candidates: e.items, itemIds: e.items.length === 1 ? [e.items[0].id] : [], experiment: { id: e.id, runs: e.runs }, runId });
   return (
     <>
@@ -83,8 +85,9 @@ function Body({ e }: { e: Experiment }) {
           </Card>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
-          <RunCard e={e} />
-          <Runs e={e} onRecord={e.items.length ? recordRun : undefined} />
+          <RunCard e={e} cont={cont} onCont={setCont} />
+          <ExperimentVolumes e={e} />
+          <Runs e={e} onRecord={e.items.length ? recordRun : undefined} onContinue={setCont} />
           <Card className="min-w-0 gap-2" data-testid="experiment-discussions">
             <h2>Discussions</h2>
             <DiscussionList filter={{ experiment_id: e.id }} showAbout={false} empty="None yet. “Discuss…” asks your agents about this experiment." />
@@ -326,7 +329,7 @@ function Files({ e }: { e: Experiment }) {
   );
 }
 
-function RunCard({ e }: { e: Experiment }) {
+function RunCard({ e, cont, onCont }: { e: Experiment; cont: ContinueFrom | null; onCont: (c: ContinueFrom | null) => void }) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const rs = useRunners();
@@ -344,11 +347,12 @@ function RunCard({ e }: { e: Experiment }) {
   const run = useMutation({
     mutationFn: async (confirm?: PaidConfirm) => {
       if (cmd !== e.command) await journal.update(e.id, { command: cmd });
-      return journal.run(e.id, confirm);
+      return journal.run(e.id, confirm, cont);
     },
     onSuccess: (_r, confirm) => {
       setLog([]);
       setConfirming(false);
+      onCont(null);
       void qc.invalidateQueries({ queryKey: ["journal"] });
       toast(confirm && paid ? `Starting on ${PROVIDER_NAME[paid]} (at most ${money(confirm.total)})` : `Running on ${chosen ? runnerLabel(chosen) : "Local"}`);
     },
@@ -388,6 +392,16 @@ function RunCard({ e }: { e: Experiment }) {
           ))}
         </select>
       </Field>
+      {cont && (
+        <Callout tone="info" title={`Continues from ${cont.name} v${cont.version}`}>
+          <span className="flex flex-col gap-1.5" data-testid="exp-continue">
+            The next run attaches it read-write and sets <code>PP_RESUME_FROM</code> to its newest complete checkpoint.
+            <Button size="sm" variant="ghost" className="self-start" onClick={() => onCont(null)}>
+              Don't continue
+            </Button>
+          </span>
+        </Callout>
+      )}
       <span className="text-[12px] text-muted">Each run keeps a copy of the code and command under runs/&lt;run&gt;/code/; outputs come back up to 200 MB.</span>
       {local && !envReady && e.env.state ? (
         <EnvConfirm env={e.env.state} levelTitle={e.title} noun="experiment" />
@@ -406,6 +420,7 @@ function RunCard({ e }: { e: Experiment }) {
           provider={paid}
           title={`Run on ${PROVIDER_NAME[paid]}`}
           busy={run.isPending}
+          continueFrom={cont}
           onClose={() => setConfirming(false)}
           onConfirm={(c) => run.mutate(c)}
         />
@@ -482,7 +497,7 @@ function MachineField({ e, provider }: { e: Experiment; provider: Provider }) {
   );
 }
 
-function Runs({ e, onRecord }: { e: Experiment; onRecord?: (runId: string) => void }) {
+function Runs({ e, onRecord, onContinue }: { e: Experiment; onRecord?: (runId: string) => void; onContinue: (c: ContinueFrom) => void }) {
   return (
     <Card className="min-w-0 gap-2" data-testid="experiment-runs">
       <h2>Runs</h2>
@@ -506,6 +521,7 @@ function Runs({ e, onRecord }: { e: Experiment; onRecord?: (runId: string) => vo
               </span>
               <MetricList metrics={r.metrics} className="basis-full" />
               {r.metrics_error && <span className="basis-full text-[12px] text-muted">metrics.json wasn't read: {r.metrics_error}</span>}
+              {(r.volumes?.length || !LIVE.includes(r.status)) && <RunVolumes run={r} live={LIVE.includes(r.status)} onContinue={e.live_run ? undefined : onContinue} />}
             </li>
           ))}
         </ul>

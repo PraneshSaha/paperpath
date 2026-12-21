@@ -156,6 +156,10 @@ export interface PaidEstimate extends Omit<MachineQuote, "gpus"> {
   ok: boolean;
   reason: string | null;
   gpus: (Gpu | ModalGpu)[];
+  /** minutes before the run starts: pod, packages and (RunPod) the volumes' upload and final-sync reserve */
+  setup_minutes?: number;
+  /** RunPod with volumes attached (M9c-1) */
+  volumes?: import("./volumes").VolumePlan;
 }
 export interface SshIn {
   name?: string;
@@ -206,7 +210,8 @@ export const runners = {
   choose: (levelId: string, runnerId: string | null) =>
     put<{ id: string; kind: RunnerKind; name: string; host: string | null }>(`/impl/levels/${enc(levelId)}/runner`, { runner_id: runnerId }),
   /** for a level or an experiment, on either paid provider */
-  estimate: (owner: Owner, provider: Provider, b: Partial<PaidConfirm> = {}) => post<PaidEstimate>("/runs/estimate", { owner, provider, ...b }),
+  estimate: (owner: Owner, provider: Provider, b: Partial<PaidConfirm> & { continue_from?: { volume_id: string; version: number } } = {}) =>
+    post<PaidEstimate>("/runs/estimate", { owner, provider, ...b }),
   runs: () => get<{ runs: RunItem[]; month_spent: number; spent: Record<string, number> }>("/runs"),
 };
 

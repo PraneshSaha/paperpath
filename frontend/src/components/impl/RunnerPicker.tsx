@@ -28,6 +28,9 @@ import { ErrorText, Field } from "../ui/field";
 import { Menu, MenuItem } from "../ui/menu";
 import { Toolbar } from "../ui/toolbar";
 import { useToast } from "../toast";
+import type { ContinueFrom } from "../../lib/journal";
+import { bytes } from "../../lib/impl";
+import { KEEP_UP_MINUTES, MODE_LABEL } from "../../lib/volumes";
 
 /** Runners you can pick: archived ones never; a paid one once its key or token is saved. */
 export function usableRunners(list: Runner[] | undefined): Runner[] {
@@ -157,6 +160,7 @@ export function PaidConfirmDrawer({
   onClose,
   onConfirm,
   busy,
+  continueFrom,
 }: {
   owner: Owner;
   provider: Provider;
@@ -164,9 +168,12 @@ export function PaidConfirmDrawer({
   onClose: () => void;
   onConfirm: (c: PaidConfirm) => void;
   busy: boolean;
+  /** the volume a Continue from attaches read-write (M9c-1): counted in the estimate */
+  continueFrom?: ContinueFrom | null;
 }) {
-  const [opt, setOpt] = useState<{ machine?: Machine; budget?: number }>({});
-  const est = useMutation({ mutationFn: (b: { machine?: Machine; budget?: number }) => runners.estimate(owner, provider, b) });
+  const [opt, setOpt] = useState<{ machine?: Machine; budget?: number; keep_minutes?: number }>({});
+  const cf = continueFrom ? { volume_id: continueFrom.volume_id, version: continueFrom.version } : undefined;
+  const est = useMutation({ mutationFn: (b: { machine?: Machine; budget?: number; keep_minutes?: number }) => runners.estimate(owner, provider, { ...b, continue_from: cf }) });
   const { mutate } = est;
   useEffect(() => {
     mutate(opt);
@@ -187,7 +194,7 @@ export function PaidConfirmDrawer({
           <Button
             variant="primary"
             disabled={!e || !e.ok || busy || est.isPending}
-            onClick={() => e && onConfirm({ machine: e.machine, budget: e.budget, total: e.total })}
+            onClick={() => e && onConfirm({ machine: e.machine, budget: e.budget, total: e.total, keep_minutes: opt.keep_minutes ?? 0 })}
             data-testid="paid-confirm"
           >
             {e ? `Start · at most ${money(e.total)}` : "Start"}
@@ -206,6 +213,7 @@ export function PaidConfirmDrawer({
                 {e.machine_source === "defaults" && !opt.machine ? "Your Compute defaults. " : ""}A machine changed here is saved for this experiment when you press Start. Cancel leaves it as it was.
               </span>
             )}
+            {e.volumes && e.volumes.attached.length > 0 && <VolumesUpload plan={e.volumes} keep={opt.keep_minutes ?? 0} onKeep={(k) => setOpt({ ...opt, keep_minutes: k })} />}
             <Field label="Per-run limit (USD)" htmlFor="pc-budget" hint="The run is stopped before it costs more.">
               <input id="pc-budget" type="number" min={0.1} step={0.5} defaultValue={e.budget} onBlur={(x) => setOpt({ ...opt, budget: Number(x.target.value) })} data-testid="pc-budget" />
             </Field>
@@ -226,7 +234,7 @@ export function PaidConfirmDrawer({
                 ) : modal ? (
                   `${minutes(e.run_minutes ?? e.max_minutes)}, the time limit; Modal stops the sandbox ${minutes(Math.max(0, e.max_minutes - (e.run_minutes ?? e.max_minutes)))} after it at the latest`
                 ) : (
-                  `${minutes(e.run_minutes ?? e.max_minutes)}, plus about 15 min to start the pod and install packages`
+                  `${minutes(e.run_minutes ?? e.max_minutes)}, plus about ${minutes(Math.max(15, e.setup_minutes ?? 15))} to start the pod and install packages${e.volumes?.attached.length ? ", upload the volumes and keep time for their final sync" : ""}`
                 )}
               </dd>
               <dt>At most</dt>
@@ -264,6 +272,56 @@ export function PaidConfirmDrawer({
         )}
       </div>
     </Drawer>
+  );
+}
+
+/** The RunPod confirmation's volumes (docs/phases/M9c.md §c.3, §c.7): what's uploaded, roughly how long,
+ * the final-sync reserve, and how long the pod waits to be collected if PaperPath is closed (billed). */
+function VolumesUpload({ plan, keep, onKeep }: { plan: import("../../lib/volumes").VolumePlan; keep: number; onKeep: (k: number) => void }) {
+  const rw = plan.attached.some((v) => v.mode === "rw");
+  const [lo, hi] = plan.upload_minutes;
+  return (
+    <div className="flex flex-col gap-2" data-testid="pc-volumes">
+      <span className="text-[12.5px] font-semibold">Volumes · {plan.disk_gb} GB disk, sized for them</span>
+      <dl className="kv">
+        {plan.attached.map((v) => (
+          <div key={v.name} className="contents">
+            <dt className="font-mono">{v.name}</dt>
+            <dd className="tabular-nums">
+              {MODE_LABEL[v.mode].toLowerCase()} · {bytes(v.bytes)} up
+            </dd>
+          </div>
+        ))}
+        <dt>Upload, alongside the install</dt>
+        <dd className="tabular-nums" data-testid="pc-upload">{plan.bytes ? (lo === hi ? `about ${minutes(hi)}` : `about ${lo}–${hi} min`) : "nothing to send"}</dd>
+        {rw && (
+          <>
+            <dt>Final sync reserve</dt>
+            <dd className="tabular-nums">{minutes(Math.round((plan.reserve_s - plan.keep_s) / 60))}, billed: the run stops early enough for it</dd>
+            {keep > 0 && (
+              <>
+                <dt>Wait to be collected</dt>
+                <dd className="tabular-nums">up to {minutes(keep)}, billed, counted in “At most”</dd>
+              </>
+            )}
+          </>
+        )}
+      </dl>
+      <span className="text-[12px] text-muted">
+        RunPod pods have no disk of their own, so volumes are uploaded each run.{rw ? " Read-write changes come back every 10 minutes and when the run ends, while PaperPath is open." : ""}
+      </span>
+      {rw && (
+        <Field label="If PaperPath is closed when the run ends, keep the pod up to" htmlFor="pc-keep" hint="So the last changes can still be collected when you open it. Billed. Without it you keep the last sync (at most 10 min old).">
+          <select id="pc-keep" value={keep} onChange={(x) => onKeep(Number(x.target.value))} data-testid="pc-keep">
+            {KEEP_UP_MINUTES.map((m) => (
+              <option key={m} value={m}>
+                {m ? `${m} min` : "don't wait"}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+    </div>
   );
 }
 

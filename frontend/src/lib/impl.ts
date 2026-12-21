@@ -82,6 +82,8 @@ export interface PaidConfirm {
   cloud?: "SECURE" | "COMMUNITY" | null;
   budget: number;
   total: number;
+  /** RunPod: keep the pod up this long after the run if PaperPath is closed (billed, M9c-1) */
+  keep_minutes?: number;
 }
 export interface DatasetEntry {
   name: string;

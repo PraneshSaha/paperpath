@@ -121,6 +121,11 @@ const runsPage = createRoute({
   path: "/runs",
   component: lazyRouteComponent(() => import("./routes/runs/Runs"), "RunsPage"),
 });
+const volumesPage = createRoute({
+  getParentRoute: () => root,
+  path: "/runs/volumes",
+  component: lazyRouteComponent(() => import("./routes/runs/Volumes"), "VolumesPage"),
+});
 const review = createRoute({
   getParentRoute: () => root,
   path: "/review",
@@ -169,6 +174,7 @@ export const routeTree = root.addChildren([
   implementPage,
   openProblemsPage,
   runsPage,
+  volumesPage,
   review,
   prefs.addChildren([prefsIndex, providers, roles, dataSources, agents, libraryPrefs, readerPrefs, compute, habit]),
 ]);

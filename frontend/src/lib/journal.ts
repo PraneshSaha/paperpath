@@ -40,6 +40,14 @@ export interface ExpRun {
   /** M11-3: what the run's outputs/metrics.json reported, or why it couldn't be read */
   metrics: Record<string, number> | null;
   metrics_error: string | null;
+  /** the volumes it attached and how their sync went (M9c-1) */
+  volumes: import("./volumes").Attachment[];
+}
+/** "Continue from" a volume's version: the next run attaches it read-write and gets PP_RESUME_FROM. */
+export interface ContinueFrom {
+  volume_id: string;
+  version: number;
+  name: string;
 }
 export interface Experiment {
   id: string;
@@ -58,6 +66,8 @@ export interface Experiment {
   folder: string;
   files: ExpFile[];
   runs: ExpRun[];
+  /** the volumes its runs attach by default (M9c-1) */
+  volumes: import("./volumes").ExpVolume[];
   env: { hash: string; packages: string[]; dropped: string[]; state: EnvState | null };
   /** the notebook kernel's own environment (requirements + ipykernel), M9b */
   nb_env: { hash: string; state: EnvState | null };
@@ -155,7 +165,11 @@ export const journal = {
   setMachine: (id: string, provider: import("./runners").Provider, machine: import("./runners").Machine | null) =>
     put<{ machines: Experiment["machines"] }>(`/experiments/${enc(id)}/machine`, { provider, machine }),
   /** `confirm`: what the paid-run drawer showed (Modal or RunPod); nothing for this Mac or SSH */
-  run: (id: string, confirm?: PaidConfirm) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`, confirm ? { confirm } : {}),
+  run: (id: string, confirm?: PaidConfirm, cont?: ContinueFrom | null) =>
+    post<{ run_id: string }>(`/experiments/${enc(id)}/run`, {
+      ...(confirm ? { confirm } : {}),
+      ...(cont ? { continue_from: { volume_id: cont.volume_id, version: cont.version } } : {}),
+    }),
   entries: (f: { experiment_id?: string; kind?: string; paper_id?: number; item_id?: string } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
   addNote: (b: { body: string; experiment_id?: string; paper_id?: number }) => post<{ id: string }>("/journal", b),
   editEntry: (id: string, body: string) => patch<{ ok: boolean }>(`/journal/${enc(id)}`, { body }),

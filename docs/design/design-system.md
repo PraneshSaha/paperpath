@@ -99,6 +99,7 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `EnvConfirm` | `impl/EnvConfirm.tsx` | the one confirmation before code runs: pinned packages (off-list ones flagged), download estimate, the env folder, the "isn't a security sandbox" sentence, Install → live uv log → Stop |
 | `DatasetPicker` | `impl/DatasetPicker.tsx` | inline (a level waiting for data) or in a `Drawer`: dataset, split, samples, seed, classes; the estimate says download size, subset size and that a subset is an index, not a copy; gated sets show their terms and Attach folder |
 | `RunnerPicker`, `PaidConfirmDrawer`, `RemoteStatus`, `usableRunners` | `impl/RunnerPicker.tsx` | where an exercise runs: a ghost `Menu` in the run bar (Local, SSH hosts, RunPod, Modal; Modal disabled for level 3 with the reason; "Manage runners" link); a first-use `Drawer` listing exactly what is uploaded; **the one paid-run confirmation** for RunPod and Modal, levels and experiments (rate per second and hour, longest run, at most, per-run limit, this month, what closing PaperPath does, the rates' date; refusal reason disables Start); a one-line status for a remote run (host, or provider · GPU · cost so far · stops by) |
+| `ExperimentVolumes`, `RunVolumes` | `volumes/ExperimentVolumes.tsx` | volumes (M9c-1): an experiment's attached volumes (mono name, `Segmented` Read-only / Read-write, detach ×, size · what that mode does · the env var), "+ Attach…" as a ghost `Menu` with "Manage volumes"; on each run a sync line per attachment (a dot: pulsing accent while a read-write one syncs, good, warn = partial, bad = failed; text from `syncText`), and on an ended run Continue from &lt;volume&gt; v&lt;n&gt; (shown as a callout on the Run card until the next run) and Keep outputs as a volume (an inline name form) |
 | `MachinePicker`, `useMachineQuote` | `impl/MachinePicker.tsx` | **the one machine picker** (M9a-4) for a paid run, in the Start experiment drawer ("Where it runs"), the Run card's Change drawer, the paid-run confirmation and Compute's default machine. Modal: GPU (each with its own rate), CPU cores and memory as limits, and the price split "GPU + CPU and memory up to = up to" with what the reservation costs; RunPod: a `Segmented` GPU pod / CPU pod, then cloud `Segmented`, "hide none free", GPU count and a scrolling `radiogroup` of live GPUs (memory, availability, price), or CPU type, vCPUs and the memory that follows. Every number comes from the server (`/runners/{provider}/quote`, or the estimate passed in) |
 | `SshRunners`, `RunpodRunner` | `routes/prefs/RemoteRunners.tsx` | Compute's SSH hosts (add/edit form, Test with what was found, Make default, Remove with an inline confirm) and RunPod (write-only key with a hint, prices, budget, monthly cap, leftover-pod check and notice) |
 | debate (`.debate`, `.turn`, `.turn.me`) | `routes/paths/OpenProblems.tsx` | a two-party exchange: the learner right-aligned on `--surface-2` (plain text), the other party left on `--surface` (Markdown), each under a small uppercase "You" / "Opponent" |
@@ -331,6 +332,12 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-21 (M9c-1)**: Runs gains route tabs (`TabNav`: Runs, Volumes at `/runs/volumes`). The Volumes
+  tab is a list card (rows are `aria-pressed` buttons) beside a detail card (env var line, versions with Pin,
+  top-level files, the newest complete checkpoint, Keep run-end versions, Checkpoint pattern, Remove with an
+  inline `Callout` confirm). `PaidConfirmDrawer` gains a volumes block for RunPod (what's uploaded, the upload
+  range, the final-sync reserve, "keep the pod up to" 0/15/30/60 min) and `continueFrom`; `ExperimentVolumes`
+  / `RunVolumes` are the one way volumes show on an experiment.
 - **2026-12-19 (M10-4)**: Look back reuses `DiscussDrawer` (`lookBack`: Reviewer callout, "Also invite
   (optional)", Start Look back) and the discussion page (breadcrumb "Look back", a counts `Pill`, "Write it
   up…" on the summary drawer). `Pill` passes `data-testid` through.

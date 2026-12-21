@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { EmptyState } from "../../components/ui/bits";
 import { Page } from "../../components/ui/page";
+import { TabNav, type Tab } from "../../components/ui/tabs";
 import { Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Button } from "../../components/ui/button";
@@ -22,6 +23,11 @@ function result(r: RunItem): string {
   return LABEL[r.status] ?? r.status;
 }
 
+export const RUNS_TABS: readonly Tab[] = [
+  ["/runs", "Runs"],
+  ["/runs/volumes", "Volumes"],
+];
+
 export function RunsPage() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["runs"], queryFn: runners.runs, refetchInterval: 15000 });
@@ -33,6 +39,7 @@ export function RunsPage() {
       subtitle="Exercise and experiment runs, on every runner. Remote runs keep going when you close PaperPath."
       badges={q.data ? Object.entries(q.data.spent ?? { runpod: q.data.month_spent }).map(([p, usd]) => <Pill key={p}>{PROVIDER_NAME[p as keyof typeof PROVIDER_NAME] ?? p} this month: {money(usd)}</Pill>) : undefined}
     >
+      <TabNav tabs={RUNS_TABS} label="Runs" />
       <QueryState pending={q.isPending} error={q.error}>
         {runs.length === 0 ? (
           <EmptyState title="No runs yet">Runs appear here when you press Run tests or Train on an exercise, or Run on an experiment.</EmptyState>
