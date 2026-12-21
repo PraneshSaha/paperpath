@@ -392,6 +392,8 @@ def _dev_fake_model(name: str) -> Model:
         user = last_user_text(messages)
         if df.SUMMARY_MARKER in ins:
             return ModelResponse(parts=[TextPart(df.discussion_summary(ins, user))])
+        if df.FINDING_MARKER in ins:
+            return ModelResponse(parts=[TextPart(df.finding_draft(user))])
         if df.RESEARCH_MARKER not in ins:
             return None
         got = [

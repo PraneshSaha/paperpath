@@ -74,3 +74,28 @@ async def delete(fid: str, rt: RT) -> dict[str, Any]:
             svc.delete(c, fid)
     _changed(rt)
     return {"ok": True}
+
+
+class DraftIn(BaseModel):
+    item_ids: list[str] = Field(min_length=1, max_length=svc.MAX_ITEMS)
+
+
+@router.post("/runs/{rid}/draft-finding")
+async def draft_finding(rid: str, body: DraftIn, rt: RT) -> dict[str, Any]:
+    """A draft of a finding's words from one finished run (§11.3). Text only: it writes nothing, and never
+    suggests a verdict."""
+    from pathlib import Path
+
+    from paperpath.agents.deps import BaseDeps, Input
+    from paperpath.services import agent_runs
+
+    with _Err(), rt.db.read() as c:
+        ctx = svc.draft_context(c, Path(rt.settings.home), rid, body.item_ids)
+    deps = BaseDeps(input=Input(context=ctx), services=rt)  # type: ignore[call-arg]
+    deps.learner.name = "the learner"
+    try:
+        async with agent_runs.slots(rt):
+            fr = await rt.factory.run("finding_draft", deps)
+    except Exception as e:
+        raise HTTPException(502, agent_runs.error_message(e)) from None
+    return {"text": str(fr.output).strip()}

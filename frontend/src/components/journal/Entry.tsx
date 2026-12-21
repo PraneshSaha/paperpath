@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Pill, type Tone } from "../ui/pill";
 import { Toolbar } from "../ui/toolbar";
+import { MetricList } from "../research/Metrics";
 
 export const RUN_TONE: Record<string, Tone> = { succeeded: "good", failed: "bad", timed_out: "bad", cancelled: "warn", running: "acc", provisioning: "acc", queued: "neutral" };
 export const RUN_LABEL: Record<string, string> = { succeeded: "succeeded", timed_out: "hit its time limit", cancelled: "stopped", provisioning: "starting" };
@@ -53,7 +54,7 @@ function FindingEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean
       </div>
       <p className="m-0 text-[13px] text-muted">On: {f.item.text}</p>
       <p className="m-0 whitespace-pre-wrap">{f.body}</p>
-      {f.metrics && <p className="m-0 font-mono text-[12px] text-muted">{Object.entries(f.metrics).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>}
+      <MetricList metrics={f.metrics} />
     </article>
   );
 }
@@ -114,6 +115,7 @@ function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean 
           </span>
         </div>
       )}
+      {r && <MetricList metrics={r.metrics} />}
       {r && (r.log_tail.length > 0 || r.error) && (
         <pre className="console !min-h-0 max-h-[160px] overflow-auto text-[12px]" data-testid="entry-log">
           {r.log_tail.length ? r.log_tail.join("\n") : r.error}

@@ -213,6 +213,10 @@ Rules:
   (checkboxes when an experiment tests several; one finding per ticked question), Verdict `Segmented`,
   Evidence (run select, only on an experiment), Your words, "This answers the question"; the Save toolbar
   says what's missing.
+- **Metrics** (`MetricList`, M11-3): name and value in 12px mono, wrapping; the one display for metrics.
+  The finding form's `MetricPicker` ticks which a finding cites (all to start). "Draft from this run" sits
+  under Evidence; an unedited draft says so under Your words. "New question from this" is a ghost button
+  under each finding; a raised question shows "Raised by a finding (verdict) on “…”".
 - **Questions under test** (`QuestionsUnderTest`, top of the experiment's left column): rows with the
   question (opens it on the Board), stage, Record finding, Stop testing, and its findings from this
   experiment; "Record finding…" for several and "+ Add question" in the header. Finished runs offer

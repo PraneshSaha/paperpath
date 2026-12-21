@@ -123,6 +123,7 @@ export function ItemCard({ item, talks, onExtend, onTest, onRecord }: { item: Re
         </span>
       </div>
       <p className="m-0 text-[14.5px]">{item.text}</p>
+      {item.raised_by && <RaisedBy r={item.raised_by} />}
       {item.quote && item.quote !== item.text && <p className="quote-line m-0">“{item.quote}”</p>}
       <div className="flex flex-wrap items-center gap-1.5">
         {item.papers.map((p) => (
@@ -219,4 +220,16 @@ export function ItemCard({ item, talks, onExtend, onTest, onRecord }: { item: Re
 function LinkPaper({ item, onDone }: { item: ResearchItem; onDone: () => void }) {
   const link = useMutation({ mutationFn: (pid: number) => bank.linkPaper(item.id, pid), onSuccess: onDone });
   return <PaperSearch onPick={(pid) => link.mutate(pid)} exclude={item.papers.map((p) => p.id)} error={link.error} />;
+}
+
+/** Where a question came from when a finding raised it (M11-3). */
+export function RaisedBy({ r }: { r: NonNullable<ResearchItem["raised_by"]> }) {
+  return (
+    <span className="text-[12.5px] text-muted" data-testid="raised-by">
+      Raised by a finding ({r.verdict}) on{" "}
+      <Link to="/research" search={{ item: r.item.id }} className="text-accent hover:underline">
+        “{r.item.text.length > 90 ? `${r.item.text.slice(0, 90)}…` : r.item.text}”
+      </Link>
+    </span>
+  );
 }

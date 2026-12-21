@@ -25,6 +25,7 @@ print("python", os.path.basename(sys.executable))
 Path("outputs/result.json").write_text(json.dumps({"ok": True}))
 Path("outputs/sub").mkdir(exist_ok=True)
 Path("outputs/sub/b.txt").write_text("b")
+Path("outputs/metrics.json").write_text(json.dumps({"map": 0.58, "seeds": 3}))
 """
 
 
@@ -202,6 +203,30 @@ def test_local_run_snapshot_outputs_entry_cleanup_export(client, world):
         and ent["run"]["runner_kind"] == "local"
     )
     assert any("argv" in ln for ln in ent["run"]["log_tail"]) and ent["body"] == ""
+    # M11-3: the run's metrics are read after its entry is saved, and drafting from the run writes nothing
+    runs = wait_for(
+        lambda: (r := client.get(f"/api/experiments/{eid}").json()["runs"])[0]["metrics"] and r, 30, 0.3
+    )
+    assert runs[0]["metrics"] == {"map": 0.58, "seeds": 3} and runs[0]["metrics_error"] is None
+    c = world["conn"]
+
+    def count() -> list[int]:
+        return [
+            c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("findings", "journal_entries", "research_items")
+        ]
+
+    before = count()
+    d = client.post(f"/api/runs/{run['id']}/draft-finding", json={"item_ids": ["ri-1"]})
+    assert d.status_code == 200, d.text
+    assert "0.58" in d.json()["text"] and not any(
+        v in d.json()["text"].lower() for v in ("supported", "refuted")
+    )
+    assert count() == before
+    assert (
+        client.post("/api/runs/run-000000000000/draft-finding", json={"item_ids": ["ri-1"]}).status_code
+        == 404
+    )
     assert client.patch(f"/api/journal/{ent['id']}", json={"body": "Seed 3 works."}).status_code == 200
     assert client.delete(f"/api/journal/{ent['id']}").status_code == 409  # a run's entry stays
     # the experiment moved to running; /runs lists it under the experiment

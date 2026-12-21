@@ -6,6 +6,7 @@ import { useState } from "react";
 import { findings, VERDICTS, type ResearchItem, type Verdict } from "../../lib/passes";
 import type { ExpRun } from "../../lib/journal";
 import { useToast } from "../toast";
+import { MetricPicker } from "./Metrics";
 import { Segmented } from "../ui/bits";
 import { Button } from "../ui/button";
 import { Drawer } from "../ui/drawer";
@@ -38,9 +39,34 @@ function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => 
   const [body, setBody] = useState("");
   const [answers, setAnswers] = useState(false);
   const runs = target.experiment?.runs ?? [];
+  const run = runs.find((r) => r.id === runId) ?? null;
+  const [cite, setCite] = useState<string[]>(Object.keys(run?.metrics ?? {}));
+  // the AI draft, kept to tell whether the words are still an unedited draft
+  const [draftText, setDraftText] = useState<string | null>(null);
+  const pickRun = (id: string) => {
+    setRunId(id);
+    setCite(Object.keys(runs.find((r) => r.id === id)?.metrics ?? {}));
+  };
+  const cited = run?.metrics ? Object.fromEntries(Object.entries(run.metrics).filter(([k]) => cite.includes(k))) : {};
+  const draft = useMutation({
+    mutationFn: () => findings.draft(runId, ids),
+    onSuccess: (r) => {
+      setBody(r.text);
+      setDraftText(r.text);
+    },
+  });
   const save = useMutation({
     mutationFn: () =>
-      findings.create({ item_ids: ids, verdict: verdict as Verdict, body: body.trim(), answers, experiment_id: target.experiment?.id ?? null, run_id: runId || null }),
+      findings.create({
+        item_ids: ids,
+        verdict: verdict as Verdict,
+        body: body.trim(),
+        answers,
+        experiment_id: target.experiment?.id ?? null,
+        run_id: runId || null,
+        metrics: Object.keys(cited).length ? cited : null,
+        drafted: draftText !== null && body.trim() === draftText.trim(),
+      }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["bank"] });
       void qc.invalidateQueries({ queryKey: ["journal"] });
@@ -76,7 +102,7 @@ function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => 
       </div>
       {target.experiment && (
         <Field label="Evidence" htmlFor="finding-run">
-          <select id="finding-run" value={runId} onChange={(e) => setRunId(e.target.value)}>
+          <select id="finding-run" value={runId} onChange={(e) => pickRun(e.target.value)}>
             <option value="">No run: by reading or reasoning</option>
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
@@ -84,11 +110,27 @@ function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => 
               </option>
             ))}
           </select>
+          {run?.metrics && <MetricPicker metrics={run.metrics} value={cite} onChange={setCite} />}
+          {run?.metrics_error && <span className="text-[12px] text-muted">metrics.json wasn't read: {run.metrics_error}</span>}
         </Field>
+      )}
+      {run && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => draft.mutate()} disabled={!ids.length || draft.isPending} data-testid="draft-finding">
+            {draft.isPending ? "Drafting…" : body.trim() ? "Redraft from this run" : "Draft from this run"}
+          </Button>
+          <span className="text-[12px] text-muted">Fills in the words for you to edit. The verdict stays yours.</span>
+          <ErrorText error={draft.error} />
+        </div>
       )}
       <Field label="Your words" htmlFor="finding-body">
         <textarea id="finding-body" rows={5} value={body} maxLength={20000} onChange={(e) => setBody(e.target.value)} placeholder="What you found, and what it rests on" autoFocus />
       </Field>
+      {draftText !== null && body.trim() === draftText.trim() && (
+        <span className="-mt-2 text-[12px] text-muted" data-testid="draft-note">
+          Still the AI's draft: it counts as yours once you edit it.
+        </span>
+      )}
       <label className="flex items-center gap-2 text-[13px]">
         <input type="checkbox" checked={answers} onChange={(e) => setAnswers(e.target.checked)} data-testid="finding-answers" />
         This answers the question (moves it to Answered)

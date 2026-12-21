@@ -8,6 +8,7 @@ import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { Composer, EntryItem, RUN_LABEL, RUN_TONE } from "../../components/journal/Entry";
 import { FindingDrawer, type FindingTarget } from "../../components/research/FindingForm";
+import { MetricList } from "../../components/research/Metrics";
 import { QuestionsUnderTest } from "../../components/research/QuestionsUnderTest";
 import { PaperSearch } from "../../components/PaperSearch";
 import { useToast } from "../../components/toast";
@@ -503,6 +504,8 @@ function Runs({ e, onRecord }: { e: Experiment; onRecord?: (runId: string) => vo
                   </Button>
                 )}
               </span>
+              <MetricList metrics={r.metrics} className="basis-full" />
+              {r.metrics_error && <span className="basis-full text-[12px] text-muted">metrics.json wasn't read: {r.metrics_error}</span>}
             </li>
           ))}
         </ul>

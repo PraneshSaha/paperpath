@@ -240,6 +240,7 @@ class ItemIn(BaseModel):
     source_key: str | None = Field(default=None, max_length=60)
     source_quote: str | None = Field(default=None, max_length=items_svc.MAX_TEXT)
     paper_ids: list[int] = Field(default=[], max_length=20)
+    parent_finding_id: str | None = Field(default=None, max_length=40)  # "New question from this finding"
 
 
 @router.post("/research-items", status_code=201)

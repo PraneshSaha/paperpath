@@ -60,3 +60,28 @@ def test_questions_to_findings_through_the_api(client, world):
     assert client.get(f"/api/research-items/{qs[2]}").json()["stage"] == "open"
     assert client.delete(f"/api/findings/{fid}").status_code == 200
     assert client.get(f"/api/research-items/{qs[0]}").json()["stage"] == "testing"
+
+
+def test_a_new_question_from_a_finding(client, world):
+    paper = world["a"]
+    a = _q(client, "Grid size?", paper)
+    fid = client.post(
+        "/api/findings", json={"item_ids": [a], "verdict": "mixed", "body": "Small objects only."}
+    ).json()["ids"][0]
+    r = client.post(
+        "/api/research-items",
+        json={"kind": "question", "text": "Why small objects?", "parent_finding_id": fid},
+    )
+    assert r.status_code == 201, r.text
+    b = client.get(f"/api/research-items/{r.json()['id']}").json()
+    assert b["raised_by"]["item"]["id"] == a and b["raised_by"]["verdict"] == "mixed"
+    assert b["source"]["label"] == "From a finding" and [p["id"] for p in b["papers"]] == [
+        paper
+    ]  # its papers carry over
+    assert (
+        client.post(
+            "/api/research-items",
+            json={"kind": "question", "text": "x", "parent_finding_id": "fd-000000000000"},
+        ).status_code
+        == 404
+    )

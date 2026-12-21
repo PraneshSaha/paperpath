@@ -952,7 +952,19 @@ class Manager:
                         "UPDATE impl_runs SET result_json = json_set(coalesce(result_json, '{}'), '$.outputs_left', json(?)) WHERE id = ?",
                         (json.dumps(got["left"][:50]), rid),
                     )
+            # M11-3: a separate, guarded step after the entry is saved: the run's metrics, succeeded runs only
+            with contextlib.suppress(Exception):
+                await self._record_metrics(owner.id, rid)
             self.rt.bus.publish("journal.changed", experiment_id=owner.id, run_id=rid)
+
+    async def _record_metrics(self, exp_id: str, rid: str) -> None:
+        from paperpath.services import experiments as exps
+        from paperpath.services import findings
+
+        async with self.rt.db.write() as c:
+            row = c.execute("SELECT status FROM impl_runs WHERE id = ?", (rid,)).fetchone()
+            if row is not None and row[0] == "succeeded":
+                findings.record_run_metrics(c, exps.folder(self.home, exp_id) / "runs" / rid / "outputs", rid)
 
     async def start_experiment_run(
         self, exp_id: str, confirm: dict[str, Any] | None = None, continue_from: dict[str, Any] | None = None

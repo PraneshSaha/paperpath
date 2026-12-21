@@ -836,6 +836,7 @@ HANDLERS = {
 
 RESEARCH_MARKER = "a research agent in a PaperPath discussion"
 SUMMARY_MARKER = "You summarise a research discussion"
+FINDING_MARKER = "You draft a short finding"
 
 
 def research_turn(instructions: str, user: str, journal: str | None) -> str:
@@ -867,3 +868,14 @@ def discussion_summary(instructions: str, user: str) -> str:
     return (f"## Decisions\n- Run three seeds first (agreed by {', '.join(speakers) or 'nobody'}).\n\n"
             "## Open questions\n- Is 4x4 enough for small objects?\n\n"
             "## Next experiments\n- 4x4 vs 7x7, three seeds each: a gap over 1 mAP changes the plan.")  # fmt: skip
+
+
+def finding_draft(user: str) -> str:
+    """'Draft from this run' (M11-3): names the run's metrics, never a verdict."""
+    m = re.search(r"^Metrics: (.+)$", user, re.M)
+    st = re.search(r"^Run \S+: (\w+)", user, re.M)
+    if st and st[1] != "succeeded":
+        return f"The run {st[1].replace('_', ' ')}, so it says nothing about the questions yet. Next: fix it and run again."
+    nums = m[1] if m else "no metrics"
+    return (f"One run reported {nums}. That is a single seed, so it can't separate a real effect from noise yet. "
+            "Next: run three seeds and compare.")  # fmt: skip

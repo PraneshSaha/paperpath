@@ -37,6 +37,9 @@ export interface ExpRun {
   runner: string | null;
   runner_kind: string | null;
   seconds: number | null;
+  /** M11-3: what the run's outputs/metrics.json reported, or why it couldn't be read */
+  metrics: Record<string, number> | null;
+  metrics_error: string | null;
 }
 export interface Experiment {
   id: string;
@@ -70,6 +73,8 @@ export interface EntryRun {
   runner: string | null;
   runner_kind: string | null;
   log_tail: string[];
+  metrics: Record<string, number> | null;
+  metrics_error: string | null;
 }
 export interface EntrySession {
   id: string;

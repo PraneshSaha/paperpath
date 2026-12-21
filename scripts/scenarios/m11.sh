@@ -1,10 +1,12 @@
 #!/bin/zsh
 # M11-2 acceptance scenarios (docs/phases/M11.md §11.4, §11.5), driven through a real, headed browser.
-# Usage: m11.sh <section>   S B F J X P R A
+# Usage: m11.sh <section>   S B F J X P R M A
 #   S setup · B the Board: tick two questions → Test in an experiment → Questions under test
 #   F findings on the experiment: one question, then both (one finding each); answered moves stage
 #   J the Journal view's Findings filter · X an existing experiment: add a question, stop testing it
-#   P the shared paper filter · R the reader's Questions tab shows the verdict · A alignment (1280 and 390 px)
+#   P the shared paper filter · R the reader's Questions tab shows the verdict
+#   M (M11-3) a real local run writes metrics.json: its metrics on the run, Draft from this run, citing some of
+#     them, and a new question raised from the finding · A alignment (1280 and 390 px)
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR (the scratch server's data folder), PDFS.
 set -u
 HERE=${0:A:h}
@@ -154,6 +156,50 @@ R)  # the reader's Questions tab shows each question's stage and latest verdict
     await waitFor(()=>qa("[data-testid=reader-question]").length===2); const li=qa("[data-testid=reader-question]").map(x=>norm(x.innerText));
     return [li.some(x=>/answered/.test(x) && /supported/.test(x)) && li.some(x=>/testing/.test(x)) && qa("[data-testid=reader-question] a[href*=\"/research?item=\"]").length===2, li.join(" | ").slice(0,160)];'
   shot R1-reader
+  ;;
+
+M)  # M11-3: metrics from a run, Draft from this run, cite, New question from this
+  E=$(EXP)
+  python3 -c 'import json,sys; print(json.dumps({"path":"main.py","text":"from pathlib import Path\nimport json\nPath(\"outputs\").mkdir(exist_ok=True)\nprint(\"recall_small 0.41\")\nPath(\"outputs/metrics.json\").write_text(json.dumps({\"recall_small\": 0.41, \"map\": 0.58}))\n"}))' > $HOMEDIR/main.json
+  curl -s -X PUT -H "x-paperpath-token: $(tokcurl)" -H 'content-type: application/json' --data-binary @$HOMEDIR/main.json $BASE/api/experiments/$E/file >/dev/null
+  apiSh PUT /experiments/$E/file '{"path":"requirements.txt","text":""}' >/dev/null
+  go "/journal/$E"; sleep 2.5
+  js 'q("[data-testid=env-install]")?.click(); return 1;' >/dev/null
+  waitJs 240 'q("[data-testid=exp-run]")' >/dev/null
+  click '[data-testid=exp-run]'; sleep 1
+  waitJs 120 '/succeeded/.test(txt("[data-testid=experiment-runs]")) && !!q("[data-testid=experiment-runs] [data-testid=metrics]")' >/dev/null
+  check M1 "the run ends and the experiment lists its metrics from outputs/metrics.json" '
+    const ok=await waitFor(()=>/succeeded/.test(txt("[data-testid=experiment-runs]")) && q("[data-testid=experiment-runs] [data-testid=metrics]"), 5000);
+    return [!!ok && /recall_small 0.41/.test(norm(txt("[data-testid=experiment-runs] [data-testid=metrics]"))) && /map 0.58/.test(norm(txt("[data-testid=experiment-runs] [data-testid=metrics]"))), norm(txt("[data-testid=experiment-runs]")).slice(0,140)];'
+  shot M1-run-metrics
+  click '[data-testid=run-record]'; sleep 1.2
+  js 'const b=qa("[data-testid=finding-form] [aria-label=Questions] input").find(x=>/4x4/.test(x.closest("label").innerText)); if(!b.checked) b.click(); return 1;' >/dev/null; sleep 0.3
+  check M2 "Record finding… on the run preselects it and offers its metrics to cite, all ticked" '
+    await waitFor(()=>q("[data-testid=metric-picker]")); const on=qa("[data-testid=metric-picker] input:checked").length;
+    return [/^run-/.test(q("#finding-run").value) && on===2 && !!q("[data-testid=draft-finding]"), on+" ticked · "+q("#finding-run").value];'
+  click '[data-testid=draft-finding]'; sleep 1
+  waitJs 60 'q("#finding-body").value.length>20' >/dev/null
+  check M3 "Draft from this run fills the words (naming the numbers, no verdict) and says it is still the AI draft; no verdict is set" '
+    await waitFor(()=>q("#finding-body").value.length>20, 5000); const v=q("#finding-body").value;
+    return [/0\.41/.test(v) && !/supported|refuted/i.test(v) && /AI.s draft/.test(txt("[data-testid=finding-form]")) && !q("[data-testid=finding-form] [role=group] [aria-pressed=true]") && q("[data-testid=save-finding]").disabled, v.slice(0,90)];'
+  shot M3-draft
+  js 'qa("[data-testid=metric-picker] input").find(x=>/map/.test(x.closest("label").innerText)).click(); return 1;' >/dev/null
+  js 'btnByText("inconclusive", q("[data-testid=finding-form] [role=group]")).click(); return 1;' >/dev/null
+  js 'const t=q("#finding-body"); setVal(t, t.value+" I only ran one seed."); return 1;' >/dev/null; sleep 0.4
+  click '[data-testid=save-finding]'; sleep 1.5
+  check M4 "saved with the one metric it cites; edited, so it is not marked as a draft" '
+    const f=(await items()).find(i=>/4x4/.test(i.text)).findings.at(-1);
+    return [f.verdict==="inconclusive" && JSON.stringify(f.metrics)===JSON.stringify({recall_small:0.41}) && /^run-/.test(f.run_id) && !f.drafted && /one seed/.test(f.body), JSON.stringify(f.metrics)+" drafted="+f.drafted];'
+  js 'const r=qa("[data-testid=test-row]").find(x=>/4x4/.test(x.innerText)); const fs=r.querySelectorAll("[data-testid=finding]"); fs[fs.length-1].querySelector("[data-testid=raise-question]").click(); return 1;' >/dev/null; sleep 0.6
+  js 'setVal(q("[data-testid=test-row] textarea[aria-label=\"New question\"]"), "Does recall drop for every small class or only a few?"); return 1;' >/dev/null; sleep 0.3
+  click '[data-testid=raise-save]'; sleep 1.5
+  check M5 "New question from this adds a question raised by the finding, on the same paper" '
+    const b=(await items()).find(i=>/every small class/.test(i.text)); return [!!b && b.raised_by?.verdict==="inconclusive" && /4x4/.test(b.raised_by.item.text) && b.source.label==="From a finding" && b.papers.length===1 && /Question added/.test(toastTxt()), b ? b.source.label+" · "+b.papers.length+" paper" : "missing"];'
+  go /research; sleep 2
+  check M6 "on the Board it is Open and says which finding raised it" '
+    await waitFor(()=>bcard(/every small class/)); const c=bcard(/every small class/);
+    return [!!c.closest("[data-testid=column-open]") && /Raised by a finding \(inconclusive\) on/.test(norm(c.innerText)), norm(c.querySelector("[data-testid=raised-by]").innerText).slice(0,100)];'
+  shot M6-raised
   ;;
 
 A)  # alignment: no sideways scroll at 1280 and 390 px

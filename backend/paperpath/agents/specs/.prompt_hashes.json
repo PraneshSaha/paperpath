@@ -3,6 +3,10 @@
     "version": 1,
     "hash": "3d241afbddff1e7a"
   },
+  "finding_draft": {
+    "version": 1,
+    "hash": "6f578b8d2bb28057"
+  },
   "impl_author": {
     "version": 1,
     "hash": "8732f5312f96f659"

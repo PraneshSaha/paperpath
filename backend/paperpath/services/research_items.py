@@ -51,16 +51,35 @@ def create(
     source_key: str | None = None,
     source_quote: str | None = None,
     paper_ids: list[int] | None = None,
+    parent_finding_id: str | None = None,
 ) -> str:
     if kind not in KINDS:
         raise ItemError("An item is a question or an experiment idea.")
     if path_id is not None and c.execute("SELECT 1 FROM paths WHERE id = ?", (path_id,)).fetchone() is None:
         raise ItemError("That path doesn't exist.", 404)
+    if (
+        parent_finding_id is not None
+    ):  # raised by a finding (M11-3): its question's path and papers by default
+        par = c.execute(
+            "SELECT i.path_id, i.id FROM findings f JOIN research_items i ON i.id = f.item_id WHERE f.id = ?",
+            (parent_finding_id,),
+        ).fetchone()
+        if par is None:
+            raise ItemError("That finding doesn't exist.", 404)
+        path_id = path_id or par[0]
+        paper_ids = [
+            *(paper_ids or []),
+            *(
+                r[0]
+                for r in c.execute("SELECT paper_id FROM research_item_papers WHERE item_id = ?", (par[1],))
+            ),
+        ]
+        source_key = source_key or f"fd:{parent_finding_id}"
     iid = f"ri-{uuid.uuid4().hex[:12]}"
     now = _now()
     c.execute(
-        "INSERT INTO research_items(id, kind, text, status, path_id, source_paper_id, source_key, source_quote, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO research_items(id, kind, text, status, path_id, source_paper_id, source_key, source_quote, "
+        "parent_finding_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (
             iid,
             kind,
@@ -70,6 +89,7 @@ def create(
             source_paper_id,
             source_key,
             (source_quote or "").strip()[:MAX_TEXT] or None,
+            parent_finding_id,
             now,
             now,
         ),
@@ -193,9 +213,11 @@ def items(
         args += item_ids
     rows = c.execute(
         "SELECT i.id, i.kind, i.text, i.status, i.notes, i.path_id, pa.title, i.source_paper_id, sp.title, i.source_key, "
-        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status, i.parent_finding_id FROM research_items i "
+        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status, i.parent_finding_id, pf.verdict, pi.id, pi.text "
+        "FROM research_items i "
         "LEFT JOIN paths pa ON pa.id = i.path_id LEFT JOIN papers sp ON sp.id = i.source_paper_id "
-        "LEFT JOIN paths ch ON ch.id = i.child_path_id"
+        "LEFT JOIN paths ch ON ch.id = i.child_path_id "
+        "LEFT JOIN findings pf ON pf.id = i.parent_finding_id LEFT JOIN research_items pi ON pi.id = pf.item_id"
         + (f" WHERE {' AND '.join(where)}" if where else "")
         + f" ORDER BY {order}",
         (*args, experiment_id) if experiment_id is not None else args,
@@ -242,7 +264,10 @@ def items(
                 "child": child,  # M8: the path built toward it (a failed build frees the item to try again)
                 "experiments": tests,  # M11: every experiment testing it, in the order it was put under test
                 "findings": fs,
-                "parent_finding_id": r[16],
+                # M11-3: the finding it came out of (gone if that finding was deleted)
+                "raised_by": {"finding_id": r[16], "verdict": r[17], "item": {"id": r[18], "text": r[19]}}
+                if r[16]
+                else None,
             }
         )
     return [i for i in out if stage is None or i["stage"] == stage]
@@ -285,11 +310,14 @@ def item(c: sqlite3.Connection, item_id: str) -> dict[str, Any]:
 
 
 def source_label(key: str | None) -> str | None:
-    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'; 'ds:…' → 'Discussion'; 'rd:4' → 'Reading, p. 4'."""
+    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'; 'ds:…' → 'Discussion'; 'rd:4' → 'Reading, p. 4';
+    'fd:' → 'From a finding'."""
     if not key:
         return None
     if key.startswith("op:"):
         return "Open problem"
+    if key.startswith("fd:"):  # raised by a finding (M11-3)
+        return "From a finding"
     if key.startswith("ds:"):  # a turn in a discussion (M10)
         return "Discussion"
     if key.startswith("rd:"):  # noted while reading: rd:<page>

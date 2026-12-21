@@ -88,7 +88,8 @@ export interface ResearchItem {
   experiments: { id: string; title: string; status: string }[];
   /** M11: the learner's findings, oldest first. */
   findings: Finding[];
-  parent_finding_id: string | null;
+  /** M11-3: the finding it came out of ("New question from this"). */
+  raised_by: { finding_id: string; verdict: Verdict; item: { id: string; text: string } } | null;
 }
 export interface ItemList {
   items: ResearchItem[];
@@ -106,6 +107,8 @@ export interface NewItem {
   source_key?: string | null;
   source_quote?: string | null;
   paper_ids?: number[];
+  /** M11-3: a question raised by a finding */
+  parent_finding_id?: string | null;
 }
 
 /** Pass 2's answer key for a dimension (the server's passes.dim_key). */
@@ -164,6 +167,8 @@ export const findings = {
   create: (b: NewFinding) => post<{ ids: string[] }>("/findings", b),
   update: (id: string, b: Partial<Pick<NewFinding, "verdict" | "answers" | "body">>) => patch<{ ok: boolean }>(`/findings/${enc(id)}`, b),
   remove: (id: string) => del(`/findings/${enc(id)}`),
+  /** "Draft from this run": text only; nothing is saved, and it never suggests a verdict. */
+  draft: (runId: string, itemIds: string[]) => post<{ text: string }>(`/runs/${enc(runId)}/draft-finding`, { item_ids: itemIds }),
 };
 
 /** One paper's passes; refreshes when dimensions arrive or passes change elsewhere. */

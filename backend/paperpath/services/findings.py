@@ -12,6 +12,7 @@ import math
 import sqlite3
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 VERDICTS = ("supported", "refuted", "mixed", "inconclusive")
@@ -20,6 +21,8 @@ MAX_ITEMS = 20
 MAX_METRICS = 50
 MAX_KEY = 64
 MAX_INT = 10**15
+MAX_METRICS_BYTES = 64 * 1024
+METRICS_FILE = "metrics.json"
 
 
 class FindingError(Exception):
@@ -51,6 +54,88 @@ def clean_metrics(obj: Any) -> dict[str, float | int]:
             raise FindingError(f"{k}: too large.")
         out[k] = v
     return out
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a number")
+
+
+def read_metrics(outputs: Path) -> dict[str, float | int] | None:
+    """A run's `outputs/metrics.json` (§11.2): None when there is none; FindingError when it's unsafe or not a
+    flat object of finite numbers. Symlinks are refused and the size is checked before reading."""
+    f = outputs / METRICS_FILE
+    if not f.exists() and not f.is_symlink():
+        return None
+    if f.is_symlink() or not f.is_file():
+        raise FindingError("metrics.json must be a plain file.")
+    if f.stat().st_size > MAX_METRICS_BYTES:
+        raise FindingError("metrics.json is over 64 KB.")
+    try:
+        obj = json.loads(f.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+    except (ValueError, RecursionError, UnicodeDecodeError) as e:
+        raise FindingError(f"metrics.json isn't valid JSON: {str(e)[:120]}") from None
+    return clean_metrics(obj)
+
+
+def record_run_metrics(c: sqlite3.Connection, outputs: Path, run_id: str) -> None:
+    """Keep a finished run's metrics on it (`result_json.metrics`), or why they couldn't be read
+    (`result_json.metrics_error`). Never raises: the run and its journal entry are already saved."""
+    try:
+        m = read_metrics(outputs)
+    except (FindingError, OSError) as e:
+        c.execute(
+            "UPDATE impl_runs SET result_json = json_set(coalesce(result_json, '{}'), '$.metrics_error', ?) WHERE id = ?",
+            (str(e)[:300], run_id),
+        )
+        return
+    if m is not None:
+        c.execute(
+            "UPDATE impl_runs SET result_json = json_set(coalesce(result_json, '{}'), '$.metrics', json(?)) WHERE id = ?",
+            (json.dumps(m), run_id),
+        )
+
+
+def run_result(raw: str | None) -> dict[str, Any]:
+    """The metrics fields of a run's result_json, for every reader of runs."""
+    res = json.loads(raw) if raw else {}
+    return {"metrics": res.get("metrics"), "metrics_error": res.get("metrics_error")}
+
+
+def draft_context(c: sqlite3.Connection, home: Path, run_id: str, item_ids: list[str]) -> str:
+    """What "Draft from this run" shows the model: the experiment, the questions, the run's outcome, its
+    metrics and the end of its log. Text only; nothing is written."""
+    from paperpath.services import experiments as ex
+
+    r = c.execute(
+        "SELECT r.experiment_id, r.status, r.result_json, r.log_path, e.title, e.hypothesis FROM impl_runs r "
+        "JOIN experiments e ON e.id = r.experiment_id WHERE r.id = ? AND e.deleted_at IS NULL",
+        (run_id,),
+    ).fetchone()
+    if r is None:
+        raise FindingError("That run doesn't exist.", 404)
+    if r[1] in ("queued", "provisioning", "running"):
+        raise FindingError("The run hasn't finished yet.", 409)
+    ids = list(dict.fromkeys(item_ids))[:MAX_ITEMS]
+    qs = [
+        row[0]
+        for i in ids
+        if (row := c.execute("SELECT text FROM research_items WHERE id = ?", (i,)).fetchone()) is not None
+    ]
+    if not qs:
+        raise FindingError("Pick a question.")
+    res = json.loads(r[2]) if r[2] else {}
+    lines = [f"Experiment: {r[4]}"]
+    if r[5]:
+        lines.append(f"Hypothesis: {r[5]}")
+    lines += ["Questions:", *(f"- {q}" for q in qs), f"Run {run_id}: {r[1]}"]
+    if res.get("seconds") is not None:
+        lines.append(f"Took {res['seconds']:.0f} s")
+    if res.get("metrics"):
+        lines.append("Metrics: " + ", ".join(f"{k} = {v}" for k, v in res["metrics"].items()))
+    tail = ex._log_tail(home, r[3], 30)
+    if tail:
+        lines += ["End of the log:", *tail]
+    return "\n".join(lines)
 
 
 def _check_refs(

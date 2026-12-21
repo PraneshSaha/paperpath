@@ -671,7 +671,7 @@ def entries(
             res = json.loads(r[14]) if r[14] else {}
             run = {"id": r[9], "status": r[10], "started_at": r[11], "ended_at": r[12], "cost": r[13],
                    "seconds": res.get("seconds"), "error": res.get("error"), "runner": r[16], "runner_kind": r[17],
-                   "log_tail": _log_tail(home, r[15])}  # fmt: skip
+                   "log_tail": _log_tail(home, r[15]), **fsvc.run_result(r[14])}  # fmt: skip
         out.append({"id": r[0], "kind": r[1], "body": r[2], "created_at": r[3], "updated_at": r[4],
                     "experiment": {"id": r[5], "title": r[6]} if r[5] else None,
                     "paper": {"id": r[7], "title": r[8]} if r[7] else None, "run": run,
@@ -686,6 +686,8 @@ def entries(
 
 
 def runs(c: sqlite3.Connection, eid: str) -> list[dict[str, Any]]:
+    from paperpath.services import findings as fsvc
+
     return [
         {
             "id": r[0],
@@ -696,6 +698,7 @@ def runs(c: sqlite3.Connection, eid: str) -> list[dict[str, Any]]:
             "runner": r[5],
             "runner_kind": r[6],
             "seconds": (json.loads(r[7]) if r[7] else {}).get("seconds"),
+            **fsvc.run_result(r[7]),  # M11-3: what the run's outputs/metrics.json reported
         }
         for r in c.execute(
             "SELECT r.id, r.status, r.created_at, r.ended_at, r.cost_actual, rn.name, rn.kind, r.result_json "

@@ -1,0 +1,9 @@
+default:
+  learner: {name: Sam}
+  input:
+    context: |
+      Experiment: Pooling grid size
+      Questions:
+      - Does a 4x4 pooling grid keep small-object recall?
+      Run run-0123456789ab: succeeded
+      Metrics: recall_small = 0.41, map = 0.58

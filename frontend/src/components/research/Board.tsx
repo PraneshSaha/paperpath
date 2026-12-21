@@ -16,7 +16,7 @@ import { Pill } from "../ui/pill";
 import { QueryState } from "../ui/state";
 import { FindingDrawer, type FindingTarget } from "./FindingForm";
 import { VerdictPill } from "./Findings";
-import { ItemCard, NewItemForm } from "./ItemCard";
+import { ItemCard, NewItemForm, RaisedBy } from "./ItemCard";
 
 const COLUMNS: { id: string; label: string; stages: ItemStage[]; empty: string }[] = [
   { id: "open", label: "Open", stages: ["open", "exploring"], empty: "Nothing open. Note questions while you read, or add one." },
@@ -126,6 +126,7 @@ function BoardCard({ item, selected, onToggle, onOpen }: { item: ResearchItem; s
         </button>
       </div>
       {item.quote && item.quote !== item.text && <p className="quote-line m-0 line-clamp-2 text-[12.5px]">“{item.quote}”</p>}
+      {item.raised_by && <RaisedBy r={item.raised_by} />}
       <span className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
         <Pill tone={item.kind === "experiment" ? "warn" : "acc"}>{item.kind === "experiment" ? "experiment idea" : "question"}</Pill>
         {item.source?.paper_title ? <span>{item.source.paper_title.split(":")[0]}</span> : null}

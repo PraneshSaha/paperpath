@@ -25,6 +25,12 @@ try: v=json.loads(r); print(json.loads(v) if isinstance(v,str) else v)
 except Exception: print(r)' 2>/dev/null
 }
 
+waitJs() {  # waitJs <seconds> '<JS expression>': poll the page until it's true (long waits stay out of check's eval)
+  local i r; for i in $(seq 1 $(( $1 / 2 ))); do
+    r=$(js "return !!($2);"); [ "$r" = True ] || [ "$r" = true ] && return 0; sleep 2
+  done; return 1
+}
+
 check() {  # check ID "description" '<JS returning [ok:boolean, detail:string]>'
   local id=$1 desc=$2 body=$3 out try
   for try in 1 2 3; do
