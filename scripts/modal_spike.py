@@ -2,7 +2,7 @@
 
     uv run python scripts/modal_spike.py                  # the whole spike, about 45 minutes, well under $1
     uv run python scripts/modal_spike.py --stream-min 5   # a shorter stream (S3)
-    uv run python scripts/modal_spike.py --follow-up      # only F1–F4 below, about 10 minutes, a few cents
+    uv run python scripts/modal_spike.py --follow-up      # only F1–F9 below, about 40 minutes, under $0.30
     uv run python scripts/modal_spike.py --fake           # checks this script offline: local processes, no Modal
 
 It measures; it doesn't pass or fail PaperPath. Each answer is printed as it comes and all of them are saved to
@@ -42,6 +42,11 @@ Follow-up (--follow-up only; docs/phases/M9b.md §9b.4a):
   F2 a file uploaded from this Mac while the sandbox runs: does the mount show it without reload()?
   F3 stdin with 256 KB and 768 KB lines (throughput, intact)
   F4 100,000 files: the real error of a recursive listing here, a folder-by-folder count, the count inside
+  F5 stdin through a second handle (its index restarts at 1), and after a gap in the index
+  F6 a V2 sandbox alive: is it found by tag when listing with sandbox_v2 off?
+  F7 a stdin write straight after create, before the process is up
+  F8 the Volume mounted twice: sync of the small mount while 500 MB is dirty on the other
+  F9 a big file written slowly without sync: does this Mac ever see it half-written?
 Other:
   B4 append + rename on the Volume: does this Mac ever read a torn state.json, does the log only grow
   E0 one `exec` with a 20 s cap, recorded only: does exec reach a sandbox from this network?
@@ -219,11 +224,12 @@ class Real:
         self.image = self.cl.build_image([f"modal=={self.m.__version__}"])  # for Q0–Q2 only
 
     def sandbox(self, *, timeout: int, busy: bool = False, sub_path: str | None = None, read_only: bool = False,
-                argv: list[str] | None = None) -> Any:  # fmt: skip
+                argv: list[str] | None = None, extra: tuple[str, str] | None = None) -> Any:  # fmt: skip
         v = self.vol.with_mount_options(sub_path=sub_path, read_only=read_only) if (sub_path or read_only) else self.vol
+        vols = {VOL: v, **({extra[0]: self.vol.with_mount_options(sub_path=extra[1])} if extra else {})}
         cpu, mem = machines.modal_request(machines.modal_machine(MACHINE))
         sb = self.m.Sandbox.create(*(argv or ["python", "-u", "-c", AGENT]), app=self.cl.app(), image=self.image,
-                                   volumes={VOL: v}, workdir="/", env={"PP_BUSY": "1" if busy else "0"},
+                                   volumes=vols, workdir="/", env={"PP_BUSY": "1" if busy else "0"},
                                    tags={"paperpath": self.install, "spike": "1"}, timeout=timeout,
                                    cpu=(cpu, MACHINE["cpu"]), memory=(mem, MACHINE["memory_gib"] * 1024),
                                    client=self.cl.client)  # fmt: skip
@@ -245,6 +251,51 @@ class Real:
     def write(self, sb: Any, text: str) -> None:
         sb.stdin.write(text)
         sb.stdin.drain()
+
+    def write_how(self, sb: Any, text: str, how: str) -> None:
+        """F5: via the create handle ('orig'), a fresh from_id handle ('fresh', index back at 1), or the create
+        handle after skipping 5 indexes ('gap')."""
+        if how == "fresh":
+            w = self.m.Sandbox.from_id(sb.object_id, client=self.cl.client).stdin
+        else:
+            w = sb.stdin
+            if how == "gap":
+                from modal._utils.async_utils import synchronizer
+
+                synchronizer._translate_in(w)._impl._index += 5  # type: ignore[no-untyped-call]
+        w.write(text)
+        w.drain()
+
+    def upload_text(self, dest: str, text: str) -> None:
+        with self.vol.batch_upload(force=True) as b:
+            import io
+
+            b.put_file(io.BytesIO(text.encode()), dest)
+
+    def v2_listing(self) -> dict[str, Any]:
+        """F6: a V2 sandbox alive; is it found by tag with sandbox_v2 off (and on)?"""
+        os.environ["MODAL_SANDBOX_V2"] = "1"
+        try:
+            sb = self.m.Sandbox.create("sleep", "600", app=self.cl.app(), image=self.image, timeout=900,
+                                       tags={"paperpath": self.install, "spike": "v2"}, client=self.cl.client)  # fmt: skip
+            started[sb.object_id] = time.time()
+        finally:
+            os.environ["MODAL_SANDBOX_V2"] = "0"
+        out: dict[str, Any] = {}
+        try:
+            for label, flag in (("listed_with_v2_off", "0"), ("listed_with_v2_on", "1")):
+                os.environ["MODAL_SANDBOX_V2"] = flag
+                try:
+                    ids = [x.object_id for x in self.m.Sandbox.list(app_id=self.cl.app().app_id,
+                           tags={"paperpath": self.install, "spike": "v2"}, client=self.cl.client)]  # fmt: skip
+                    out[label] = sb.object_id in ids
+                except Exception as e:
+                    out[label] = f"{type(e).__name__}: {e}"[:160]
+        finally:
+            os.environ["MODAL_SANDBOX_V2"] = "0"
+            with contextlib.suppress(Exception):
+                sb.terminate()
+        return out
 
     def poll(self, sb: Any) -> int | None:
         rc = sb.poll()
@@ -333,8 +384,10 @@ class Fake:
         return None
 
     def sandbox(self, *, timeout: int, busy: bool = False, sub_path: str | None = None, read_only: bool = False,
-                argv: list[str] | None = None) -> Any:  # fmt: skip
+                argv: list[str] | None = None, extra: tuple[str, str] | None = None) -> Any:  # fmt: skip
         base = self.vol / sub_path.strip("/") if sub_path else self.vol
+        if extra:  # the second mount: rewrite its path to the folder it maps
+            argv = [x.replace(extra[0], str(self.vol / extra[1].strip("/"))) for x in (argv or ["python", "-u", "-c", AGENT])]
         base.mkdir(parents=True, exist_ok=True)
         argv = argv or ["python", "-u", "-c", AGENT]
         argv = [sys.executable if a == "python" else a.replace(VOL, str(base)) for a in argv]
@@ -343,6 +396,7 @@ class Fake:
                              start_new_session=True)  # fmt: skip
         self.procs.append(p)
         p.base = base  # type: ignore[attr-defined]
+        p.extra = (extra[0], str(self.vol / extra[1].strip("/"))) if extra else None  # type: ignore[attr-defined]
         p.seen = []  # type: ignore[attr-defined]
         p.deadline = time.time() + timeout  # type: ignore[attr-defined]
         threading.Thread(target=self._timeout, args=(p,), daemon=True).start()
@@ -357,6 +411,8 @@ class Fake:
             time.sleep(0.2)
 
     def fix(self, sb: Any, s: str) -> str:
+        if sb.extra:
+            s = s.replace(sb.extra[0], sb.extra[1])
         return s.replace(VOL, str(sb.base))  # this sandbox's mount (a sub-path for A5)
 
     def lines(self, sb: Any) -> Any:
@@ -370,6 +426,17 @@ class Fake:
     def write(self, sb: Any, text: str) -> None:
         sb.stdin.write(text)
         sb.stdin.flush()
+
+    def write_how(self, sb: Any, text: str, how: str) -> None:
+        self.write(sb, text)
+
+    def upload_text(self, dest: str, text: str) -> None:
+        d = self.vol / dest.lstrip("/")
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.write_text(text)
+
+    def v2_listing(self) -> dict[str, Any]:
+        return {"skipped": "fake"}
 
     def poll(self, sb: Any) -> int | None:
         rc = sb.poll()
@@ -840,6 +907,43 @@ def stream(be: Any, minutes: float) -> None:
 
 
 
+def steady(be: Any, a: argparse.Namespace) -> None:
+    """F1b, in its own sandbox and thread: the main process commits a part + state.json every second for
+    `steady_s`; this Mac reads state.json every second (the real call pattern of §9b.4a, minus listdir)."""
+    m = be.mount()
+    writer = (f"import json, os, subprocess, time\nd = {m + '/spike/f1b'!r}\nos.makedirs(d + '/parts', exist_ok=True)\n"
+              f"for k in range({a.steady_s}):\n"
+              "    open(d + f'/parts/p{k:06d}.tmp', 'w').write('z' * 2048 + '\\n')\n"
+              "    os.replace(d + f'/parts/p{k:06d}.tmp', d + f'/parts/p{k:06d}')\n"
+              "    open(d + '/state.json.tmp', 'w').write(json.dumps({'k': k, 't': time.time()}))\n"
+              "    os.replace(d + '/state.json.tmp', d + '/state.json')\n"
+              f"    subprocess.run(['sync', {m!r}])\n    time.sleep(1)\n")  # fmt: skip
+    sb = be.sandbox(timeout=a.steady_s + 900, argv=["python", "-u", "-c", writer])
+    reads, errs, behind, last_k, parts_ok = 0, [], [], None, 0
+    t0 = time.time()
+    try:
+        while time.time() - t0 < a.steady_s + 120 and (be.poll(sb) is None or time.time() - t0 < 30):
+            try:
+                raw = be.read_here("spike/f1b/state.json")
+                reads += 1
+                if raw:
+                    st = json.loads(raw)
+                    if st["k"] != last_k:  # age of each new state when first seen (includes clock skew)
+                        last_k = st["k"]
+                        behind.append(max(0.0, time.time() - float(st["t"])))
+                        if be.read_here(f"spike/f1b/parts/p{int(st['k']):06d}"):
+                            parts_ok += 1
+            except Exception as e:
+                errs.append(f"{type(e).__name__}: {e}"[:120])
+            time.sleep(1)
+    finally:
+        with contextlib.suppress(Exception):
+            be.terminate(sb)
+    found["F1b.steady"] = {"seconds": a.steady_s, "reads": reads, "errors": len(errs), "first_errors": errs[:3],
+                           "states_seen": len(behind), "their_part_readable": parts_ok,
+                           "state_age_s": stats(behind)}  # fmt: skip
+
+
 # ---- F: the follow-up (--follow-up): M9b-3's output through the Volume, push, stdin size, 100k files ------------
 def follow_up(be: Any, a: argparse.Namespace, tmp: Path) -> None:
     m = be.mount()
@@ -877,34 +981,6 @@ def follow_up(be: Any, a: argparse.Namespace, tmp: Path) -> None:
             say("F1a.parts_listed", {"n": len(parts), "of": a.marks})
         except Exception as e:
             say("F1a.parts_listed", f"{type(e).__name__}: {e}"[:200])
-
-        section(f"F1b {a.steady_s} s of a commit every second in the sandbox, read here every second")
-        writer = (f"import json, os, subprocess, time\nd = {m + '/spike/f1b'!r}\nos.makedirs(d + '/parts', exist_ok=True)\n"
-                  f"for k in range({a.steady_s}):\n"
-                  "    open(d + f'/parts/{k:012d}.jsonl', 'w').write('z' * 2048 + '\\n')\n"
-                  "    open(d + '/state.json.tmp', 'w').write(json.dumps({'k': k, 't': time.time()}))\n"
-                  "    os.replace(d + '/state.json.tmp', d + '/state.json')\n"
-                  f"    subprocess.run(['sync', {m!r}])\n    time.sleep(1)\n")  # fmt: skip
-        ag.send("bg", argv=[be.fix(sb, x) for x in py(writer)])
-        reads, errs2, behind, lists = 0, [], [], 0
-        last_k: Any = None
-        t0 = time.time()
-        while time.time() - t0 < a.steady_s + 10:
-            try:
-                raw = be.read_here("spike/f1b/state.json")
-                reads += 1
-                if raw:
-                    st = json.loads(raw)
-                    if st["k"] != last_k:  # age of each new state when first seen (includes clock skew)
-                        last_k = st["k"]
-                        behind.append(max(0.0, time.time() - float(st["t"])))
-                be.listdir_here("spike/f1b/parts")
-                lists += 1
-            except Exception as e:
-                errs2.append(f"{type(e).__name__}: {e}"[:120])
-            time.sleep(1)
-        say("F1b.steady", {"reads": reads, "lists": lists, "errors": len(errs2), "first_errors": errs2[:3],
-                           "state_age_s": stats(behind)})  # fmt: skip
 
         section("F2 a file uploaded from this Mac while the sandbox runs: does the mount show it (no reload)?")
         src = tmp / "pushed.txt"
@@ -961,8 +1037,83 @@ def follow_up(be: Any, a: argparse.Namespace, tmp: Path) -> None:
             except Exception as e:
                 each = f"{type(e).__name__}: {e}"[:300]
             say(f"F4.listed_here_{label.replace(' ', '_')}", {"recursive": rec, "folder_by_folder": each})
+        section("F5 stdin across handles (index restarts at 1 on a new handle)")
+        res5: dict[str, Any] = {}
+        for label, how in (("create_handle", "orig"), ("from_id_handle", "fresh"), ("create_handle_again", "orig"),
+                           ("index_gap_of_5", "gap")):  # fmt: skip
+            i = ag.n + 1
+            ag.n = i
+            try:
+                be.write_how(sb, json.dumps({"id": i, "op": "echo", "data": label}) + "\n", how)
+                r = ag.wait(i, 30)
+                res5[label] = "arrived" if r else "not within 30 s"
+            except Exception as e:
+                res5[label] = f"{type(e).__name__}: {e}"[:160]
+        say("F5.stdin_handles", res5)
     finally:
         be.terminate(sb)
+
+    section("F7 a stdin write straight after create, before the process is up")
+    sb = be.sandbox(timeout=900)
+    try:
+        t0 = time.time()
+        try:
+            be.write(sb, json.dumps({"id": 900, "op": "echo", "data": "early"}) + "\n")
+            early: Any = "written"
+        except Exception as e:
+            early = f"{type(e).__name__}: {e}"[:160]
+        ag = Agent(be, sb)
+        r = ag.wait(900, 60)
+        say("F7.early_write", {"write": early, "answered": bool(r), "agent_up_after_s": round(time.time() - t0, 1)})
+    finally:
+        be.terminate(sb)
+
+    section("F8 the Volume mounted twice; sync of the small mount while 500 MB is dirty on the other")
+    be.upload_text("/spike/sess/.keep", "keep\n")
+    try:
+        sb = be.sandbox(timeout=1800, extra=("/pp/sess", "/spike/sess"))
+    except Exception as e:
+        say("F8.two_mounts", f"refused: {type(e).__name__}: {e}"[:300])
+        sb = None
+    if sb is not None:
+        try:
+            ag = Agent(be, sb)
+            rc, out, took = ag.run(py(write_code(f"{m}/spike/dirty.bin", a.dirty_mb * MB)))
+            say("F8.dirty_write", {"exit": rc, "s": round(took, 1), "out": out[-120:]})
+            rc, out, _ = ag.run(py("open('/pp/sess/small.txt', 'w').write('small\\n')"))
+            rc, out, took = ag.run(["sync", "/pp/sess"])
+            t1 = time.time()
+            vis = visible_within(be, "spike/sess/small.txt", 6, 60, 0.5)
+            say("F8.sync_small_mount", {"exit": rc, "sync_s": round(took, 1), "small_visible_s": vis,
+                                        "dirty_visible_then": be.size_here("spike/dirty.bin") == a.dirty_mb * MB,
+                                        "checked_after_s": round(time.time() - t1, 1)})  # fmt: skip
+        finally:
+            be.terminate(sb)
+
+    section("F9 a big file written slowly without sync: does this Mac see it half-written?")
+    sb = be.sandbox(timeout=1800)
+    try:
+        ag = Agent(be, sb)
+        total = a.slow_mb * MB
+        slow = (f"import os, time\np = {m + '/spike/slow.bin'!r}\n"
+                f"with open(p, 'wb') as f:\n    for _ in range({a.slow_mb // 4}):\n"
+                "        f.write(os.urandom(4 << 20)); f.flush(); time.sleep(1)\n")  # fmt: skip
+        ag.send("bg", argv=[be.fix(sb, x) for x in py(slow)])
+        sizes: list[int] = []
+        t0 = time.time()
+        while time.time() - t0 < a.slow_mb // 4 + 60:
+            n = be.size_here("spike/slow.bin")
+            if n is not None and (not sizes or sizes[-1] != n):
+                sizes.append(n)
+            if n == total:
+                break
+            time.sleep(1)
+        partial = [x for x in sizes if 0 < x < total]
+        say("F9.sizes_seen_here", {"distinct": len(sizes), "partial": len(partial), "examples": partial[:5],
+                                   "full_seen": total in sizes})  # fmt: skip
+    finally:
+        be.terminate(sb)
+
 
 # ---- main ---------------------------------------------------------------------------------------------------
 def _stop(*_: Any) -> None:
@@ -989,6 +1140,10 @@ def main() -> int:
     a.marks = 10 if a.fake else 60
     a.steady_s = 5 if a.fake else 180
     a.push_wait_s = 5 if a.fake else 180
+    a.dirty_mb = 8 if a.fake else 500
+    a.slow_mb = 8 if a.fake else 120
+    if a.follow_up:
+        a.steady_s = 10 if a.fake else 1800
     if a.fake:
         a.stream_min = min(a.stream_min, 0.2)
 
@@ -1008,7 +1163,14 @@ def main() -> int:
     t_all = time.time()
     try:
         if a.follow_up:
+            section("F6 a V2 sandbox alive: is it found by tag with sandbox_v2 off?")
+            say("F6.v2_listing", be.v2_listing())
+            sf = threading.Thread(target=steady, args=(be, a), daemon=True)
+            sf.start()  # F1b runs alongside the rest
             follow_up(be, a, tmp)
+            section(f"F1b {a.steady_s / 60:g} minutes of a commit a second, read here every second: waiting for it")
+            sf.join(a.steady_s + 600)
+            say("F1b.steady", found.get("F1b.steady", "still running when the spike gave up on it"))
         else:
             st = threading.Thread(target=stream, args=(be, a.stream_min), daemon=True)
             st.start()  # S3 runs alongside the rest
