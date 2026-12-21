@@ -196,18 +196,89 @@ function on Local, over ssh on SSH/RunPod, through `exec` on Modal; one set of u
 - **Billing a lost pod** (§R 12): the server stores `last_seen_at` and whether anything was queued; before
   calling a pod lost it checks the pod; if the kernel was idle when last seen, billing is bounded by
   `last_activity + idle_timeout + grace`, else by `billed_until`.
-- **Modal (M9b-3, after the spike)**: the sandbox's main process is the supervisor, so Restart is a new
-  kernel in the same sandbox. The sandbox timeout is the confirmed deadline, the supervisor's deadline is
-  the timeout − `MARGIN_S` (as M9a). `state.json` lives on the Volume. Transport: one streaming `exec` of
-  `_pp_kcli get --follow` per busy period, resumed by offset; single-flight (never two execs in flight);
-  cached sandbox handle; after 20 s unreachable the UI says "can't reach the kernel". Adapter gains
-  `exec_io(sandbox_id, argv, stdin: bytes) -> bytes` and a streaming variant; `USES` and `FakeModal.exec`
-  (stdin, stdout, `EXEC_HANGS`) updated. **The spike** (the user runs it; Claude never does): exec latency
-  p50/p95 over ~200 calls while the main process is CPU-bound, stdin write, a 30-minute streaming exec,
-  append + rename on the Volume. If exec is not reliable, M9b-3 is dropped or redesigned, not forced.
+- **Modal (M9b-3)**: no `exec`; see §9b.4a.
 - **Orphans** (M9b-2a): `orphans(is_live)` with `live_handles(c, provider)` reading runs and sessions;
   sandboxes tagged `{paperpath, session}`, pods named with the session id (`_RUN_NAME` accepts `nbs-…`);
   sessions reattach **before** the boot sweep; an ended session's machine is swept as before.
+
+## 9b.4a Modal transport without `exec` (redesigned 2026-12-21, Fable-reviewed §R2)
+**Why.** The user's live spike never got one `exec` through: `exec` in modal 1.7.1 (both sandbox
+implementations, `exec_via_tcr`) connects straight to the sandbox's own host `task-….w.modal.host`, and
+the user's router answers REFUSED for those names (1.1.1.1 / 8.8.8.8 resolve them). Creating sandboxes,
+Volumes, file reads and terminate go through `api.modal.com` and worked. Any user behind such a resolver
+would have no notebook on Modal, so M9b-3 must not depend on `exec`. M9a's "exec hangs" was probably the
+same thing. Runs' Stop keeps exec-then-terminate; its error names the DNS cause (`mapped()` case).
+
+**Two candidates; the reworked spike picks one.** Both keep the supervisor (§9b.2) file-based and add a
+**bridge** inside the sandbox (only on Modal); everything below "Common to both" applies to either.
+
+**A. Main-process stdio on a V1 sandbox (preferred).** On V1 sandboxes the main process's stdin and
+stdout go through `api.modal.com`: `SandboxStdinWrite` (ordered by `index`) and `SandboxGetLogs`, resumable
+from `last_entry_id` (`modal/io_streams.py:34-50`, `:785-800`; `sandbox/_impl_v1.py:275-293`). V1 is what
+GPU sandboxes get anyway and is chosen for CPU with the `sandbox_v2` setting off (`sandbox/_sandbox.py:108-
+114`, `config.py:511`). The sandbox's main process is the bridge: stdin lines are `in` messages, stdout
+lines are `out` messages (JSON, one per line, ASCII). Nothing in the sandbox holds Modal credentials it
+uses, no `modal` in the image, no pickle, nothing to delete afterwards. Risks the spike must settle (S0):
+log retention and resume after minutes away, rate limits, ordering, 1 MB intact, a 30-minute stream, and
+whether stdout logs are kept/shown elsewhere (Modal dashboard: kernel output would be visible there; said
+in §9b.6). If V1 stops being selectable in a later SDK, B is the fallback.
+
+**B. A named `modal.Queue` per session** (`pp-<install>-<session>`, < 64 chars) with `in`, `out` and
+`state` partitions, used by the bridge with the container's own identity. Only if A fails, and only if
+Q0 shows that identity can't reach anything beyond its own session queue (see the credential rule below).
+- Reading never goes through `Queue.get` (it always unpickles, `queue.py:495,521`): the adapter calls
+  `QueueGet` itself on Modal's event loop (via the SDK's synchronicity wrapper, `retry=None, timeout≈60`)
+  and decodes each value by **hand-parsing the fixed pickle frame** for `bytes` (PROTO 4, FRAME,
+  SHORT_BINBYTES/BINBYTES, MEMOIZE, STOP) with length checks; anything else is refused. No Unpickler.
+- `modal` for the bridge lives in its own `--target` dir, not in the kernel's env (no dependency clashes,
+  env hash unchanged).
+- Lifecycle: created (`allow_existing`) before the handle insert; deleted in `_end` and by the sweep
+  (`queue_list` filters by prefix client-side); `queue.Full` / `queue.Empty` mapped.
+
+**The credential rule (both).** Kernel code runs as the same user as the bridge, so anything the bridge's
+Modal identity can do, a notebook can do. With A the bridge uses no Modal API at all. The spike still
+probes, from kernel-level code, what a sandbox's identity can do (list queues, open the install's Volume,
+look up a Secret by name, create a sandbox); the result is stated in §9b.6 and in the session drawer.
+
+**Common to both.**
+- **Message ids and acks** (Fable R2-6): every `in` message has an id; the bridge de-duplicates by id and
+  writes ctl files as `ctl/<id>.json` (not `time_ns`), so a resent `restart` restarts once; `state`
+  carries the highest id applied; PaperPath resends unacked messages after 10 s.
+- **Mac-side mirror** (R2-4): out chunks `{gen, seq, offset, data}` land in a local mirror
+  `kernels/<id>/gen-<n>/out/<seq>.jsonl`, appended only when `offset ==` its size; the existing reader
+  (`kernels.py` `_apply_outputs`, which reads from 0) stays as it is and reads the mirror. A gap or a
+  reattach sends `replay {gen, seq, from: <mirror size>}`.
+- **Tail loss** (R2-5): `state` carries `{gen, seq, out_bytes}` for the running and the last finished
+  seq; when the mirror is shorter, PaperPath asks for a replay, so a lost final `done` can't leave a cell
+  busy forever.
+- **State is separate from output** (R2-7): A: the bridge writes a `state` line only on change or every
+  60 s; B: its own partition, put on change or when it's short. The bridge reads `in` and writes `out` on
+  separate threads, so a slow `out` never blocks interrupt or shutdown. Chunks of an older gen are dropped.
+- **The Mac doesn't trust the sandbox** (R2-8): per-seq byte cap, contiguous offsets, only seqs open in
+  `notebook_requests`, a message-rate cap; billing and "ended" come only from `Sandbox.poll()` (API),
+  never from what the sandbox says.
+- **Files without exec** (R2-9): **Push files** sends the changed files over `in` (chunked, ≤ the 50 MB
+  snapshot rule); **Pull outputs** asks the bridge to copy `outputs/` to the Volume and `sync` (commit),
+  then PaperPath reads them through the Volume API. **Stop**: `shutdown` → wait (bounded, 60 s) for the
+  `ended` state after the pull → `Sandbox.terminate`.
+- **Liveness**: "can't reach the kernel" after 90 s without any `state`/`out` (A) or `state` (B).
+- **Adapter and fake**: `FakeModal` gains the chosen transport (stdio streams, or a file-backed queue with
+  the 1 MiB / 5 000 limits), message loss/duplication injection, and a non-bytes item (B).
+
+**The spike (reworked; the user runs it).** No measurement uses `exec`; each sandbox does its work in its
+start command, and PaperPath-side checks use the API.
+- A1–A6 (Volumes) and B4 (append + rename) as before, from start commands; plus commit (`sync`) time
+  of a 50 MB outputs folder.
+- S0 (candidate A, V1 CPU sandbox): echo round trips over stdin/stdout ×200 with the other cores busy
+  (p50 / p95 / max, lost, out of order); 1 MB in lines, intact; a 30-minute stream (lines, longest gap);
+  resume with `last_entry_id` after 2 minutes away (nothing missing, nothing repeated); a burst of 6 000
+  lines (rate limits).
+- Q0 (candidate B, and the credential probe for both): from inside a sandbox, with no token: put on a
+  named queue; list queues; open the run's Volume by name; look up a Secret by name; create a sandbox.
+  Records which work.
+- Q1–Q2 (only if Q0's put works): 200 queue round trips; 1 MB in 256 KB chunks with the hand-parsed
+  decode on real items.
+- E0: one `exec` with a 20 s cap, recorded only.
 
 ## 9b.5 The notebook editor (screen)
 - **Its own full-width route** `/journal/experiments/$id/nb/$path` (the Files card's 340 px pane is too
@@ -253,7 +324,7 @@ function on Local, over ssh on SSH/RunPod, through `exec` on Modal; one set of u
 - **Headed**: `scripts/scenarios/m9b.sh` per part (1a: open, edit, add/move cells, outputs rendered safely;
   1b: run, plot, error, interrupt, batch abort, lost + Restart and run all, Keep alive; 2: paid confirm
   against fakes), 390 and 1280 px.
-- **Live** (the user runs them): the Modal spike; one short session each on RunPod and Modal.
+- **Live** (the user runs them): the Modal spike (§9b.4a); one short session each on RunPod and Modal.
 
 ## 9b.8 Not in M9b
 Widgets and JavaScript outputs; other languages' kernels; several kernels per notebook; collaborative
@@ -304,3 +375,18 @@ Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 19. Split too coarse → 1a / 1b / 2a / 2b / 2c / 3.
 20. Monaco not CodeMirror; 340 px pane; one paid drawer; `/runs` union → full-width route, one focused
     editor, `PaidConfirmDrawer` session mode, union (§9b.5, §9b.3).
+
+Fable, 2026-12-21 (§R2, the Modal transport without `exec`), read-only against the code and modal 1.7.1.
+12 findings; all taken.
+1. Container credentials are ambient; kernel code gets them too → credential rule + Q0 probe; A uses none.
+2. V1 main-process stdio goes through the API and needs no credentials → candidate A, preferred; spike S0.
+3. `client.stub.QueueGet` is async and internal → own call path on Modal's loop, hand-parsed bytes frame.
+4. The reader re-reads from 0, not by offset → Mac-side mirror, replay from the mirror's size.
+5. A lost last chunk is never noticed → `state` carries out sizes; replay when short; `retry=None`.
+6. `in` not loss- or duplicate-safe; ctl named by `time_ns` → ids, de-dup, acks, resend.
+7. State heartbeats behind a full `out` backlog; one bridge thread → separate state, two threads.
+8. Kernel code can forge out items → Mac-side caps; billing/ended only from `Sandbox.poll`.
+9. Push / Pull / Stop's pull have no path without exec → over `in`, Volume commit + API read, bounded wait.
+10. `modal` in the kernel's env → own `--target` dir (B only).
+11. Spike gaps (rate limits, resume, sleep) → S0 / Q measurements.
+12. Queue lifecycle details → B's lifecycle bullet.
