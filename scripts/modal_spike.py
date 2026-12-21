@@ -2,6 +2,7 @@
 
     uv run python scripts/modal_spike.py                  # the whole spike, about 45 minutes, well under $1
     uv run python scripts/modal_spike.py --stream-min 5   # a shorter stream (S3)
+    uv run python scripts/modal_spike.py --follow-up      # only F1–F4 below, about 10 minutes, a few cents
     uv run python scripts/modal_spike.py --fake           # checks this script offline: local processes, no Modal
 
 It measures; it doesn't pass or fail PaperPath. Each answer is printed as it comes and all of them are saved to
@@ -35,6 +36,12 @@ Candidate B and the credential probe:
      look up a Secret by name, create a sandbox. Records which work.
   Q1 (only if Q0's put works) 200 Queue round trips through a bridge in the sandbox
   Q2 1 MB through the Queue in 256 KB chunks; the bytes-only decode PaperPath would use
+Follow-up (--follow-up only; docs/phases/M9b.md §9b.4a):
+  F1 a stdin message → state.json + a part committed in the sandbox → read here (latency); then 3 minutes
+     of a commit every second, read here every second (API errors, throttling)
+  F2 a file uploaded from this Mac while the sandbox runs: does the mount show it without reload()?
+  F3 stdin with 256 KB and 768 KB lines (throughput, intact)
+  F4 100,000 files: the real error of a recursive listing here, a folder-by-folder count, the count inside
 Other:
   B4 append + rename on the Volume: does this Mac ever read a torn state.json, does the log only grow
   E0 one `exec` with a 20 s cap, recorded only: does exec reach a sandbox from this network?
@@ -266,6 +273,12 @@ class Real:
         except Exception:
             return 0
 
+    def listdir_here(self, path: str, recursive: bool = False) -> list[tuple[str, str, int]]:
+        """(path, 'file' | 'dir' | other, size) as this Mac sees the Volume; errors are raised, not hidden."""
+        kind = {"file": "file", "directory": "dir"}
+        return [(str(e.path), kind.get(getattr(e.type, "name", "").lower(), "other"), int(e.size))
+                for e in self.vol.listdir(path, recursive=recursive)]  # fmt: skip
+
     def read_here(self, path: str) -> bytes | None:
         return self.cl.read(self.install, path)
 
@@ -379,6 +392,11 @@ class Fake:
 
     def count_here(self, path: str) -> int:
         return sum(1 for p in (self.vol / path).rglob("*") if p.is_file())
+
+    def listdir_here(self, path: str, recursive: bool = False) -> list[tuple[str, str, int]]:
+        base = self.vol / path
+        it = base.rglob("*") if recursive else base.iterdir()
+        return [(str(p.relative_to(self.vol)), "file" if p.is_file() else "dir", p.stat().st_size) for p in it]
 
     def read_here(self, path: str) -> bytes | None:
         p = self.vol / path
@@ -821,6 +839,131 @@ def stream(be: Any, minutes: float) -> None:
                           "fresh_reader_mid": res.get("mid"), "fresh_reader_after_end": res.get("after_end")}  # fmt: skip
 
 
+
+# ---- F: the follow-up (--follow-up): M9b-3's output through the Volume, push, stdin size, 100k files ------------
+def follow_up(be: Any, a: argparse.Namespace, tmp: Path) -> None:
+    m = be.mount()
+    sb = be.sandbox(timeout=3600)
+    try:
+        ag = Agent(be, sb)
+        section(f"F1a {a.marks} round trips: a stdin message → the sandbox writes state.json + a part and commits → "
+                "this Mac reads it through the Volume API")  # fmt: skip
+        mark = (f"import json, os, subprocess, sys\nd = {m + '/spike/f1'!r}\nos.makedirs(d + '/parts', exist_ok=True)\n"
+                "k = int(sys.argv[1])\nopen(d + f'/parts/{k:012d}.jsonl', 'w').write('x' * 4096 + '\\n')\n"
+                "open(d + '/state.json.tmp', 'w').write(json.dumps({'k': k, 'pad': 'y' * 4000}))\n"
+                "os.replace(d + '/state.json.tmp', d + '/state.json')\n"
+                f"subprocess.run(['sync', {m!r}])")  # fmt: skip
+        lat, missed, errs = [], 0, []
+        for k in range(a.marks):
+            t0 = time.time()
+            ag.send("run", argv=[be.fix(sb, x) for x in ["python", "-c", mark, str(k)]])
+            seen = False
+            while time.time() - t0 < 30:
+                try:
+                    raw = be.read_here("spike/f1/state.json")
+                    if raw and json.loads(raw).get("k") == k:
+                        seen = True
+                        break
+                except Exception as e:
+                    errs.append(type(e).__name__)
+                time.sleep(0.25)
+            if seen:
+                lat.append(time.time() - t0)
+            else:
+                missed += 1
+        say("F1a.in_to_visible_s", {**stats(lat), "missed": missed, "read_errors": sorted(set(errs))})
+        try:
+            parts = be.listdir_here("spike/f1/parts")
+            say("F1a.parts_listed", {"n": len(parts), "of": a.marks})
+        except Exception as e:
+            say("F1a.parts_listed", f"{type(e).__name__}: {e}"[:200])
+
+        section(f"F1b {a.steady_s} s of a commit every second in the sandbox, read here every second")
+        writer = (f"import json, os, subprocess, time\nd = {m + '/spike/f1b'!r}\nos.makedirs(d + '/parts', exist_ok=True)\n"
+                  f"for k in range({a.steady_s}):\n"
+                  "    open(d + f'/parts/{k:012d}.jsonl', 'w').write('z' * 2048 + '\\n')\n"
+                  "    open(d + '/state.json.tmp', 'w').write(json.dumps({'k': k, 't': time.time()}))\n"
+                  "    os.replace(d + '/state.json.tmp', d + '/state.json')\n"
+                  f"    subprocess.run(['sync', {m!r}])\n    time.sleep(1)\n")  # fmt: skip
+        ag.send("bg", argv=[be.fix(sb, x) for x in py(writer)])
+        reads, errs2, behind, lists = 0, [], [], 0
+        last_k: Any = None
+        t0 = time.time()
+        while time.time() - t0 < a.steady_s + 10:
+            try:
+                raw = be.read_here("spike/f1b/state.json")
+                reads += 1
+                if raw:
+                    st = json.loads(raw)
+                    if st["k"] != last_k:  # age of each new state when first seen (includes clock skew)
+                        last_k = st["k"]
+                        behind.append(max(0.0, time.time() - float(st["t"])))
+                be.listdir_here("spike/f1b/parts")
+                lists += 1
+            except Exception as e:
+                errs2.append(f"{type(e).__name__}: {e}"[:120])
+            time.sleep(1)
+        say("F1b.steady", {"reads": reads, "lists": lists, "errors": len(errs2), "first_errors": errs2[:3],
+                           "state_age_s": stats(behind)})  # fmt: skip
+
+        section("F2 a file uploaded from this Mac while the sandbox runs: does the mount show it (no reload)?")
+        src = tmp / "pushed.txt"
+        src.write_text("pushed from the Mac\n")
+        be.upload(src, "/spike/f2/pushed.txt")
+        src.unlink()
+        wait = (f"import os, time\np = {m + '/spike/f2/pushed.txt'!r}\nt = time.time()\n"
+                f"while time.time() - t < {a.push_wait_s}:\n"
+                "    if os.path.exists(p):\n        print(round(time.time() - t, 1)); break\n    time.sleep(1)\n"
+                "else:\n    print('never')")  # fmt: skip
+        rc, out, _ = ag.run(py(wait), timeout=a.push_wait_s + 60)
+        say("F2.visible_in_sandbox_after_s", out, f"exit {rc}; 'never' = not within {a.push_wait_s} s")
+
+        section("F3 stdin with bigger lines")
+        for raw_kb in (256, 768):
+            data = os.urandom(4 * MB)
+            t0 = time.time()
+            i = ag.n + 1
+            step = raw_kb * 1024
+            for off in range(0, len(data), step):
+                be.write(sb, json.dumps({"id": i, "op": "sink", "data": data[off : off + step].hex(),
+                                         "last": off + step >= len(data)}) + "\n")  # fmt: skip
+            ag.n = i
+            r = ag.wait(i, 600)
+            say(f"F3.lines_{raw_kb}KB", {"intact": r is not None and r[0].get("sha") == hashlib.sha256(data).hexdigest(),
+                                         "s": round(time.time() - t0, 1),
+                                         "KB_per_s": round(4096 / max(time.time() - t0, 1e-3))})  # fmt: skip
+
+        section(f"F4 {a.files:,} files: what listing them from here says")
+        code = (f"import os\nd = {m + '/spike/many'!r}\n"
+                f"for i in range({a.files}):\n    sub = os.path.join(d, str(i // 1000))\n"
+                "    if i % 1000 == 0: os.makedirs(sub, exist_ok=True)\n"
+                "    open(os.path.join(sub, f'{i}.txt'), 'w').write(str(i))")  # fmt: skip
+        rc, out, took = ag.run(py(code))
+        say("F4.write", {"exit": rc, "s": round(took, 1)})
+        rc, _, took = ag.run(["sync", m])
+        say("F4.sync", {"exit": rc, "s": round(took, 1)})
+        rc, out, _ = ag.run(py(f"import os\nprint(sum(len(f) for _, _, f in os.walk({m + '/spike/many'!r})))"))
+        say("F4.count_inside", out)
+        for label in ("now", "after 60 s"):
+            if label != "now":
+                time.sleep(60)
+            t0 = time.time()
+            try:
+                n = sum(1 for e in be.listdir_here("spike/many", recursive=True) if e[1] == "file")
+                rec: Any = {"files": n, "s": round(time.time() - t0, 1)}
+            except Exception as e:
+                rec = f"{type(e).__name__}: {e}"[:300]
+            try:
+                subs = [e[0] for e in be.listdir_here("spike/many") if e[1] == "dir"]
+                per = sum(sum(1 for e in be.listdir_here(f"spike/many/{d.rsplit('/', 1)[-1]}") if e[1] == "file")
+                          for d in subs)  # fmt: skip
+                each: Any = {"folders": len(subs), "files": per}
+            except Exception as e:
+                each = f"{type(e).__name__}: {e}"[:300]
+            say(f"F4.listed_here_{label.replace(' ', '_')}", {"recursive": rec, "folder_by_folder": each})
+    finally:
+        be.terminate(sb)
+
 # ---- main ---------------------------------------------------------------------------------------------------
 def _stop(*_: Any) -> None:
     raise KeyboardInterrupt  # a SIGTERM cleans up like Ctrl-C
@@ -834,6 +977,7 @@ def main() -> int:
     ap.add_argument("--fake", action="store_true", help="local processes instead of Modal (checks this script)")
     ap.add_argument("--stream-min", type=float, default=30.0, help="minutes of the stream (S3)")
     ap.add_argument("--no-download", action="store_true", help="skip streaming the big file home (A2)")
+    ap.add_argument("--follow-up", action="store_true", help="only the follow-up checks F1–F4 (about 10 minutes)")
     a = ap.parse_args()
     a.big_mb = 4 if a.fake else 3 * 1024
     a.files = 2_000 if a.fake else 100_000
@@ -842,6 +986,9 @@ def main() -> int:
     a.trips = 20 if a.fake else 200
     a.burst = 600 if a.fake else 6_000
     a.wait_s = 3.0 if a.fake else 60.0
+    a.marks = 10 if a.fake else 60
+    a.steady_s = 5 if a.fake else 180
+    a.push_wait_s = 5 if a.fake else 180
     if a.fake:
         a.stream_min = min(a.stream_min, 0.2)
 
@@ -859,14 +1006,17 @@ def main() -> int:
     print("  building the sandbox image (first time only, a minute or two)…", flush=True)
     be.prepare()
     t_all = time.time()
-    st = threading.Thread(target=stream, args=(be, a.stream_min), daemon=True)
-    st.start()  # S3 runs alongside the rest
     try:
-        transport(be, a)  # first: the answers M9b-3 waits on
-        volumes(be, a, tmp)
-        section(f"S3 the stream ({a.stream_min:g} min): waiting for it to end")
-        st.join(a.stream_min * 60 + 1200)
-        say("S3.stream", found.get("S3.stream", "still running when the spike gave up on it"))
+        if a.follow_up:
+            follow_up(be, a, tmp)
+        else:
+            st = threading.Thread(target=stream, args=(be, a.stream_min), daemon=True)
+            st.start()  # S3 runs alongside the rest
+            transport(be, a)  # first: the answers M9b-3 waits on
+            volumes(be, a, tmp)
+            section(f"S3 the stream ({a.stream_min:g} min): waiting for it to end")
+            st.join(a.stream_min * 60 + 1200)
+            say("S3.stream", found.get("S3.stream", "still running when the spike gave up on it"))
     except KeyboardInterrupt:
         print("\nStopped: cleaning up.", flush=True)
     finally:
@@ -876,7 +1026,7 @@ def main() -> int:
     secs = sum(min(time.time(), t + 3 * 3600) - t for t in started.values())
     rate = machines.modal_rates(machines.modal_machine(MACHINE))["per_s"]
     found.update(minutes=round((time.time() - t_all) / 60, 1), sandbox_seconds=round(secs), cost_at_most_usd=round(secs * rate, 3))
-    out = Path.home() / ".paperpath" / "spikes" / f"modal-spike-{datetime.now().strftime('%Y%m%d-%H%M%S')}{'-fake' if a.fake else ''}.json"
+    out = Path.home() / ".paperpath" / "spikes" / f"modal-spike-{datetime.now().strftime('%Y%m%d-%H%M%S')}{'-follow-up' if a.follow_up else ''}{'-fake' if a.fake else ''}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(found, indent=2))
     print(f"\n{found['minutes']} min, about {secs:.0f} sandbox-seconds: at most ${found['cost_at_most_usd']:.2f} at the published rates.")
