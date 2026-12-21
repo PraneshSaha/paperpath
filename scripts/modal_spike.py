@@ -55,6 +55,7 @@ GB, MB = 1024**3, 1024**2
 EXEC_GIVE_UP_S = 15.0  # as PaperPath's Stop: an exec that hasn't returned by then counts as hung
 MACHINE = {"gpu": "", "cpu": 1.0, "memory_gib": 4}  # one core, 4 GiB: room to write 3 GB through the page cache
 found: dict[str, Any] = {}
+EXEC_DNS_S = 180  # how long exec retries an unreachable sandbox host
 started: dict[str, float] = {}  # sandbox → created at, for the cost line
 
 
@@ -104,7 +105,25 @@ class Real:
         return sb
 
     def exec(self, sb: Any, argv: list[str], timeout: int = 600) -> Proc:
-        p = sb.exec(*argv, timeout=timeout, text=False)
+        # Exec talks straight to the sandbox's own host (task-….w.modal.host). Right after a create, that name may
+        # not resolve yet (and macOS caches the miss), so retry for up to EXEC_DNS_S and record how long it took.
+        t0, tries = time.time(), 0
+        while True:
+            try:
+                p = sb.exec(*argv, timeout=timeout, text=False)
+                break
+            except Exception as e:
+                if "ConnectionError" not in {c.__name__ for c in type(e).__mro__}:
+                    raise
+                tries += 1
+                if time.time() - t0 > EXEC_DNS_S:
+                    print(f"  exec still can't reach the sandbox after {EXEC_DNS_S} s: {e}\n"
+                          "  Your DNS may be blocking *.w.modal.host (a Pi-hole, VPN or filter?).", flush=True)  # fmt: skip
+                    raise
+                time.sleep(min(2.0 * tries, 10.0))
+        if tries:
+            found.setdefault("exec_unreachable_waits_s", []).append(round(time.time() - t0, 1))
+            print(f"  (exec reached the sandbox after {time.time() - t0:.0f} s and {tries} failed tries)", flush=True)
 
         class P(Proc):
             def write(self, data: bytes) -> None:
