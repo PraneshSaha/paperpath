@@ -168,6 +168,20 @@ ones), `create(volumes=…)` and sub-path mounts. **The spike** (the user runs i
 for a 3 GB file, behaviour at `terminate` and timeout, whether `sync` on the mount forces a commit, the
 Volume file-count limit.
 
+**Spike results** (2026-12-21, the user's live run, modal 1.7.1, V1 CPU sandboxes,
+`~/.paperpath/spikes/modal-spike-20261221-190909.json`):
+- Writes reached this Mac **without** a commit after 6.7 s (Modal commits in the background); `sync <mount>`
+  returns at once and makes a small file visible in 0.4 s; a 3 GB file in 22.6 s; a 50 MB / 200-file outputs
+  folder in 6.8 s.
+- Uncommitted writes **survived** both `terminate` and the sandbox timeout.
+- Sub-path + read-only mounts work: the sandbox saw only its folder; writes refused with EROFS (30).
+- Append + atomic rename read from the Mac: never torn, the log never shrank.
+- 100,000 files written in 44.6 s, but the Mac's recursive `listdir` reported **0** after 31.8 s (the
+  spike's counter swallows errors): open, needs a follow-up before the per-volume file cap is trusted.
+- Transfer over the user's link: download 2.6 MB/s (3 GB in 20 min), upload 3.0 MB/s. Estimates must use
+  measured rates (as RunPod's `upload_bps`) and warn on large pulls.
+- Cost of the whole spike: ≤ $0.45.
+
 ## c.4 Outputs (M9c-1)
 Unchanged except **Keep as a volume**: copies a run's `outputs/` into a new managed volume (a clone where
 possible). Outputs through the sync is M9c-3 or dropped (three copies of GBs otherwise).

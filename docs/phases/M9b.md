@@ -240,6 +240,28 @@ Modal identity can do, a notebook can do. With A the bridge uses no Modal API at
 probes, from kernel-level code, what a sandbox's identity can do (list queues, open the install's Volume,
 look up a Secret by name, create a sandbox); the result is stated in §9b.6 and in the session drawer.
 
+
+**Spike results** (2026-12-21, the user's live run; `modal-spike-20261221-190909.json`):
+- **B is out**: inside a sandbox `MODAL_IS_REMOTE` is unset and every Modal call fails `AuthError: Token
+  missing`. A sandbox's code has no Modal identity at all (good: kernel code can't touch the account), so B
+  would need the user's token in the sandbox, which the credential rule forbids.
+- **`exec` hung** (E0, 20 s cap), as expected on this network.
+- **A, stdin** (PaperPath → sandbox): reliable. 200 round trips, none lost or reordered, p50 0.70 s, p95
+  2.1 s, max 9.3 s, with the core busy; 1 MB in 32 KB lines intact (16 s, ~64 KB/s).
+- **A, stdout** (sandbox → PaperPath): **lossy**. A burst of 6 000 short lines delivered 5 679 (in order,
+  gaps); 1 MB as 32 lines of 64 KB never arrived intact (300 s); a 1-line-a-second stream delivered all
+  1 800 lines but with a 41.7 s stall; a fresh reader replays from the start while the sandbox lives, but
+  after it ended got only 928 of 1 800 lines, not from the start.
+- **Volume** (M9c's results): append + rename never torn from the Mac; `sync` makes writes visible in
+  ~0.4 s (small) to ~7 s (50 MB).
+- **Consequence**: stdin carries requests (small, acked, resent); **output goes through the Volume**: the
+  supervisor's `out/<seq>.jsonl` and `state.json` live on the Volume and the bridge runs `sync` about once a
+  second while a cell runs (and on each `done`); PaperPath reads them with the Volume API (`read`), which
+  is exactly the existing file protocol and reader. stdout carries only a tiny "something changed" hint,
+  never data, so its loss costs latency, not output. To settle before building: the stdout line-size limit
+  and whether stdout drops lines at a steady few per second (not needed if it is only a hint); reading a
+  growing file through the Volume API every second (cost, rate limits).
+
 **Common to both.**
 - **Message ids and acks** (Fable R2-6): every `in` message has an id; the bridge de-duplicates by id and
   writes ctl files as `ctl/<id>.json` (not `time_ns`), so a resent `restart` restarts once; `state`
