@@ -1,6 +1,6 @@
 #!/bin/zsh
 # M2 acceptance scenarios (docs/testing/M2-scenarios.md), driven through a real, headed browser.
-# Usage: m2.sh <section>   run order: A E T K V O C I CC L P Z
+# Usage: m2.sh <section>   run order: A E T Q K V N O C I CC L P Z
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), PDFS (fixture PDFs incl. injected.pdf), HOMEDIR (server data folder).
 set -u
 source "${0:A:h}/lib.sh"
@@ -170,6 +170,37 @@ K)  # Stop
   shot K1-stopped
   n=$(sql "select count(*) from agent_runs where role='reader_qa' and provider_id is not null and model='tutor' and duration_ms>0")
   shcheck K3 "every run is recorded in agent_runs (provider, model, duration)" $([ "$n" -ge 3 ] && echo 1 || echo 0) "$n reader_qa runs: $(sql "select group_concat(status) from agent_runs where role='reader_qa'")"
+  ;;
+
+N)  # Note a question while reading: from a selection (q) with the quote, and from the panel's Questions tab
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  pid=$(js 'return location.pathname.split("/").pop();')
+  n0=$(apiSh GET "/research-items?paper_id=$pid" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')
+  selectText '^GridPool divides every region' 0.95
+  menu "Note a question"
+  check N1 "Note a question opens a form with the quote, focused, Question chosen" 'const f = q("[data-testid=question-form]"); return [!!f && /GridPool divides every region/.test(norm(f.querySelector("blockquote")?.innerText)) && document.activeElement?.getAttribute("aria-label")==="New question" && q("[data-testid=question-form] [aria-label=Kind] [aria-pressed=true]")?.innerText==="Question", "form "+!!f+", focus "+(document.activeElement?.getAttribute("aria-label")||"")];'
+  shot N1-question-form
+  $AB press Escape >/dev/null; sleep 0.4
+  check N2 "Esc goes back to the selection actions (nothing saved)" 'return [!q("[data-testid=question-form]") && qa("[role=dialog][aria-label=Selection] [role=menuitem]").length>3, "menu items "+qa("[role=dialog][aria-label=Selection] [role=menuitem]").length];'
+  $AB press q >/dev/null; sleep 0.5
+  check N3 "the q key opens the same form" 'return [!!q("[data-testid=question-form]"), "form "+!!q("[data-testid=question-form]")];'
+  js 'btnIn(q("[data-testid=question-form] [aria-label=Kind]"),"Experiment").click(); return 1;' >/dev/null
+  fill 'textarea[aria-label="New question"]' "Sweep the grid size against the receptive field"
+  $AB press Enter >/dev/null; sleep 1
+  check N4 "Enter saves it: the menu closes and a toast says so, with Show" 'const t = q("[role=status]"); return [!q("[role=dialog][aria-label=Selection]") && /Experiment idea saved/.test(norm(t?.innerText)) && !!btnIn(t,"Show"), norm(t?.innerText)];'
+  shot N4-saved-toast
+  js 'btnIn(q("[role=status]"),"Show").click(); return 1;' >/dev/null; sleep 1
+  check N5 "Show opens the panel's Questions tab, with the idea, its quote and page" 'const li = qa("[data-testid=reader-question]").find(x=>/Sweep the grid size/.test(x.innerText)); return [!!li && /GridPool divides/.test(li.innerText) && /Reading, p\. \d/.test(li.innerText) && /experiment idea/.test(li.innerText) && q("nav[aria-label=Panel] [aria-current=page]")?.innerText.startsWith("Questions"), norm(li?.innerText).slice(0,140)];'
+  fill 'aside textarea[aria-label="New question"]' "Does it still help without the regional pooling?"
+  $AB press Enter >/dev/null; sleep 1.2
+  check N6 "the tab's own box notes one without selecting anything" 'const li = qa("[data-testid=reader-question]"); return [li.some(x=>/without the regional pooling/.test(x.innerText)) && !q("aside textarea[aria-label=\"New question\"]").value, li.length+" listed"];'
+  shot N6-questions-tab
+  check N6 "…and all five tabs and the close button fit in the panel" 'const a = q("aside[aria-label=\"Reader panel\"]").getBoundingClientRect(), x = q("button[aria-label=\"Close panel\"]").getBoundingClientRect(); return [x.right <= a.right + 0.5 && x.left >= a.left, "close "+Math.round(x.left)+"-"+Math.round(x.right)+" in "+Math.round(a.left)+"-"+Math.round(a.right)];'
+  n1=$(apiSh GET "/research-items?paper_id=$pid" | python3 -c 'import json,sys; d=json.load(sys.stdin)["items"]; print(len(d), sum(1 for i in d if (i["source"] or {}).get("label","").startswith("Reading")))')
+  shcheck N7 "both are in the Questions bank, tied to this paper and the reading" $([ "${n1% *}" -eq $(( n0 + 2 )) ] && [ "${n1#* }" -ge 2 ] && echo 1 || echo 0) "before $n0, after/from reading: $n1"
+  $AB press Escape >/dev/null; js 'document.activeElement?.blur(); return 1;' >/dev/null
+  $AB press Q >/dev/null; sleep 0.4
+  check N8 "Shift+Q toggles the Questions tab" 'return [!q("nav[aria-label=Panel] [aria-current=page]")?.innerText.startsWith("Questions"), "current "+(q("nav[aria-label=Panel] [aria-current=page]")?.innerText||"closed")];'
   ;;
 
 V)  # area asks: vision on (dev model) and off (qwen3:1.7b)

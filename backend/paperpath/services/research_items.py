@@ -203,13 +203,16 @@ def items(
 
 
 def source_label(key: str | None) -> str | None:
-    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'; 'ds:…' → 'Discussion'."""
+    """'p3.assumptions' → 'Pass 3'; 'op:…' → 'Open problem'; 'ds:…' → 'Discussion'; 'rd:4' → 'Reading, p. 4'."""
     if not key:
         return None
     if key.startswith("op:"):
         return "Open problem"
     if key.startswith("ds:"):  # a turn in a discussion (M10)
         return "Discussion"
+    if key.startswith("rd:"):  # noted while reading: rd:<page>
+        page = key[3:]
+        return f"Reading, p. {page}" if page.isdigit() else "Reading"
     if len(key) > 1 and key[0] == "p" and key[1].isdigit():
         return f"Pass {key[1]}"
     return None

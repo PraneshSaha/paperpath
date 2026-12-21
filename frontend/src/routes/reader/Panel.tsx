@@ -16,15 +16,17 @@ import { tagColor } from "./overlays";
 import { useReader, type PanelTab } from "./store";
 import { useSteps } from "../../lib/steps";
 import { ReopenedNotice, StepCards } from "./steps";
+import { QuestionsTab, usePaperItems } from "./questions";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "notes", label: "Notes" },
   { id: "outline", label: "Outline" },
   { id: "threads", label: "Threads" },
   { id: "passes", label: "Passes" },
+  { id: "questions", label: "Questions" },
 ];
 
-/** The reader's right panel: Notes, Outline, Threads and the five Passes (M7). */
+/** The reader's right panel: Notes, Outline, Threads, the five Passes (M7) and this paper's Questions. */
 export function Panel({
   paperId,
   anns,
@@ -52,10 +54,11 @@ export function Panel({
   const panel = useReader((s) => s.panel);
   const setPanel = useReader((s) => s.setPanel);
   const steps = useSteps(paperId, pathId).data;
+  const asked = usePaperItems(paperId).data?.items.length ?? 0;
   if (!panel) return null;
   return (
     <aside aria-label="Reader panel" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-surface max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:z-[20] max-[900px]:shadow-[var(--shadow)]">
-      <nav className="tabs px-1 [&>button]:px-1.5 [&>button]:text-[12.5px]" aria-label="Panel">
+      <nav className="tabs gap-0 px-1 [&>button]:px-[5px] [&>button]:text-[12px]" aria-label="Panel">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -65,11 +68,12 @@ export function Panel({
             onClick={() => setPanel(t.id)}
           >
             {t.label}
+            {t.id === "questions" && asked > 0 && <span className="ml-1 rounded-full bg-accent-weak px-1.5 text-[11px] text-accent">{asked}</span>}
             {t.id === "passes" && steps?.primary && <span className={cn("ml-1 rounded-full px-1.5 text-[11px]", steps.passes.next === null ? "bg-good-weak text-good" : "bg-accent-weak text-accent")}>{steps.passes.done}/5</span>}
           </button>
         ))}
         {/* the panel's own way out: Focus hides the header buttons that toggle it */}
-        <Button variant="ghost" size="sm" className="ml-auto !px-1.5" aria-label="Close panel" title="Close panel (Esc in focus)" onClick={() => setPanel(null)}>
+        <Button variant="ghost" size="sm" className="ml-auto shrink-0 !px-1" aria-label="Close panel" title="Close panel (Esc in focus)" onClick={() => setPanel(null)}>
           <X size={15} strokeWidth={1.7} />
         </Button>
       </nav>
@@ -80,6 +84,8 @@ export function Panel({
           <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} />
         ) : panel === "passes" ? (
           <PassesTab paperId={paperId} pathId={pathId} page0={page - 1} onJumpPage={onJumpPage} />
+        ) : panel === "questions" ? (
+          <QuestionsTab paperId={paperId} pathId={pathId} page={page} />
         ) : (
           <Outline sections={sections} page={page} onJumpPage={onJumpPage} />
         )}

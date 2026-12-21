@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { ReaderTheme } from "../../lib/library";
 
 export type Tool = "select" | "area";
-export type PanelTab = "notes" | "outline" | "threads" | "passes";
+export type PanelTab = "notes" | "outline" | "threads" | "passes" | "questions";
 
 /** A run answering in a thread, with what was asked (the thread only saves it once the answer is done). */
 export interface ThreadRun {

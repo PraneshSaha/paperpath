@@ -276,3 +276,17 @@ def test_the_question_bank(client, ai, settings):
     assert left[q1]["path"] is None and q1 in left
     assert client.delete(f"/api/research-items/{q1}").status_code == 200
     assert q1 not in {i["id"] for i in client.get("/api/research-items").json()["items"]}
+
+
+def test_a_question_noted_while_reading_is_tied_to_the_paper_and_page(client, ai, settings):
+    p = build(client)
+    paper = p["nodes"][0]["paper_id"]
+    r = client.post(
+        "/api/research-items",
+        json={"kind": "experiment", "text": "Try k=1..12", "path_id": p["id"], "source_paper_id": paper,
+              "source_key": "rd:4", "source_quote": "a different W_k for every step k", "paper_ids": [paper]},
+    )  # fmt: skip
+    assert r.status_code == 201, r.text
+    mine = client.get(f"/api/research-items?paper_id={paper}").json()["items"]
+    item = next(i for i in mine if i["id"] == r.json()["id"])
+    assert item["source"]["label"] == "Reading, p. 4" and item["quote"] and item["path"]["id"] == p["id"]

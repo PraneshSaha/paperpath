@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Copy, MessageSquarePlus, Sparkles, MessagesSquare, Layers, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Copy, HelpCircle, MessageSquarePlus, Sparkles, MessagesSquare, Layers, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Kbd, TagSwatch } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Label } from "../../components/ui/card";
@@ -101,6 +101,8 @@ export function SelectionMenu({
   onAsk,
   composing,
   onCompose,
+  questionForm,
+  onQuestion,
   onReview,
   aiReason,
   onClose,
@@ -117,13 +119,18 @@ export function SelectionMenu({
   onAsk: (question: string) => void;
   composing: boolean;
   onCompose: (on: boolean) => void;
+  /** Note a question: the open form (it replaces the actions), or null. */
+  questionForm: ReactNode;
+  onQuestion: () => void;
   onReview: () => void;
   aiReason?: string;
   onClose: () => void;
 }) {
   return (
-    <Popover anchor={anchor} onClose={onClose} label="Selection" width={composing ? 320 : 260} autoFocus={false} className="gap-1.5 p-1.5">
-      {composing ? (
+    <Popover anchor={anchor} onClose={onClose} label="Selection" width={composing || questionForm ? 320 : 260} autoFocus={false} className="gap-1.5 p-1.5">
+      {questionForm ? (
+        <div className="p-1">{questionForm}</div>
+      ) : composing ? (
         <AskCompose quote={text} onAsk={onAsk} onBack={() => onCompose(false)} />
       ) : (
         <>
@@ -149,6 +156,9 @@ export function SelectionMenu({
         </MenuItem>
         <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={() => onCompose(true)} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
           Ask in thread
+        </MenuItem>
+        <MenuItem icon={<HelpCircle {...ICON} />} onSelect={onQuestion} hint={<Kbd>q</Kbd>} title="Save a question or experiment idea about this passage to Questions">
+          Note a question
         </MenuItem>
         <MenuItem icon={<Layers {...ICON} />} onSelect={onReview} disabled={busy} title="Highlight it and make a review card: the quote on the front, your note or the thread's answer on the back">
           Add to review

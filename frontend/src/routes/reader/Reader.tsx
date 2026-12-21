@@ -21,6 +21,7 @@ import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
+import { QuestionForm, useQuestionSaved } from "./questions";
 import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
@@ -196,7 +197,9 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   // ---- popovers ----
   const [pending, setPending] = useState<Pending | null>(null);
   const [composing, setComposing] = useState(false); // Ask in thread: your question first (optional)
-  useEffect(() => setComposing(false), [pending]);
+  const [questioning, setQuestioning] = useState(false); // Note a question about the selection
+  useEffect(() => (setComposing(false), setQuestioning(false)), [pending]);
+  const questionSaved = useQuestionSaved();
   const [openAnn, setOpenAnn] = useState<{ id: string; anchor: Anchor; edit?: boolean } | null>(null);
   const [cite, setCite] = useState<{ hit: CitationHit; anchor: Anchor; keyboard: boolean } | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -420,6 +423,12 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         case "t":
           if (pending && !aiReason) setComposing(true);
           else togglePanel("threads");
+          break;
+        case "q":
+          if (pending) setQuestioning(true);
+          break;
+        case "Q":
+          togglePanel("questions");
           break;
         case "/":
           e.preventDefault();
@@ -732,6 +741,22 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           onAsk={(q) => void askSelection("thread", q)}
           composing={composing}
           onCompose={setComposing}
+          questionForm={
+            questioning ? (
+              <QuestionForm
+                paperId={paperId}
+                pathId={node?.path_id ?? null}
+                page={pending.page0 + 1}
+                quote={pending.text}
+                onBack={() => setQuestioning(false)}
+                onSaved={(k) => {
+                  setPending(null);
+                  questionSaved(k);
+                }}
+              />
+            ) : null
+          }
+          onQuestion={() => setQuestioning(true)}
           onReview={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], false, true)}
           aiReason={aiReason}
           onClose={() => setPending(null)}
