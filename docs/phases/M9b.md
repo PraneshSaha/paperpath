@@ -209,8 +209,8 @@ Volumes, file reads and terminate go through `api.modal.com` and worked. Any use
 would have no notebook on Modal, so M9b-3 must not depend on `exec`. M9a's "exec hangs" was probably the
 same thing. Runs' Stop keeps exec-then-terminate; its error names the DNS cause (`mapped()` case).
 
-**Two candidates; the reworked spike picks one.** Both keep the supervisor (§9b.2) file-based and add a
-**bridge** inside the sandbox (only on Modal); everything below "Common to both" applies to either.
+**Two candidates were measured** (kept for the record; the decided design follows the results). Both keep
+the supervisor (§9b.2) file-based and add a **bridge** inside the sandbox (only on Modal).
 
 **A. Main-process stdio on a V1 sandbox (preferred).** On V1 sandboxes the main process's stdin and
 stdout go through `api.modal.com`: `SandboxStdinWrite` (ordered by `index`) and `SandboxGetLogs`, resumable
@@ -262,45 +262,64 @@ look up a Secret by name, create a sandbox); the result is stated in §9b.6 and 
   and whether stdout drops lines at a steady few per second (not needed if it is only a hint); reading a
   growing file through the Volume API every second (cost, rate limits).
 
-**Common to both.**
-- **Message ids and acks** (Fable R2-6): every `in` message has an id; the bridge de-duplicates by id and
-  writes ctl files as `ctl/<id>.json` (not `time_ns`), so a resent `restart` restarts once; `state`
-  carries the highest id applied; PaperPath resends unacked messages after 10 s.
-- **Mac-side mirror** (R2-4): out chunks `{gen, seq, offset, data}` land in a local mirror
-  `kernels/<id>/gen-<n>/out/<seq>.jsonl`, appended only when `offset ==` its size; the existing reader
-  (`kernels.py` `_apply_outputs`, which reads from 0) stays as it is and reads the mirror. A gap or a
-  reattach sends `replay {gen, seq, from: <mirror size>}`.
-- **Tail loss** (R2-5): `state` carries `{gen, seq, out_bytes}` for the running and the last finished
-  seq; when the mirror is shorter, PaperPath asks for a replay, so a lost final `done` can't leave a cell
-  busy forever.
-- **State is separate from output** (R2-7): A: the bridge writes a `state` line only on change or every
-  60 s; B: its own partition, put on change or when it's short. The bridge reads `in` and writes `out` on
-  separate threads, so a slow `out` never blocks interrupt or shutdown. Chunks of an older gen are dropped.
-- **The Mac doesn't trust the sandbox** (R2-8): per-seq byte cap, contiguous offsets, only seqs open in
-  `notebook_requests`, a message-rate cap; billing and "ended" come only from `Sandbox.poll()` (API),
-  never from what the sandbox says.
-- **Files without exec** (R2-9): **Push files** sends the changed files over `in` (chunked, ≤ the 50 MB
-  snapshot rule); **Pull outputs** asks the bridge to copy `outputs/` to the Volume and `sync` (commit),
-  then PaperPath reads them through the Volume API. **Stop**: `shutdown` → wait (bounded, 60 s) for the
-  `ended` state after the pull → `Sandbox.terminate`.
-- **Liveness**: "can't reach the kernel" after 90 s without any `state`/`out` (A) or `state` (B).
-- **Adapter and fake**: `FakeModal` gains the chosen transport (stdio streams, or a file-backed queue with
-  the 1 MiB / 5 000 limits), message loss/duplication injection, and a non-bytes item (B).
+**The design (decided after the spike; Fable review §R3).** Requests go in over the main process's stdin;
+output and state come back as files on the Volume, read through the Volume API. stdout is not used.
+- **Sandbox**: a V1 sandbox. PaperPath's Modal client sets `sandbox_v2` off for every sandbox it creates
+  (runs included: they need nothing V2 has; the live smoke re-checks runs). If a later SDK drops V1, M9b-3
+  is redesigned, not forced. Image: the session env (§9b.3); nothing Modal-specific inside.
+- **Main process = the bridge** `_pp_mbridge.py` (generated, Modal only). It starts `_pp_kernel.py` as a
+  child with its directory `kernels/<sid>/` on the sandbox's **local disk** (fast, unchanged protocol), and
+  mirrors to the Volume under `sessions/<sid>/`.
+- **In (stdin)**: one JSON line per message `{id, kind, …}`: `execute {gen?, seq, batch, cell_id, code}`
+  (≤ 256 KB), `ctl {interrupt | restart | shutdown | keepalive}`, `push {n}`, `pull`. The bridge writes
+  executes to `gen-<n>/in/<seq>.json` and ctl to `ctl/<id>.json` (named by id, Fable R2-6), and records
+  applied ids in `sessions/<sid>/applied.json`; a repeated id is ignored. 2 MB buffer per write (SDK).
+- **Acks**: `state.json` (below) carries `in_applied` (the highest contiguous id). PaperPath resends
+  messages not acked within 15 s (stdin itself lost nothing in the spike; resends cover a PaperPath
+  restart mid-write).
+- **Out (Volume files)**: the bridge copies new bytes of each `out/<seq>.jsonl` (up to the last newline)
+  into **immutable parts** `sessions/<sid>/out/g<gen>-s<seq>/<offset:012d>.jsonl`, rewrites
+  `sessions/<sid>/state.json` atomically (tmp + rename; the spike saw no torn reads) and runs `sync
+  /pp/vol` (commit): every 1 s while a cell runs or bytes are pending, on every `done`, and every 10 s
+  otherwise (the heartbeat). `state.json` = the supervisor's state + `in_applied` + per open seq
+  `{gen, seq, out_bytes, done}` + `bridge_at`.
+- **PaperPath reads** (worker thread, through the adapter's `read` / `listdir`, both API calls): `state.json`
+  every 1 s while busy and 10 s while idle; when `out_bytes` grows, lists that seq's part folder and reads
+  only parts it lacks. Parts land in the **Mac-side mirror** `kernels/<sid>/gen-<n>/out/<seq>.jsonl`,
+  appended only when the part's offset equals the mirror's size (duplicates ignored, gaps wait for the next
+  listing); the existing reader (`_apply_outputs`) reads the mirror unchanged. A cell is finished only when
+  the mirror reaches `out_bytes` of a `done` seq, so nothing is lost at the tail (R2-5).
+- **Nothing to replay**: parts stay on the Volume until the session ends, so a reattach after a PaperPath
+  restart re-lists and fills the mirror (R2-4); the parts folder is removed when the session ends, after
+  the last read.
+- **The Mac doesn't trust the sandbox** (R2-8): part names must match the pattern and be in order; a part
+  ≤ 1 MB, a seq ≤ `CELL_CAP` + 64 KB, `state.json` ≤ 64 KB; only seqs open in `notebook_requests` are read;
+  billing and "ended" come only from `Sandbox.poll()`.
+- **Files** (R2-9): the working copy is uploaded before the sandbox starts (mounted, as runs). **Push
+  files** mid-session: uploaded to `sessions/<sid>/push/<n>/` through the API, then `push {n}`; the bridge
+  copies it into the work dir once it sees it. Whether a running sandbox's mount sees an outside upload
+  without `reload()` (which needs a Modal identity the sandbox doesn't have) is spike F2; if it doesn't,
+  Push files sends files over stdin (≤ 5 MB a push, at the measured rate) or isn't offered on Modal.
+  **Pull outputs**: `pull` → the bridge copies `outputs/` to `sessions/<sid>/outputs/` and commits; PaperPath
+  downloads it (the measured rate shown for large pulls). **Stop**: `shutdown` → wait (≤ 60 s) for
+  `state.json` to say ended after the final pull → `Sandbox.terminate`.
+- **Liveness**: "can't reach the kernel" when `state.json`'s `bridge_at` hasn't moved for 60 s while
+  `Sandbox.poll()` says running (background commits happen within ~7 s anyway).
+- **Adapter and fake**: no new SDK surface (read, listdir, upload, create, poll, terminate, and stdin write:
+  `Sandbox.stdin` added to `USES`). `FakeModal` gains stdin to the main process, commit semantics for
+  `sessions/` (already planned for M9c), and injected loss of a commit.
+- **Runs**: Stop keeps exec-then-terminate (the DNS message added). A graceful Stop for runs over stdin is
+  a possible follow-up, not M9b.
 
-**The spike (reworked; the user runs it).** No measurement uses `exec`; each sandbox does its work in its
-start command, and PaperPath-side checks use the API.
-- A1–A6 (Volumes) and B4 (append + rename) as before, from start commands; plus commit (`sync`) time
-  of a 50 MB outputs folder.
-- S0 (candidate A, V1 CPU sandbox): echo round trips over stdin/stdout ×200 with the other cores busy
-  (p50 / p95 / max, lost, out of order); 1 MB in lines, intact; a 30-minute stream (lines, longest gap);
-  resume with `last_entry_id` after 2 minutes away (nothing missing, nothing repeated); a burst of 6 000
-  lines (rate limits).
-- Q0 (candidate B, and the credential probe for both): from inside a sandbox, with no token: put on a
-  named queue; list queues; open the run's Volume by name; look up a Secret by name; create a sandbox.
-  Records which work.
-- Q1–Q2 (only if Q0's put works): 200 queue round trips; 1 MB in 256 KB chunks with the hand-parsed
-  decode on real items.
-- E0: one `exec` with a 20 s cap, recorded only.
+**Follow-up spike** (the user runs it, ~5 minutes; `scripts/modal_spike.py --follow-up`):
+- F1: a 4 KB `state.json` plus a growing part folder written and committed every second by a sandbox,
+  read from the Mac every second for 3 minutes: write-to-visible latency (p50 / p95 / max), API errors or
+  throttling.
+- F2: a file uploaded from the Mac while the sandbox runs: does the mount show it without `reload()`, and
+  after how long (poll 3 minutes).
+- F3: stdin throughput with 256 KB and 1 MB lines (for Push over stdin).
+- F4: the 100 000-file folder: the actual error of a recursive `listdir`, the count by listing each
+  sub-folder, and the count seen inside the sandbox after the commit.
 
 ## 9b.5 The notebook editor (screen)
 - **Its own full-width route** `/journal/experiments/$id/nb/$path` (the Files card's 340 px pane is too
