@@ -73,7 +73,7 @@ export function QuestionsPage() {
           New question
         </Button>
       </div>
-      {creating && <NewItemForm paths={q.data?.paths ?? []} onDone={() => setCreating(false)} />}
+      {creating && <NewItemForm paths={q.data?.all_paths ?? []} onDone={() => setCreating(false)} />}
       <QueryState pending={q.isPending} error={q.error}>
         <div className="flex flex-col gap-2.5" data-testid="bank-list">
           {items.length ? (

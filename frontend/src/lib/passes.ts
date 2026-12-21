@@ -69,7 +69,10 @@ export interface ResearchItem {
 export interface ItemList {
   items: ResearchItem[];
   counts: Record<"all" | ItemStatus, number>;
+  /** Paths that have items: the filter. */
   paths: { id: string; title: string }[];
+  /** Every live path, newest first: the New question form. */
+  all_paths: { id: string; title: string }[];
 }
 export interface NewItem {
   kind: ItemKind;

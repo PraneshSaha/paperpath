@@ -219,9 +219,17 @@ async def list_items(
         all_items = items_svc.items(c, kind=kind, path_id=path_id, paper_id=paper_id)
         paths = [{"id": r[0], "title": r[1]} for r in c.execute(
             "SELECT DISTINCT pa.id, pa.title FROM research_items i JOIN paths pa ON pa.id = i.path_id ORDER BY pa.title")]  # fmt: skip
+        # every live path, for the New question form: a new item can go to a path with nothing in the bank yet
+        all_paths = [{"id": r[0], "title": r[1]} for r in c.execute(
+            "SELECT id, title FROM paths WHERE archived_at IS NULL AND title IS NOT NULL ORDER BY COALESCE(updated_at, created_at) DESC")]  # fmt: skip
     counts = {s: sum(1 for i in all_items if i["status"] == s) for s in items_svc.STATUSES}
     shown = [i for i in all_items if status is None or i["status"] == status]
-    return {"items": shown, "counts": {"all": len(all_items), **counts}, "paths": paths}
+    return {
+        "items": shown,
+        "counts": {"all": len(all_items), **counts},
+        "paths": paths,
+        "all_paths": all_paths,
+    }
 
 
 class ItemIn(BaseModel):

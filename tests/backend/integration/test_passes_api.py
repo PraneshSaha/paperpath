@@ -207,6 +207,9 @@ def test_the_question_bank(client, ai, settings):
     p = build(client)
     pid = p["id"]
     paper = p["nodes"][0]["paper_id"]
+    empty = client.get("/api/research-items").json()
+    # the New question form offers every live path, even with nothing in the bank yet
+    assert empty["paths"] == [] and pid in {x["id"] for x in empty["all_paths"]}
     r = client.post(
         "/api/research-items",
         json={
