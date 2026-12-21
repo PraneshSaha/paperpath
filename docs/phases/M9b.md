@@ -345,6 +345,30 @@ output and state come back as files on the Volume, read through the Volume API. 
   that mount only; spike F8 checks a Volume can be mounted twice and whether `sync` of one mount waits on
   dirty data in the other. If not, the liveness window grows while a commit is in flight.
 
+**Follow-up results** (2026-12-21, the user's live run, `modal-spike-20261221-200257-follow-up.json`, ≤ $0.41):
+- **Latency** (F1a): stdin request → state + part committed in the sandbox → readable on the Mac: p50 7.7 s,
+  p95 11.3 s, max 13 s, none missed. F1b (30 min, commit a second): no API errors or throttling, every
+  state's part readable, but each Mac-side Volume `read` takes ~3 s on this link (262 loop turns in 30 min),
+  so state age on first sight p50 6.1 s, p95 9.1 s. **Output on Modal arrives in ~6–12 s steps** here.
+  Next: change detection by a single non-recursive `listdir` (one RPC) instead of reads, reads in parallel;
+  measured in M9b-3's live smoke.
+- **Push** (F2): an upload from the Mac never appeared in the running sandbox's mount (no `reload()`
+  without an identity) → Push files goes over stdin: 248 KB/s with 256 KB lines, intact (F3); cap 5 MB.
+- **stdin handles** (F5): a write through a fresh `from_id` handle (index back at 1) was **silently
+  dropped**; the create handle kept working; a gap of 5 in the index was accepted. → persist the next
+  index, and after a PaperPath restart set the writer's index to the persisted value + 1 000 (gaps are fine,
+  repeats are lost).
+- **Early write** (F7): a write right after `create` arrived (the agent was up after 1.7 s).
+- **V1/V2 listing** (F6): a V2 sandbox is found by tag with `sandbox_v2` off → no dual listing needed.
+- **Two mounts** (F8): refused ("the same Volume cannot be mounted in multiple locations") → session I/O
+  uses its own Volume per install, `paperpath-<install>-sessions`, mounted at `/pp/sess`; `sync /pp/sess`
+  commits only it, never the user's dirty data.
+- **Half-written files** (F9): a 120 MB file written slowly without `sync` was never seen partial on the
+  Mac (parts still use tmp + rename).
+- **100 000 files** (F4, M9c): all there (count inside 100 000; folder by folder 100 / 100 000), but a
+  recursive `listdir` fails with `StreamTerminatedError: Connection lost` every time → every listing walks
+  folder by folder (M9c's `listdir` and the spike's A4 "0" explained).
+
 **Follow-up spike** (the user runs it, ~40 minutes, cents; `scripts/modal_spike.py --follow-up`):
 - F1a: stdin message → state.json + part committed → read from the Mac (latency, 60 times).
 - F1b: 30 minutes of the real call pattern in its own sandbox (commit every second, read state.json every

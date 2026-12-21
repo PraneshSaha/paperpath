@@ -176,8 +176,11 @@ Volume file-count limit.
 - Uncommitted writes **survived** both `terminate` and the sandbox timeout.
 - Sub-path + read-only mounts work: the sandbox saw only its folder; writes refused with EROFS (30).
 - Append + atomic rename read from the Mac: never torn, the log never shrank.
-- 100,000 files written in 44.6 s, but the Mac's recursive `listdir` reported **0** after 31.8 s (the
-  spike's counter swallows errors): open, needs a follow-up before the per-volume file cap is trusted.
+- 100,000 files written in 44.6 s. The follow-up (F4) found them all, but a **recursive `listdir` of
+  that many fails** (`StreamTerminatedError: Connection lost`) every time; listing folder by folder works.
+  → `ModalClient.listdir` walks folders non-recursively (the adapter passes `recursive=True` today).
+- A file uploaded from the Mac never appears in a running sandbox's mount (no `reload()` inside: sandboxes
+  have no Modal identity), so a volume must be uploaded before the sandbox starts (as planned).
 - Transfer over the user's link: download 2.6 MB/s (3 GB in 20 min), upload 3.0 MB/s. Estimates must use
   measured rates (as RunPod's `upload_bps`) and warn on large pulls.
 - Cost of the whole spike: ≤ $0.45.
