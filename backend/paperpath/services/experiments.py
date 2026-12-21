@@ -23,7 +23,7 @@ from typing import Any
 from paperpath.runners import base, envs
 
 STATUSES = ("planned", "running", "done", "dropped")
-KINDS = ("note", "run", "session")
+KINDS = ("note", "run", "session", "finding")  # findings live in their own table, merged into the timeline
 EDITABLE = (".py", ".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".cfg", ".sh", ".csv")
 MAX_FILE = 1_000_000
 MAX_SNAPSHOT = 50 * 1024 * 1024
@@ -98,16 +98,13 @@ def create(
     title: str,
     hypothesis: str = "",
     paper_ids: list[int] | None = None,
-    item_id: str | None = None,
+    item_ids: list[str] | None = None,
 ) -> str:
-    """A new experiment and its folder; from an idea, the idea moves open → exploring and is linked."""
+    """A new experiment and its folder, testing the given questions (M11)."""
     eid = _id("exp")
     title = _title(title)
     hyp = (hypothesis or "").strip()[:4000]
-    if item_id is not None:
-        it = c.execute("SELECT status FROM research_items WHERE id = ?", (item_id,)).fetchone()
-        if it is None:
-            raise ExperimentError("That idea doesn't exist.", 404)
+    ids = _check_items(c, item_ids or [])
     now = _now()
     c.execute(
         "INSERT INTO experiments(id, title, hypothesis, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
@@ -117,15 +114,11 @@ def create(
         if c.execute("SELECT 1 FROM papers WHERE id = ?", (pid,)).fetchone() is None:
             raise ExperimentError("One of those papers doesn't exist.", 404)
         c.execute("INSERT INTO experiment_papers(experiment_id, paper_id) VALUES (?,?)", (eid, pid))
-    if item_id is not None:
-        c.execute("INSERT INTO experiment_items(experiment_id, item_id) VALUES (?,?)", (eid, item_id))
-        c.execute(
-            "UPDATE research_items SET status = 'exploring', updated_at = ? WHERE id = ? AND status = 'open'",
-            (now, item_id),
-        )
+    if ids:
+        _link(c, eid, ids, now)
         from paperpath.services import research
 
-        research.tick(c, "next", source="experiment", label=f"Experiment from an idea: {research.short(title)}",
+        research.tick(c, "next", source="experiment", label=f"Experiment testing your questions: {research.short(title)}",
                       link={"to": "experiment", "id": eid})  # fmt: skip
     d = folder(home, eid)
     d.mkdir(parents=True, exist_ok=False)
@@ -134,6 +127,76 @@ def create(
     )
     (d / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8")
     return eid
+
+
+MAX_ITEMS = 20
+
+
+def _check_items(c: sqlite3.Connection, item_ids: list[str]) -> list[str]:
+    """Every id exists (checked before anything is written), at most MAX_ITEMS, deduplicated."""
+    ids = list(dict.fromkeys(item_ids))
+    if len(ids) > MAX_ITEMS:
+        raise ExperimentError(f"Test at most {MAX_ITEMS} questions at once.")
+    for iid in ids:
+        if c.execute("SELECT 1 FROM research_items WHERE id = ?", (iid,)).fetchone() is None:
+            raise ExperimentError("One of those questions doesn't exist.", 404)
+    return ids
+
+
+def _link(c: sqlite3.Connection, eid: str, ids: list[str], now: str) -> None:
+    for iid in ids:
+        c.execute(
+            "INSERT OR IGNORE INTO experiment_items(experiment_id, item_id, added_at) VALUES (?,?,?)",
+            (eid, iid, now),
+        )
+        c.execute("UPDATE research_items SET updated_at = ? WHERE id = ?", (now, iid))
+
+
+def link_items(c: sqlite3.Connection, eid: str, item_ids: list[str]) -> None:
+    """Put more questions under test (idempotent: ones already linked keep their place)."""
+    _row(c, eid)
+    ids = _check_items(c, item_ids)
+    if not ids:
+        raise ExperimentError("Pick a question.")
+    _link(c, eid, ids, _now())
+
+
+def unlink_item(c: sqlite3.Connection, eid: str, item_id: str) -> None:
+    """Stop testing a question here; its findings stay with the question."""
+    _row(c, eid)
+    c.execute("DELETE FROM experiment_items WHERE experiment_id = ? AND item_id = ?", (eid, item_id))
+    c.execute("UPDATE research_items SET updated_at = ? WHERE id = ?", (_now(), item_id))
+
+
+def prefill(c: sqlite3.Connection, item_ids: list[str]) -> dict[str, Any]:
+    """What "Test in an experiment" fills in: a title, the questions, their papers, and the experiments
+    already testing any of them (shown, never blocking)."""
+    ids = _check_items(c, item_ids)
+    if not ids:
+        raise ExperimentError("Pick a question.")
+    from paperpath.services import research_items
+
+    its = research_items.items(c, item_ids=ids)
+    its.sort(key=lambda i: ids.index(i["id"]))
+    marks = ",".join("?" * len(ids))
+    papers = [
+        {"id": p[0], "title": p[1], "year": p[2]}
+        for p in c.execute(
+            f"SELECT p.id, p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id WHERE x.item_id IN ({marks}) "
+            f"UNION SELECT p.id, p.title, p.year FROM research_items i JOIN papers p ON p.id = i.source_paper_id WHERE i.id IN ({marks}) "
+            "ORDER BY 3, 2",
+            (*ids, *ids),
+        )
+    ]
+    existing = [
+        {"id": r[0], "title": r[1], "status": r[2]}
+        for r in c.execute(
+            f"SELECT DISTINCT e.id, e.title, e.status FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
+            f"WHERE x.item_id IN ({marks}) AND e.deleted_at IS NULL ORDER BY e.created_at DESC",
+            ids,
+        )
+    ]
+    return {"items": its, "title": short_title(its[0]["text"]), "papers": papers, "existing": existing}
 
 
 def _row(c: sqlite3.Connection, eid: str) -> Any:
@@ -157,14 +220,9 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
             (eid,),
         )
     ]
-    items = [
-        {"id": i[0], "kind": i[1], "text": i[2], "status": i[3]}
-        for i in c.execute(
-            "SELECT i.id, i.kind, i.text, i.status FROM experiment_items x JOIN research_items i ON i.id = x.item_id "
-            "WHERE x.experiment_id = ?",
-            (eid,),
-        )
-    ]
+    from paperpath.services import research_items
+
+    items = research_items.items(c, experiment_id=eid)  # the questions under test, in the order added
     live = c.execute(
         "SELECT id FROM impl_runs WHERE experiment_id = ? AND status IN ('queued','provisioning','running') LIMIT 1",
         (eid,),
@@ -554,10 +612,27 @@ def entries(
     paper_id: int | None = None,
     since: str | None = None,
     until: str | None = None,
+    item_id: str | None = None,
     limit: int = 200,
 ) -> list[dict[str, Any]]:
-    """Newest first; run facts read live. Entries of removed experiments are hidden. `since` / `until` are
-    ISO dates, both inclusive (a journal range, M10)."""
+    """Newest first; run facts read live. Entries of removed experiments are hidden; findings are merged in
+    (kind 'finding', with `finding`) and stay even when their experiment is removed (M11). `since` / `until`
+    are ISO dates, both inclusive (a journal range, M10). By question (`item_id`): its findings only."""
+    if kind is not None and kind not in KINDS:
+        raise ExperimentError("Show notes, runs, notebook sessions or findings.")
+    from paperpath.services import findings as fsvc
+
+    found: list[dict[str, Any]] = []
+    if kind in (None, "finding"):
+        found = [
+            {"id": f["id"], "kind": "finding", "body": f["body"], "created_at": f["created_at"],
+             "updated_at": f["updated_at"], "experiment": f["experiment"], "paper": f["paper"], "run": None,
+             "discussion_id": None, "source": None, "session": None, "finding": f}
+            for f in fsvc.listing(c, experiment_id=experiment_id, item_id=item_id, paper_id=paper_id,
+                                  since=since, until=until, limit=limit)
+        ]  # fmt: skip
+    if kind == "finding" or item_id is not None:
+        return found
     where = ["(e.id IS NULL OR e.deleted_at IS NULL)"]
     args: list[Any] = []
     if since:
@@ -570,8 +645,6 @@ def entries(
         where.append("j.experiment_id = ?")
         args.append(experiment_id)
     if kind:
-        if kind not in KINDS:
-            raise ExperimentError("Show notes, runs or notebook sessions.")
         where.append("j.kind = ?")
         args.append(kind)
     if paper_id is not None:
@@ -605,8 +678,11 @@ def entries(
                     "discussion_id": r[18], "source": json.loads(r[19]) if r[19] else None,
                     "session": {"id": r[20], "notebook": r[21], "started_at": r[22], "ended_at": r[23],
                                 "end_reason": r[24], "runner_kind": r[25], "cost": r[26], "cells": r[27],
-                                "errors": r[28]} if r[20] else None})  # fmt: skip
-    return out
+                                "errors": r[28]} if r[20] else None, "finding": None})  # fmt: skip
+    if not found:
+        return out
+    merged = sorted(out + found, key=lambda x: x["created_at"], reverse=True)
+    return merged[: max(1, min(1000, limit))]
 
 
 def runs(c: sqlite3.Connection, eid: str) -> list[dict[str, Any]]:
@@ -642,8 +718,11 @@ def export_md(c: sqlite3.Connection, home: Path, eid: str) -> str:
             + "; ".join(f"{p['title']} ({p['year']})" if p["year"] else p["title"] for p in e["papers"]),
             "",
         ]
-    for it in e["items"]:
-        lines += [f"> From the idea: {it['text']}", ""]
+    if e["items"]:
+        lines += ["## Questions under test", ""]
+        for it in e["items"]:
+            lines += [f"- {it['text']} ({it['stage']})"]
+        lines += [""]
     lines += ["## Journal", ""]
     for x in reversed(entries(c, home, experiment_id=eid, limit=1000)):
         when = x["created_at"][:16].replace("T", " ")
@@ -657,6 +736,12 @@ def export_md(c: sqlite3.Connection, home: Path, eid: str) -> str:
             lines += [f"### {when} · run {r['id']} ({', '.join(facts)})", ""]
             if r["log_tail"]:
                 lines += ["```", *r["log_tail"], "```", ""]
+        elif x["kind"] == "finding":
+            f = x["finding"]
+            answers = ", answers it" if f["answers"] else ""
+            lines += [f"### {when} · finding: {f['verdict']}{answers}", "", f"> {f['item']['text']}", ""]
+            if f["metrics"]:
+                lines += ["Cites: " + ", ".join(f"{k} = {v}" for k, v in f["metrics"].items()), ""]
         elif x["source"]:
             src = x["source"]
             who = f"from {src.get('agent')}" if src.get("agent") else "summary"

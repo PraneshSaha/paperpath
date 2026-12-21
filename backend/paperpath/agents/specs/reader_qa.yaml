@@ -78,7 +78,7 @@ capabilities:
   - UntrustedContent
 metadata:
   paperpath:
-    version: 7
+    version: 8
     role: reader_qa
     deps: ReaderQADeps
     output: text

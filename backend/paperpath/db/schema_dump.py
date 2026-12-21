@@ -78,6 +78,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "volume_attachments",
         "volume_caches",
         "experiment_volumes",
+        "findings",
     ),
     "10_agents": (
         "agents",

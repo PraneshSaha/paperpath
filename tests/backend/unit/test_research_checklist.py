@@ -149,7 +149,7 @@ def test_an_experiment_from_an_idea_is_the_next_step(c, tmp_path):
     prefs.put_pref(c, "research_checklist", False)
     iid = items.create(c, kind="experiment", text="3×3 grid")
     prefs.put_pref(c, "research_checklist", True)
-    ex.create(c, tmp_path, title="3×3 grid", item_id=iid)
+    ex.create(c, tmp_path, title="3×3 grid", item_ids=[iid])
     assert ticked(c) == {"next": "experiment"}
 
 

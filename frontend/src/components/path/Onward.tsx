@@ -170,7 +170,7 @@ function ExtendQuestionBody({ itemId, onClose }: { itemId: string; onClose: () =
 export function TowardQuestionDrawer({ p, open, onOpenChange }: { p: Path; open: boolean; onOpenChange: (v: boolean) => void }) {
   const [item, setItem] = useState<string | null>(null);
   const q = useQuery({ queryKey: ["bank", "path", p.id], queryFn: () => bank.list({ path_id: p.id }), enabled: open });
-  const items = (q.data?.items ?? []).filter((i) => (i.status === "open" || i.status === "exploring") && !i.child);
+  const items = (q.data?.items ?? []).filter((i) => i.stage !== "answered" && i.stage !== "dropped" && !i.child);
   return (
     <>
       <Drawer open={open && item === null} onOpenChange={onOpenChange} title="Toward one of your questions" description="Open questions and experiment ideas from this path. Pick one to build the next path toward it.">

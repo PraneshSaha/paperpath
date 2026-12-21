@@ -59,24 +59,24 @@ S)  # a finalised path whose papers can be linked, and an experiment idea from i
   shcheck S1 "setup: an active path, an experiment idea linked to one of its papers, a question" $([ "$n" = 2 ] && echo 1 || echo 0) "A=$A paper=$P"
   ;;
 
-Q)  # Questions → Start experiment → the experiment page; the idea is exploring and links to it
+Q)  # Questions → Start experiment → the experiment page; the idea is under test there and links to it
   go /questions; sleep 2
   check Q1 "every idea and question offers Start experiment (enabled)" '
     await waitFor(()=>qa("[data-testid=item-start]").length===2); return [qa("[data-testid=item-start]").every(b=>!b.disabled), qa("[data-testid=item-start]").length+" buttons"];'
   js 'const i=qa("[data-testid=bank-item]").find(x=>/RoIAlign/.test(x.innerText)); i.querySelector("[data-testid=item-start]").click(); return "ok";' >/dev/null; sleep 2
-  check Q2 "the drawer is filled from the idea: a short title, the text as hypothesis, its paper ticked; the idea will move to exploring" '
+  check Q2 "the drawer is filled from the idea: a short title, the idea shown (not copied into the hypothesis), its paper ticked" '
     await waitFor(()=>q("[data-testid=start-experiment]")); const t=q("#exp-title").value, h=q("#exp-hyp").value;
-    return [t==="Swap RoI pooling for RoIAlign and compare box accuracy" && /3 seeds/.test(h) && qa("[data-testid=start-experiment] input[type=checkbox]:checked").length===1 && /open.*exploring/.test(txt("[data-testid=start-experiment]")), t];'
+    return [t==="Swap RoI pooling for RoIAlign and compare box accuracy" && h==="" && /3 seeds/.test(txt("[role=dialog]")) && qa("[data-testid=start-experiment] input[type=checkbox]:checked").length===1 && /under test/.test(txt("[data-testid=start-experiment]")), t];'
   shot Q2-start
   click '[data-testid=create-experiment]'; sleep 0.8
   made_toast=$(js 'return toastTxt();')
-  check Q3 "Create opens the experiment page; the toast says the idea is exploring" '
-    await waitFor(()=>/\/journal\/exp-/.test(location.pathname) && q("[data-testid=experiment-files]")); return [/exploring/.test('"'$made_toast'"') && /RoIAlign/.test(txt("h1")), location.pathname+" · "+'"'$made_toast'"'];'
+  check Q3 "Create opens the experiment page; the toast says the idea is under test" '
+    await waitFor(()=>/\/journal\/exp-/.test(location.pathname) && q("[data-testid=experiment-files]")); return [/under test/.test('"'$made_toast'"') && /RoIAlign/.test(txt("h1")), location.pathname+" · "+'"'$made_toast'"'];'
   shot Q3-experiment
   go /questions; sleep 2
-  check Q4 "Questions: the idea is exploring and shows Experiment: <title>; the question still offers Start experiment" '
+  check Q4 "Questions: the idea shows Experiment: <title>, is under Testing, and can still be tested again" '
     await waitFor(()=>q("[data-testid=item-experiment]")); const i=q("[data-testid=item-experiment]").closest("[data-testid=bank-item]");
-    return [i.querySelector("[data-testid=item-status]").value==="exploring" && qa("[data-testid=item-start]").length===1, norm(q("[data-testid=item-experiment]").innerText)];'
+    return [i.querySelector("[data-testid=item-status]").value==="open" && /Testing 1/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=item-start]").length===2, norm(q("[data-testid=item-experiment]").innerText)];'
   ;;
 
 X)  # the experiment page: files, the editor saving to disk, dropped requirement lines, env install, a run, its entry

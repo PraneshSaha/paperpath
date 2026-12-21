@@ -17,26 +17,27 @@ import { ErrorText, Field } from "../../components/ui/field";
 import { Page } from "../../components/ui/page";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
-import { bank, type ItemKind, type ItemList, type ItemStatus, type ResearchItem } from "../../lib/passes";
+import { bank, type ItemKind, type ItemList, type ItemStage, type ItemStatus, type ResearchItem } from "../../lib/passes";
 
-const STATUSES: ItemStatus[] = ["open", "exploring", "answered", "dropped"];
+const STAGES: ItemStage[] = ["open", "exploring", "testing", "answered", "dropped"];
+const STATUSES: ItemStatus[] = ["open", "answered", "dropped"];
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const short = (t: string) => t.split(":")[0];
 
 export function QuestionsPage() {
   const talks = useDiscussions({ kind: "question" }).data?.discussions ?? [];
-  const [status, setStatus] = useState<"all" | ItemStatus>("all");
+  const [stage, setStage] = useState<"all" | ItemStage>("all");
   const [kind, setKind] = useState<"all" | ItemKind>("all");
   const [pathId, setPathId] = useState("");
   const [creating, setCreating] = useState(false);
   const [extending, setExtending] = useState<string | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
-  // counts come from the unfiltered-by-status list so every segment shows its number
+  // counts come from the unfiltered-by-stage list so every segment shows its number
   const q = useQuery({
     queryKey: ["bank", kind, pathId],
     queryFn: () => bank.list({ kind: kind === "all" ? undefined : kind, path_id: pathId || undefined }),
   });
-  const items = (q.data?.items ?? []).filter((i) => status === "all" || i.status === status);
+  const items = (q.data?.items ?? []).filter((i) => stage === "all" || i.stage === stage);
   return (
     <Page
       title="Questions"
@@ -45,10 +46,10 @@ export function QuestionsPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
-            label="Status"
-            value={status}
-            onChange={setStatus}
-            options={(["all", ...STATUSES] as const).map((s) => ({ value: s, label: `${cap(s)} ${q.data?.counts[s] ?? 0}` }))}
+            label="Stage"
+            value={stage}
+            onChange={setStage}
+            options={(["all", ...STAGES] as const).map((s) => ({ value: s, label: `${cap(s)} ${q.data?.counts[s] ?? 0}` }))}
           />
           <Segmented
             label="Kind"
@@ -220,18 +221,17 @@ function ItemCard({ item, talks, onExtend, onStart }: { item: ResearchItem; talk
             Extend path from this
           </Button>
         )}
-        {item.experiment ? (
-          <span className="flex min-w-0 max-w-[320px] items-baseline gap-1 text-[13px] text-muted" data-testid="item-experiment" title={item.experiment.title}>
+        {item.experiments.map((e) => (
+          <span key={e.id} className="flex min-w-0 max-w-[320px] items-baseline gap-1 text-[13px] text-muted" data-testid="item-experiment" title={e.title}>
             <span className="shrink-0">Experiment:</span>
-            <Link to="/journal/$expId" params={{ expId: item.experiment.id }} className="truncate text-accent hover:underline">
-              {item.experiment.title}
+            <Link to="/journal/$expId" params={{ expId: e.id }} className="truncate text-accent hover:underline">
+              {e.title}
             </Link>
           </span>
-        ) : (
-          <Button size="sm" onClick={onStart} data-testid="item-start">
-            Start experiment
-          </Button>
-        )}
+        ))}
+        <Button size="sm" onClick={onStart} data-testid="item-start">
+          Start experiment
+        </Button>
         <Button size="sm" onClick={() => setDiscuss(true)} data-testid="item-discuss">
           Discuss…
         </Button>

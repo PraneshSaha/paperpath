@@ -39,43 +39,46 @@ export function StartExperimentDrawer({
 }
 
 function FromIdea({ itemId, onClose }: { itemId: string; onClose: () => void }) {
-  const pre = useQuery({ queryKey: ["journal", "from-item", itemId], queryFn: () => journal.fromItem(itemId) });
+  const pre = useQuery({ queryKey: ["journal", "prefill", itemId], queryFn: () => journal.prefill([itemId]) });
   const d = pre.data;
   return (
     <QueryState pending={pre.isPending} error={pre.error}>
-      {d &&
-        (d.existing ? (
-          <Callout tone="info">
-            There's already an experiment for this idea:{" "}
-            <Link to="/journal/$expId" params={{ expId: d.existing.id }} className="text-accent hover:underline" onClick={onClose}>
-              {d.existing.title}
-            </Link>
-            .
-          </Callout>
-        ) : (
-          <>
-            <p className="quote-line m-0">{d.item.text}</p>
-            <ExperimentForm onClose={onClose} itemId={itemId} title={d.title} hypothesis={d.hypothesis} papers={d.papers} opensIdea={d.item.status === "open"} />
-          </>
-        ))}
+      {d && (
+        <>
+          <p className="quote-line m-0">{d.items[0]?.text}</p>
+          {d.existing.length > 0 && (
+            <Callout tone="info">
+              Also tested in{" "}
+              {d.existing.map((e, i) => (
+                <span key={e.id}>
+                  {i > 0 && ", "}
+                  <Link to="/journal/$expId" params={{ expId: e.id }} className="text-accent hover:underline" onClick={onClose}>
+                    {e.title}
+                  </Link>
+                </span>
+              ))}
+              . A question can have several tests.
+            </Callout>
+          )}
+          <ExperimentForm onClose={onClose} itemIds={[itemId]} title={d.title} papers={d.papers} />
+        </>
+      )}
     </QueryState>
   );
 }
 
 function ExperimentForm({
   onClose,
-  itemId,
+  itemIds,
   title: t0 = "",
   hypothesis: h0 = "",
   papers: p0 = [],
-  opensIdea,
 }: {
   onClose: () => void;
-  itemId?: string;
+  itemIds?: string[];
   title?: string;
   hypothesis?: string;
   papers?: PaperBrief[];
-  opensIdea?: boolean;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -95,7 +98,7 @@ function ExperimentForm({
   const [machines, setMachines] = useState<Partial<Record<"modal" | "runpod", Machine>>>({});
   const create = useMutation({
     mutationFn: async () => {
-      const r = await journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_id: itemId });
+      const r = await journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_ids: itemIds });
       if (runner && runner.id !== dflt?.id) await journal.update(r.id, { runner_id: runner.id });
       if (paid && machines[paid]) await journal.setMachine(r.id, paid, machines[paid] ?? null);
       return r;
@@ -104,7 +107,7 @@ function ExperimentForm({
       void qc.invalidateQueries({ queryKey: ["journal"] });
       void qc.invalidateQueries({ queryKey: ["bank"] });
       onClose();
-      toast(opensIdea ? "Experiment created · the idea is now exploring" : "Experiment created");
+      toast(itemIds?.length ? "Experiment created · the idea is under test" : "Experiment created");
       void navigate({ to: "/journal/$expId", params: { expId: r.id } });
     },
   });
@@ -167,12 +170,7 @@ function ExperimentForm({
       )}
       <Callout tone="info">
         A folder is made for it with <code>main.py</code> and <code>requirements.txt</code>, under <code>~/.paperpath/experiments/</code>.
-        {opensIdea && (
-          <>
-            {" "}
-            The idea moves from <b>open</b> to <b>exploring</b>.
-          </>
-        )}
+        {itemIds?.length ? " The idea shows on it as under test." : null}
       </Callout>
       <Toolbar end>
         <Button variant="ghost" onClick={onClose}>

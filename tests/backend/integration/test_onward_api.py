@@ -82,9 +82,10 @@ def test_a_question_becomes_a_path_that_never_repeats_what_youve_read(client, ai
     assert child["parent"]["id"] == parent["id"] and child["extension_kind"] == "question"
     assert child["question"]["id"] == item and len(child["options"]["topic"]) <= 500
 
-    # the question is linked and exploring; a second path for it is refused with the first one's name
+    # the question is linked and its stage is exploring (derived; the stored mark stays open); a second path
+    # for it is refused with the first one's name
     it = next(i for i in client.get("/api/research-items").json()["items"] if i["id"] == item)
-    assert it["status"] == "exploring"
+    assert it["stage"] == "exploring" and it["status"] == "open"
     again = client.post(f"/api/research-items/{item}/extend", json={"path_id": parent["id"], "known_ids": []})
     assert again.status_code == 409 and child["title"] in again.json()["detail"]
 

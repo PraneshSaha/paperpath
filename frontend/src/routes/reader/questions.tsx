@@ -161,7 +161,7 @@ export function QuestionsTab({ paperId, pathId, page }: { paperId: number; pathI
                 <span className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
                   <Pill tone={i.kind === "experiment" ? "warn" : "acc"}>{i.kind === "experiment" ? "experiment idea" : "question"}</Pill>
                   <span>
-                    {i.status} · {dayLabel(i.created_at)}
+                    {i.stage} · {dayLabel(i.created_at)}
                   </span>
                   {i.source?.label && <span>· {i.source.label}</span>}
                 </span>

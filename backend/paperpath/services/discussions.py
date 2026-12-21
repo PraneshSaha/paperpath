@@ -457,16 +457,12 @@ def context(c: sqlite3.Connection, home: Path, did: str) -> str:
                 f"Papers:\n{papers}\n\nRecent journal, runs included (oldest first):\n"
                 + ("\n".join(_entry_line(x) for x in reversed(es)) or "(nothing yet)"))  # fmt: skip
     elif d["kind"] == "question":
-        r = c.execute(
-            "SELECT i.id, i.kind, i.text, i.status, i.notes, i.source_quote, p.title FROM research_items i "
-            "LEFT JOIN paths p ON p.id = i.path_id WHERE i.id = ?",
-            (d["item_id"],),
-        ).fetchone()
-        if r is None:
+        from paperpath.services import research_items
+
+        found = research_items.items(c, item_ids=[d["item_id"]]) if d["item_id"] else []
+        if not found:
             return f"The question this discussion was about has been removed.\nPapers:\n{papers}"
-        text = (f"{'Question' if r[1] == 'question' else 'Experiment idea'} {r[0]} ({r[3]}): {r[2]}\n"
-                + (f"Quote it came from: “{r[5]}”\n" if r[5] else "") + (f"Notes: {r[4]}\n" if r[4] else "")
-                + (f"From the reading path: {r[6]}\n" if r[6] else "") + f"Papers:\n{papers}")  # fmt: skip
+        text = f"{research_items.describe(found[0])}\nPapers:\n{papers}"
     else:
         es = ex.entries(c, home, since=d["range_from"], until=d["range_to"], limit=200)
         text = (f"The learner's journal from {d['range_from']} to {d['range_to']} (oldest first):\n"

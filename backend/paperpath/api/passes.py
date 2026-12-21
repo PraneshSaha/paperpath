@@ -210,7 +210,7 @@ async def notes_md(paper_id: int, rt: RT) -> Response:
 @router.get("/research-items")
 async def list_items(
     rt: RT,
-    status: Literal["open", "exploring", "answered", "dropped"] | None = None,
+    stage: Literal["open", "exploring", "testing", "answered", "dropped"] | None = None,
     kind: Literal["question", "experiment"] | None = None,
     path_id: str | None = None,
     paper_id: int | None = None,
@@ -222,8 +222,8 @@ async def list_items(
         # every live path, for the New question form: a new item can go to a path with nothing in the bank yet
         all_paths = [{"id": r[0], "title": r[1]} for r in c.execute(
             "SELECT id, title FROM paths WHERE archived_at IS NULL AND title IS NOT NULL ORDER BY COALESCE(updated_at, created_at) DESC")]  # fmt: skip
-    counts = {s: sum(1 for i in all_items if i["status"] == s) for s in items_svc.STATUSES}
-    shown = [i for i in all_items if status is None or i["status"] == status]
+    counts = {s: sum(1 for i in all_items if i["stage"] == s) for s in items_svc.STAGES}
+    shown = [i for i in all_items if stage is None or i["stage"] == stage]
     return {
         "items": shown,
         "counts": {"all": len(all_items), **counts},
@@ -252,9 +252,15 @@ async def create_item(body: ItemIn, rt: RT) -> dict[str, Any]:
 
 class ItemPatch(BaseModel):
     text: str | None = Field(default=None, max_length=items_svc.MAX_TEXT)
-    status: Literal["open", "exploring", "answered", "dropped"] | None = None
+    status: Literal["open", "answered", "dropped"] | None = None  # the learner's mark; the stage is derived
     kind: Literal["question", "experiment"] | None = None
     notes: str | None = Field(default=None, max_length=20_000)
+
+
+@router.get("/research-items/{item_id}")
+async def get_item(item_id: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        return items_svc.item(c, item_id)
 
 
 @router.patch("/research-items/{item_id}")

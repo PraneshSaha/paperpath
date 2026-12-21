@@ -158,12 +158,12 @@ Q)  # the question bank
   js 'btnByText("Experiment idea").click(); return "ok";' >/dev/null; sleep 0.4
   js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 1.5
   check Q2 "New question adds an experiment idea; the counts follow" '
-    await waitFor(()=>qa("[data-testid=bank-item]").length===2); return [/All 2/.test(txt("[role=group][aria-label=Status]")) && qa("[data-testid=bank-item]").some(x=>/experiment idea/.test(x.innerText)), txt("[role=group][aria-label=Status]")];'
-  js 'const s=q("[data-testid=item-status]"); s.value="exploring"; s.dispatchEvent(new Event("change",{bubbles:true})); return "ok";' >/dev/null
+    await waitFor(()=>qa("[data-testid=bank-item]").length===2); return [/All 2/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=bank-item]").some(x=>/experiment idea/.test(x.innerText)), txt("[role=group][aria-label=Stage]")];'
+  js 'const s=q("[data-testid=item-status]"); s.value="answered"; s.dispatchEvent(new Event("change",{bubbles:true})); return "ok";' >/dev/null
   sleep 1.2
-  js 'btnByText("Exploring 1")?.click(); return "ok";' >/dev/null; sleep 1
-  check Q3 "changing a status moves the item; the Exploring filter shows just it" '
-    return [qa("[data-testid=bank-item]").length===1 && /Exploring 1/.test(txt("[role=group][aria-label=Status]")), txt("[role=group][aria-label=Status]")];'
+  js 'btnByText("Answered 1")?.click(); return "ok";' >/dev/null; sleep 1
+  check Q3 "marking one answered moves it; the Answered filter shows just it" '
+    return [qa("[data-testid=bank-item]").length===1 && /Answered 1/.test(txt("[role=group][aria-label=Stage]")), txt("[role=group][aria-label=Stage]")];'
   js 'btnByText("Experiment ideas").click(); btnByText("All 2")?.click(); return "ok";' >/dev/null; sleep 1
   check Q4 "the kind filter shows only experiment ideas" '
     const it=qa("[data-testid=bank-item]"); return [it.length===1 && /experiment idea/.test(it[0].innerText), it.length+" shown"];'

@@ -48,12 +48,33 @@ export interface Comparison {
 }
 
 export type ItemKind = "question" | "experiment";
-export type ItemStatus = "open" | "exploring" | "answered" | "dropped";
+/** The learner's own mark (M11). */
+export type ItemStatus = "open" | "answered" | "dropped";
+/** Where an item stands, derived from its mark, findings, experiments and path (M11 §11.2). */
+export type ItemStage = "open" | "exploring" | "testing" | "answered" | "dropped";
+export type Verdict = "supported" | "refuted" | "mixed" | "inconclusive";
+export interface Finding {
+  id: string;
+  item: { id: string; text: string };
+  verdict: Verdict;
+  answers: boolean;
+  body: string;
+  experiment: { id: string; title: string; removed: boolean } | null;
+  run_id: string | null;
+  session_id: string | null;
+  paper: { id: number; title: string } | null;
+  metrics: Record<string, number> | null;
+  /** an unedited AI draft */
+  drafted: boolean;
+  created_at: string;
+  updated_at: string;
+}
 export interface ResearchItem {
   id: string;
   kind: ItemKind;
   text: string;
   status: ItemStatus;
+  stage: ItemStage;
   notes: string;
   path: { id: string; title: string } | null;
   source: { paper_id: number | null; paper_title: string | null; key: string | null; label: string | null } | null;
@@ -63,12 +84,15 @@ export interface ResearchItem {
   updated_at: string;
   /** M8: the path built toward it. */
   child: { id: string; title: string; status: string } | null;
-  /** M9a: the experiment started from it. */
-  experiment?: { id: string; title: string } | null;
+  /** M11: every experiment testing it, in the order it was put under test. */
+  experiments: { id: string; title: string; status: string }[];
+  /** M11: the learner's findings, oldest first. */
+  findings: Finding[];
+  parent_finding_id: string | null;
 }
 export interface ItemList {
   items: ResearchItem[];
-  counts: Record<"all" | ItemStatus, number>;
+  counts: Record<"all" | ItemStage, number>;
   /** Paths that have items: the filter. */
   paths: { id: string; title: string }[];
   /** Every live path, newest first: the New question form. */
@@ -109,7 +133,7 @@ export const passes = {
 };
 
 export const bank = {
-  list: (f: { status?: ItemStatus; kind?: ItemKind; path_id?: string; paper_id?: number } = {}) => {
+  list: (f: { stage?: ItemStage; kind?: ItemKind; path_id?: string; paper_id?: number } = {}) => {
     const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]));
     return get<ItemList>(`/research-items${q.size ? `?${q}` : ""}`);
   },

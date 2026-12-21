@@ -84,9 +84,9 @@ Q)  # Questions → Extend path from this → the new path never repeats what yo
   check Q6 "Add back puts a read paper on the draft; it leaves the Built-on list" '
     await waitFor(()=>qa("[data-testid=add-back]").length===3); return [/Added back/.test(toastTxt()) && /Built on 3 papers/.test(txt("[data-testid=built-on]")), txt("[data-testid=built-on] b")];'
   go /questions; sleep 2
-  check Q7 "the question is exploring and links to its path; the other still offers Extend" '
+  check Q7 "the question is Exploring and links to its path; the other still offers Extend" '
     await waitFor(()=>q("[data-testid=item-child]")); const i=q("[data-testid=item-child]").closest("[data-testid=bank-item]");
-    return [i.querySelector("[data-testid=item-status]").value==="exploring" && qa("[data-testid=item-extend]").length===1, norm(q("[data-testid=item-child]").innerText)];'
+    return [i.querySelector("[data-testid=item-status]").value==="open" && /Exploring 1/.test(txt("[role=group][aria-label=Stage]")) && qa("[data-testid=item-extend]").length===1, norm(q("[data-testid=item-child]").innerText)];'
   shot Q7-questions
   ;;
 

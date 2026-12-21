@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -43,7 +43,11 @@ class NewExperiment(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     hypothesis: str = Field(default="", max_length=4000)
     paper_ids: list[int] = Field(default_factory=list, max_length=20)
-    item_id: str | None = Field(default=None, max_length=40)
+    item_ids: list[str] = Field(default_factory=list, max_length=svc.MAX_ITEMS)
+
+
+class ItemsIn(BaseModel):
+    item_ids: list[str] = Field(min_length=1, max_length=svc.MAX_ITEMS)
 
 
 @router.get("/experiments")
@@ -52,36 +56,13 @@ async def list_experiments(rt: RT) -> dict[str, Any]:
         return {"experiments": svc.listing(c)}
 
 
-@router.get("/experiments/from-item/{item_id}")
-async def from_item(item_id: str, rt: RT) -> dict[str, Any]:
-    """What "Start experiment" fills in from an idea: a title, the text as hypothesis, its papers."""
-    with rt.db.read() as c:
-        it = c.execute(
-            "SELECT id, kind, text, status FROM research_items WHERE id = ?", (item_id,)
-        ).fetchone()
-        if it is None:
-            raise HTTPException(404, "That idea doesn't exist.")
-        papers = [
-            {"id": p[0], "title": p[1], "year": p[2]}
-            for p in c.execute(
-                "SELECT p.id, p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id "
-                "WHERE x.item_id = ? UNION SELECT p.id, p.title, p.year FROM research_items i JOIN papers p "
-                "ON p.id = i.source_paper_id WHERE i.id = ? ORDER BY 3, 2",
-                (item_id, item_id),
-            )
-        ]
-        existing = c.execute(
-            "SELECT e.id, e.title FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
-            "WHERE x.item_id = ? AND e.deleted_at IS NULL ORDER BY e.created_at DESC LIMIT 1",
-            (item_id,),
-        ).fetchone()
-    return {
-        "item": {"id": it[0], "kind": it[1], "text": it[2], "status": it[3]},
-        "title": svc.short_title(it[2]),
-        "hypothesis": it[2],
-        "papers": papers,
-        "existing": {"id": existing[0], "title": existing[1]} if existing else None,
-    }
+@router.get("/experiments/prefill")
+async def prefill(
+    rt: RT, item_ids: Annotated[list[str], Query(min_length=1, max_length=svc.MAX_ITEMS)]
+) -> dict[str, Any]:
+    """What "Test in an experiment" fills in from the chosen questions."""
+    with _Err(), rt.db.read() as c:
+        return svc.prefill(c, item_ids)
 
 
 @router.post("/experiments")
@@ -89,11 +70,31 @@ async def create(body: NewExperiment, rt: RT) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
             eid = svc.create(c, _home(rt), title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
-                             item_id=body.item_id)  # fmt: skip
+                             item_ids=body.item_ids)  # fmt: skip
     _changed(rt, eid)
-    if body.item_id:
-        rt.bus.publish("passes.changed", item_id=body.item_id)
+    if body.item_ids:
+        rt.bus.publish("passes.changed")  # their stage is now testing
     return {"id": eid}
+
+
+@router.put("/experiments/{eid}/items")
+async def link_items(eid: str, body: ItemsIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.link_items(c, eid, body.item_ids)
+    _changed(rt, eid)
+    rt.bus.publish("passes.changed")
+    return {"ok": True}
+
+
+@router.delete("/experiments/{eid}/items/{item_id}")
+async def unlink_item(eid: str, item_id: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            svc.unlink_item(c, eid, item_id)
+    _changed(rt, eid)
+    rt.bus.publish("passes.changed")
+    return {"ok": True}
 
 
 @router.get("/experiments/{eid}")
@@ -369,6 +370,7 @@ async def journal(
     paper_id: int | None = None,
     since: str | None = None,
     until: str | None = None,
+    item_id: str | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
@@ -381,6 +383,7 @@ async def journal(
                 paper_id=paper_id,
                 since=since,
                 until=until,
+                item_id=item_id,
                 limit=limit,
             )
         }

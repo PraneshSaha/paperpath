@@ -41,19 +41,21 @@ def _idea(world) -> str:
 
 def _new(client, world) -> str:
     item = _idea(world)
-    pre = client.get(f"/api/experiments/from-item/{item}").json()
+    pre = client.get(f"/api/experiments/prefill?item_ids={item}").json()
     assert pre["title"] == "Swap the pooling for a learned one" and pre["papers"][0]["id"] == world["a"]
-    assert pre["existing"] is None
-    r = client.post("/api/experiments", json={"title": pre["title"], "hypothesis": pre["hypothesis"],
-                                               "paper_ids": [p["id"] for p in pre["papers"]], "item_id": item})  # fmt: skip
+    assert pre["existing"] == [] and pre["items"][0]["id"] == item
+    r = client.post("/api/experiments", json={"title": pre["title"], "hypothesis": pre["items"][0]["text"],
+                                               "paper_ids": [p["id"] for p in pre["papers"]], "item_ids": [item]})  # fmt: skip
     assert r.status_code == 200, r.text
     eid = r.json()["id"]
-    # the idea is exploring and points at the experiment
+    # the idea is under test there; its stored status is still the learner's own mark
+    it = client.get(f"/api/research-items/{item}").json()
     assert (
-        world["conn"].execute("SELECT status FROM research_items WHERE id = ?", (item,)).fetchone()[0]
-        == "exploring"
+        it["stage"] == "testing" and it["status"] == "open" and [e["id"] for e in it["experiments"]] == [eid]
     )
-    assert client.get(f"/api/experiments/from-item/{item}").json()["existing"]["id"] == eid
+    assert [e["id"] for e in client.get(f"/api/experiments/prefill?item_ids={item}").json()["existing"]] == [
+        eid
+    ]
     return eid
 
 

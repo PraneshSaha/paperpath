@@ -157,8 +157,7 @@ def extend_from_question(
             (parent["id"], pid),
         )
     c.execute(
-        "UPDATE research_items SET child_path_id = ?, status = CASE WHEN status = 'open' THEN 'exploring' "
-        "ELSE status END, updated_at = ? WHERE id = ?",
+        "UPDATE research_items SET child_path_id = ?, updated_at = ? WHERE id = ?",  # its stage: exploring
         (pid, carry._now(), item_id),
     )
     if it["source_key"] and it["source_key"].startswith("op:"):

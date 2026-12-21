@@ -47,7 +47,8 @@ export interface Experiment {
   timeout_s: number;
   runner_id: string | null;
   papers: PaperBrief[];
-  items: { id: string; kind: string; text: string; status: string }[];
+  /** the questions under test, in the order added (M11) */
+  items: import("./passes").ResearchItem[];
   live_run: string | null;
   /** this experiment's machine per paid provider; a missing one means Compute's defaults (M9a-4) */
   machines: Partial<Record<import("./runners").Provider, import("./runners").Machine>>;
@@ -83,7 +84,7 @@ export interface EntrySession {
 }
 export interface Entry {
   id: string;
-  kind: "note" | "run" | "session";
+  kind: "note" | "run" | "session" | "finding";
   body: string;
   created_at: string;
   updated_at: string;
@@ -92,19 +93,22 @@ export interface Entry {
   run: EntryRun | null;
   /** a notebook kernel session (M9b) */
   session?: EntrySession | null;
+  /** a finding, merged into the timeline (M11) */
+  finding: import("./passes").Finding | null;
 }
-export interface FromItem {
-  item: { id: string; kind: string; text: string; status: string };
+/** What "Test in an experiment" fills in from the chosen questions (M11). */
+export interface Prefill {
+  items: import("./passes").ResearchItem[];
   title: string;
-  hypothesis: string;
   papers: PaperBrief[];
-  existing: { id: string; title: string } | null;
+  /** experiments already testing any of them: shown, never blocking */
+  existing: { id: string; title: string; status: ExperimentStatus }[];
 }
 export interface NewExperiment {
   title: string;
   hypothesis: string;
   paper_ids: number[];
-  item_id?: string;
+  item_ids?: string[];
 }
 export type ExperimentPatch = Partial<Pick<Experiment, "title" | "hypothesis" | "status" | "command" | "timeout_s" | "runner_id">>;
 
@@ -129,7 +133,9 @@ export function slug(s: string): string {
 
 export const journal = {
   experiments: () => get<{ experiments: ExperimentBrief[] }>("/experiments"),
-  fromItem: (itemId: string) => get<FromItem>(`/experiments/from-item/${enc(itemId)}`),
+  prefill: (itemIds: string[]) => get<Prefill>(`/experiments/prefill?${itemIds.map((i) => `item_ids=${enc(i)}`).join("&")}`),
+  linkItems: (id: string, itemIds: string[]) => put<{ ok: boolean }>(`/experiments/${enc(id)}/items`, { item_ids: itemIds }),
+  unlinkItem: (id: string, itemId: string) => del(`/experiments/${enc(id)}/items/${enc(itemId)}`),
   create: (b: NewExperiment) => post<{ id: string }>("/experiments", b),
   get: (id: string) => get<Experiment>(`/experiments/${enc(id)}`),
   update: (id: string, b: ExperimentPatch) => patch<{ ok: boolean }>(`/experiments/${enc(id)}`, b),
@@ -145,7 +151,7 @@ export const journal = {
     put<{ machines: Experiment["machines"] }>(`/experiments/${enc(id)}/machine`, { provider, machine }),
   /** `confirm`: what the paid-run drawer showed (Modal or RunPod); nothing for this Mac or SSH */
   run: (id: string, confirm?: PaidConfirm) => post<{ run_id: string }>(`/experiments/${enc(id)}/run`, confirm ? { confirm } : {}),
-  entries: (f: { experiment_id?: string; kind?: string; paper_id?: number } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
+  entries: (f: { experiment_id?: string; kind?: string; paper_id?: number; item_id?: string } = {}) => get<{ entries: Entry[] }>(`/journal${qs(f)}`),
   addNote: (b: { body: string; experiment_id?: string; paper_id?: number }) => post<{ id: string }>("/journal", b),
   editEntry: (id: string, body: string) => patch<{ ok: boolean }>(`/journal/${enc(id)}`, { body }),
   deleteEntry: (id: string) => del(`/journal/${enc(id)}`),

@@ -403,6 +403,7 @@ class ResearchItems(SQLModel, table=True):
     created_at: str
     updated_at: str
     child_path_id: str | None = Field(default=None)
+    parent_finding_id: str | None = Field(default=None)
 
 
 class ResearchItemPapers(SQLModel, table=True):
@@ -728,6 +729,7 @@ class ExperimentItems(SQLModel, table=True):
     __tablename__ = "experiment_items"
     experiment_id: str = Field(primary_key=True)
     item_id: str = Field(primary_key=True)
+    added_at: str | None = Field(default=None)
 
 
 class JournalEntries(SQLModel, table=True):
@@ -838,6 +840,23 @@ class ExperimentVolumes(SQLModel, table=True):
     experiment_id: str = Field(primary_key=True)
     volume_id: str = Field(primary_key=True)
     mode: str
+
+
+class Findings(SQLModel, table=True):
+    __tablename__ = "findings"
+    id: str = Field(primary_key=True)
+    item_id: str
+    verdict: str
+    answers: int
+    body_md: str
+    experiment_id: str | None = Field(default=None)
+    run_id: str | None = Field(default=None)
+    session_id: str | None = Field(default=None)
+    paper_id: int | None = Field(default=None)
+    metrics_json: str | None = Field(default=None)
+    drafted: int
+    created_at: str
+    updated_at: str
 
 # --- 10_agents ---------------------------------------------------------------------------------
 

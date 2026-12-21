@@ -240,8 +240,11 @@ def test_the_question_bank(client, ai, settings):
     assert [x["id"] for x in by_id[q1]["papers"]] == [paper] and by_id[q1]["path"]["id"] == pid
     assert items["counts"]["all"] == 2 and items["counts"]["open"] == 2
 
-    client.patch(f"/api/research-items/{q2}", json={"status": "exploring"})
-    assert [i["id"] for i in client.get("/api/research-items?status=exploring").json()["items"]] == [q2]
+    client.patch(f"/api/research-items/{q2}", json={"status": "answered"})  # answered by reading: by hand
+    assert [i["id"] for i in client.get("/api/research-items?stage=answered").json()["items"]] == [q2]
+    assert (
+        client.patch(f"/api/research-items/{q2}", json={"status": "exploring"}).status_code == 422
+    )  # derived only
     assert [i["id"] for i in client.get("/api/research-items?kind=question").json()["items"]] == [q1]
     assert [i["id"] for i in client.get(f"/api/research-items?paper_id={paper}").json()["items"]] == [q1]
     assert client.patch(f"/api/research-items/{q2}", json={"status": "maybe"}).status_code == 422

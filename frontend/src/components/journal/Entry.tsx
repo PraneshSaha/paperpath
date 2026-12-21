@@ -29,7 +29,36 @@ const SESSION_END: Record<string, string> = {
   crashed: "kernel stopped unexpectedly",
 };
 
+export const VERDICT_TONE: Record<string, Tone> = { supported: "good", refuted: "bad", mixed: "warn", inconclusive: "neutral" };
+
 export function EntryItem({ e, showExperiment = true }: { e: Entry; showExperiment?: boolean }) {
+  return e.kind === "finding" && e.finding ? <FindingEntry e={e} showExperiment={showExperiment} /> : <RecordEntry e={e} showExperiment={showExperiment} />;
+}
+
+/** A finding in the timeline (M11): read-only here; it's edited on its question. */
+function FindingEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean }) {
+  const f = e.finding!;
+  const at = new Date(e.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return (
+    <article className="journal-entry" data-testid="journal-entry" data-kind="finding">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+        <span className="tabular-nums">{at}</span>
+        <Pill tone={VERDICT_TONE[f.verdict]}>{f.verdict}</Pill>
+        {f.answers && <span>answers it</span>}
+        {showExperiment && f.experiment && (f.experiment.removed ? <span>{f.experiment.title} (removed)</span> : (
+          <Link to="/journal/$expId" params={{ expId: f.experiment.id }} className="text-accent hover:underline">
+            {f.experiment.title}
+          </Link>
+        ))}
+      </div>
+      <p className="m-0 text-[13px] text-muted">On: {f.item.text}</p>
+      <p className="m-0 whitespace-pre-wrap">{f.body}</p>
+      {f.metrics && <p className="m-0 font-mono text-[12px] text-muted">{Object.entries(f.metrics).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>}
+    </article>
+  );
+}
+
+function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean }) {
   const refresh = useRefresh();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(e.body);

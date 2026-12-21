@@ -9,7 +9,6 @@ journal, experiments, runs or the question bank; paper lookups may add paper rec
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -90,7 +89,11 @@ def _entry_line(e: dict[str, Any]) -> str:
     where = (
         f" · experiment {e['experiment']['id']} “{e['experiment']['title']}”" if e.get("experiment") else ""
     )
-    if e["kind"] == "run" and e.get("run"):
+    if e["kind"] == "finding" and e.get("finding"):
+        f = e["finding"]
+        body = (f"finding ({f['verdict']}{', answers it' if f['answers'] else ''}) on the question "
+                f"“{f['item']['text']}”: {f['body']}")  # fmt: skip
+    elif e["kind"] == "run" and e.get("run"):
         r = e["run"]
         facts = ", ".join(x for x in (r["status"], r.get("runner") or "", f"{r['seconds']:.0f} s" if r.get("seconds") else "",
                                       f"${r['cost']:.2f}" if r.get("cost") else "") if x)  # fmt: skip
@@ -167,22 +170,17 @@ def read_experiment_file(ctx: RunContext[Any], experiment_id: str, path: str) ->
 
 
 def question(ctx: RunContext[Any], question_id: str) -> str:
-    """One question or experiment idea from the learner's question bank: text, status, notes, papers."""
+    """One question or experiment idea from the learner's question bank: where it stands, where it came from,
+    the experiments testing it, the learner's findings, and its papers."""
+    from paperpath.services import research_items
+
     rt = rd._rt(ctx)
     with rt.db.read() as c:
-        r = c.execute(
-            "SELECT id, kind, text, status, notes, source_quote FROM research_items WHERE id = ?",
-            (question_id,),
-        ).fetchone()
-        if r is None:
-            raise ModelRetry(f"No question {question_id!r}.")
-        papers = c.execute(
-            "SELECT p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id WHERE x.item_id = ?",
-            (question_id,),
-        ).fetchall()
-    out = {"id": r[0], "kind": r[1], "text": r[2], "status": r[3], "notes": r[4] or "", "quote": r[5] or "",
-           "papers": [f"{t} ({y or '?'})" for t, y in papers]}  # fmt: skip
-    return json.dumps(out, ensure_ascii=False, indent=1)
+        found = research_items.items(c, item_ids=[question_id])
+    if not found:
+        raise ModelRetry(f"No question {question_id!r}.")
+    papers = "; ".join(f"{p['title']} ({p['year'] or '?'})" for p in found[0]["papers"])
+    return research_items.describe(found[0]) + (f"\nPapers: {papers}" if papers else "")
 
 
 # ---- capabilities -------------------------------------------------------------------------------------

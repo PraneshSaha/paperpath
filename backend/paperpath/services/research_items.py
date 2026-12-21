@@ -1,7 +1,11 @@
 """The question bank (docs/phases/M7.md §7.4): questions and experiment ideas, across all paths.
 
 An item comes from a selection in a pass answer (its quote and the answer's key are kept), from a revealed
-open problem, or is typed. M8 extends a path from one; M9a turns one into an experiment.
+open problem, a discussion, the reader, or is typed. M8 extends a path from one; experiments test them (M9a,
+M11: several per experiment, several experiments per item); findings answer them (M11).
+
+The stored `status` is only the learner's own mark (open, answered, dropped). Where an item stands, its
+`stage`, is derived by `stage()` from that mark, its findings, its experiments and its path (M11 §11.2).
 """
 
 from __future__ import annotations
@@ -13,7 +17,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 KINDS = ("question", "experiment")
-STATUSES = ("open", "exploring", "answered", "dropped")
+STATUSES = ("open", "answered", "dropped")
+STAGES = ("open", "exploring", "testing", "answered", "dropped")
 MAX_TEXT = 4000
 
 
@@ -99,7 +104,7 @@ def update(
         sets["text"] = _text(text)
     if status is not None:
         if status not in STATUSES:
-            raise ItemError("Status is open, exploring, answered or dropped.")
+            raise ItemError("Status is open, answered or dropped.")
         sets["status"] = status
     if kind is not None:
         if kind not in KINDS:
@@ -134,19 +139,38 @@ def unlink_paper(c: sqlite3.Connection, item_id: str, paper_id: int) -> None:
     c.execute("DELETE FROM research_item_papers WHERE item_id = ? AND paper_id = ?", (item_id, paper_id))
 
 
+def stage_of(status: str, *, answered: bool, testing: bool, exploring: bool) -> str:
+    """Where an item stands; precedence dropped > answered > testing > exploring > open.
+    answered: marked by hand, or a finding that answers it. testing: an experiment that isn't removed,
+    done or dropped. exploring: a path was extended from it."""
+    if status == "dropped":
+        return "dropped"
+    if status == "answered" or answered:
+        return "answered"
+    if testing:
+        return "testing"
+    if exploring:
+        return "exploring"
+    return "open"
+
+
 def items(
     c: sqlite3.Connection,
     *,
-    status: str | None = None,
+    stage: str | None = None,
     kind: str | None = None,
     path_id: str | None = None,
     paper_id: int | None = None,
+    experiment_id: str | None = None,
+    item_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    """Newest first (by an experiment: in the order put under test), each with its derived `stage`, the
+    experiments testing it and its findings (oldest first)."""
+    from paperpath.services import findings as fsvc
+
     where: list[str] = []
     args: list[Any] = []
-    if status:
-        where.append("i.status = ?")
-        args.append(status)
+    order = "i.updated_at DESC"
     if kind:
         where.append("i.kind = ?")
         args.append(kind)
@@ -158,48 +182,106 @@ def items(
             "EXISTS (SELECT 1 FROM research_item_papers x WHERE x.item_id = i.id AND x.paper_id = ?)"
         )
         args.append(paper_id)
+    if experiment_id is not None:
+        where.append(
+            "EXISTS (SELECT 1 FROM experiment_items x WHERE x.item_id = i.id AND x.experiment_id = ?)"
+        )
+        args.append(experiment_id)
+        order = "(SELECT x.added_at FROM experiment_items x WHERE x.item_id = i.id AND x.experiment_id = ?), i.rowid"
+    if item_ids is not None:
+        where.append(f"i.id IN ({','.join('?' * len(item_ids))})")
+        args += item_ids
     rows = c.execute(
         "SELECT i.id, i.kind, i.text, i.status, i.notes, i.path_id, pa.title, i.source_paper_id, sp.title, i.source_key, "
-        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status FROM research_items i "
+        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status, i.parent_finding_id FROM research_items i "
         "LEFT JOIN paths pa ON pa.id = i.path_id LEFT JOIN papers sp ON sp.id = i.source_paper_id "
         "LEFT JOIN paths ch ON ch.id = i.child_path_id"
         + (f" WHERE {' AND '.join(where)}" if where else "")
-        + " ORDER BY i.updated_at DESC",
-        args,
+        + f" ORDER BY {order}",
+        (*args, experiment_id) if experiment_id is not None else args,
     ).fetchall()
     papers: dict[str, list[dict[str, Any]]] = {}
     for iid, pid, title, year in c.execute(
         "SELECT x.item_id, p.id, p.title, p.year FROM research_item_papers x JOIN papers p ON p.id = x.paper_id ORDER BY p.year"
     ):
         papers.setdefault(iid, []).append({"id": pid, "title": title, "year": year})
-    exps: dict[str, dict[str, str]] = {}
-    for iid, eid, etitle in c.execute(
-        "SELECT x.item_id, e.id, e.title FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
-        "WHERE e.deleted_at IS NULL ORDER BY e.created_at"
+    exps: dict[str, list[dict[str, str]]] = {}
+    for iid, eid, etitle, estatus in c.execute(
+        "SELECT x.item_id, e.id, e.title, e.status FROM experiment_items x JOIN experiments e ON e.id = x.experiment_id "
+        "WHERE e.deleted_at IS NULL ORDER BY x.added_at, e.created_at"
     ):
-        exps[iid] = {"id": eid, "title": etitle}  # the newest wins
-    return [
-        {
-            "id": r[0],
-            "kind": r[1],
-            "text": r[2],
-            "status": r[3],
-            "notes": r[4] or "",
-            "path": {"id": r[5], "title": r[6]} if r[5] else None,
-            "source": {"paper_id": r[7], "paper_title": r[8], "key": r[9], "label": source_label(r[9])}
-            if (r[7] or r[9])
-            else None,
-            "quote": r[10],
-            "papers": papers.get(r[0], []),
-            "created_at": r[11],
-            "updated_at": r[12],
-            # M8: the path built toward it (a failed build frees the item to try again)
-            "child": {"id": r[13], "title": r[14], "status": r[15]} if r[13] and r[15] != "failed" else None,
-            # M9a: the experiment started from it
-            "experiment": exps.get(r[0]),
-        }
-        for r in rows
+        exps.setdefault(iid, []).append({"id": eid, "title": etitle, "status": estatus})
+    found = fsvc.by_item(c, [r[0] for r in rows])
+    out = []
+    for r in rows:
+        child = {"id": r[13], "title": r[14], "status": r[15]} if r[13] and r[15] != "failed" else None
+        tests = exps.get(r[0], [])
+        fs = found.get(r[0], [])
+        st = stage_of(
+            r[3],
+            answered=any(f["answers"] for f in fs),
+            testing=any(e["status"] not in ("done", "dropped") for e in tests),
+            exploring=child is not None,
+        )
+        out.append(
+            {
+                "id": r[0],
+                "kind": r[1],
+                "text": r[2],
+                "status": r[3],
+                "stage": st,
+                "notes": r[4] or "",
+                "path": {"id": r[5], "title": r[6]} if r[5] else None,
+                "source": {"paper_id": r[7], "paper_title": r[8], "key": r[9], "label": source_label(r[9])}
+                if (r[7] or r[9])
+                else None,
+                "quote": r[10],
+                "papers": papers.get(r[0], []),
+                "created_at": r[11],
+                "updated_at": r[12],
+                "child": child,  # M8: the path built toward it (a failed build frees the item to try again)
+                "experiments": tests,  # M11: every experiment testing it, in the order it was put under test
+                "findings": fs,
+                "parent_finding_id": r[16],
+            }
+        )
+    return [i for i in out if stage is None or i["stage"] == stage]
+
+
+def describe(it: dict[str, Any]) -> str:
+    """A question for an agent's context: its stage, where it came from, the experiments testing it and the
+    learner's findings (their verdicts, their words)."""
+    lines = [
+        f"{'Question' if it['kind'] == 'question' else 'Experiment idea'} {it['id']} ({it['stage']}): {it['text']}"
     ]
+    if it["quote"]:
+        lines.append(f"Quote it came from: “{it['quote']}”")
+    if it["notes"]:
+        lines.append(f"Notes: {it['notes']}")
+    if it["path"]:
+        lines.append(f"From the reading path: {it['path']['title']}")
+    for e in it["experiments"]:
+        lines.append(f"Tested in experiment {e['id']} “{e['title']}” ({e['status']})")
+    for f in it["findings"]:
+        cites = f" · cites {', '.join(f'{k}={v}' for k, v in f['metrics'].items())}" if f["metrics"] else ""
+        lines.append(f"Finding ({f['verdict']}{', answers it' if f['answers'] else ''}){cites}: {f['body']}")
+    return "\n".join(lines)
+
+
+def item(c: sqlite3.Connection, item_id: str) -> dict[str, Any]:
+    """One item with its experiments, findings and discussions (M11 §11.3)."""
+    found = items(c, item_ids=[item_id])
+    if not found:
+        raise ItemError("That item doesn't exist.", 404)
+    it = found[0]
+    it["discussions"] = [
+        {"id": r[0], "title": r[1], "created_at": r[2]}
+        for r in c.execute(
+            "SELECT id, title, created_at FROM discussions WHERE item_id = ? ORDER BY created_at DESC",
+            (item_id,),
+        )
+    ]
+    return it
 
 
 def source_label(key: str | None) -> str | None:

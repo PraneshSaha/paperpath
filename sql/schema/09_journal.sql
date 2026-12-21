@@ -2,7 +2,7 @@
 
 CREATE TABLE experiment_items (
   experiment_id TEXT NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
-  item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE, added_at TEXT,
   PRIMARY KEY (experiment_id, item_id)
 ) WITHOUT ROWID;
 
@@ -32,6 +32,22 @@ CREATE TABLE experiments (
   updated_at TEXT NOT NULL,
   deleted_at TEXT
 , machine_json TEXT);
+
+CREATE TABLE findings (
+  id TEXT PRIMARY KEY CHECK (id GLOB 'fd-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
+  item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
+  verdict TEXT NOT NULL CHECK (verdict IN ('supported', 'refuted', 'mixed', 'inconclusive')),
+  answers INTEGER NOT NULL DEFAULT 0 CHECK (answers IN (0, 1)),
+  body_md TEXT NOT NULL,
+  experiment_id TEXT REFERENCES experiments(id) ON DELETE SET NULL,
+  run_id TEXT REFERENCES impl_runs(id) ON DELETE SET NULL,
+  session_id TEXT REFERENCES notebook_sessions(id) ON DELETE SET NULL,
+  paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+  metrics_json TEXT,
+  drafted INTEGER NOT NULL DEFAULT 0 CHECK (drafted IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE journal_entries (
   id TEXT PRIMARY KEY,
@@ -141,6 +157,18 @@ CREATE INDEX ix_experiment_volumes_volume_id ON experiment_volumes(volume_id);
 CREATE INDEX ix_experiments_runner_id ON experiments(runner_id);
 
 CREATE INDEX ix_experiments_updated ON experiments(updated_at) WHERE deleted_at IS NULL;
+
+CREATE INDEX ix_findings_created_at ON findings(created_at);
+
+CREATE INDEX ix_findings_experiment_id ON findings(experiment_id);
+
+CREATE INDEX ix_findings_item_id ON findings(item_id, created_at);
+
+CREATE INDEX ix_findings_paper_id ON findings(paper_id);
+
+CREATE INDEX ix_findings_run_id ON findings(run_id);
+
+CREATE INDEX ix_findings_session_id ON findings(session_id);
 
 CREATE INDEX ix_journal_entries_created ON journal_entries(created_at);
 
