@@ -324,14 +324,27 @@ class ModalClient:
                 raise
 
     def listdir(self, install: str, path: str) -> list[tuple[str, int]]:
+        """Every file under `path`, walked folder by folder: a recursive listing of a large folder (100 000
+        files) fails on Modal every time with "Connection lost" (the user's follow-up spike, F4)."""
+        vol = self.volume(install)
+        out: list[tuple[str, int]] = []
+        todo = [path]
         with mapped():
-            try:
-                entries = self.volume(install).listdir(path, recursive=True)
-            except Exception as e:
-                if "NotFoundError" in {c.__name__ for c in type(e).__mro__}:
-                    return []
-                raise
-            return [(e.path, int(e.size)) for e in entries if getattr(e.type, "name", "") == "FILE"]
+            while todo:
+                d = todo.pop()
+                try:
+                    entries = vol.listdir(d)
+                except Exception as e:
+                    if "NotFoundError" in {c.__name__ for c in type(e).__mro__}:
+                        continue
+                    raise
+                for ent in entries:
+                    kind = getattr(ent.type, "name", "")
+                    if kind == "FILE":
+                        out.append((ent.path, int(ent.size)))
+                    elif kind == "DIRECTORY":
+                        todo.append(ent.path)
+        return sorted(out)
 
     def remove(self, install: str, path: str) -> None:
         """Only ever a run's own folder on the Volume (`runs/<run id>`), after its results are pulled."""

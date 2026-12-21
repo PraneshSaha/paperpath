@@ -171,3 +171,32 @@ def test_install_id_is_stable_and_only_this_installs_pods_are_ours(tmp_path: Pat
     name = runpod.pod_name("run-0123456789ab", a)
     assert runpod.is_ours(name, a) and runpod.is_ours("paperpath-run-0123456789ab", a)  # old names still ours
     assert not runpod.is_ours(runpod.pod_name("run-0123456789ab", "f" * 12), a)  # another install's: never
+
+
+def test_listdir_walks_folder_by_folder_never_recursive():
+    """A recursive listing of a big folder fails on Modal every time (the user's follow-up spike, F4): the
+    adapter walks folders one listing at a time and still returns every file under the path."""
+    from types import SimpleNamespace as NS
+
+    tree = {
+        "runs/x/outputs": [("runs/x/outputs/a.txt", "FILE", 3), ("runs/x/outputs/sub", "DIRECTORY", 0)],
+        "runs/x/outputs/sub": [
+            ("runs/x/outputs/sub/b.bin", "FILE", 5),
+            ("runs/x/outputs/sub/deep", "DIRECTORY", 0),
+        ],
+        "runs/x/outputs/sub/deep": [("runs/x/outputs/sub/deep/c", "FILE", 7)],
+    }
+
+    class Vol:
+        def listdir(self, path, recursive=False):
+            if recursive:
+                raise ConnectionError("StreamTerminatedError: Connection lost")
+            return [NS(path=p, type=NS(name=k), size=n) for p, k, n in tree[path]]
+
+    a = object.__new__(modal_client.ModalClient)
+    a.volume = lambda install: Vol()  # type: ignore[method-assign]
+    assert a.listdir("abc", "runs/x/outputs") == [
+        ("runs/x/outputs/a.txt", 3),
+        ("runs/x/outputs/sub/b.bin", 5),
+        ("runs/x/outputs/sub/deep/c", 7),
+    ]
