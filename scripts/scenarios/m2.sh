@@ -138,6 +138,25 @@ T)  # Continue in thread, follow-up, chips, reload, rename
   shot T5-list
   ;;
 
+Q)  # Ask in thread with your own question (the first ask): a box under the quote; Esc back; empty = as before
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  n0=$(js 'return qa(".pp-thread").length;')
+  selectText '^GridPool divides every region' 0.95
+  menu "Ask in thread"
+  check Q1 "Ask in thread opens a question box under the quoted passage, focused" 'const b = q("[data-testid=ask-compose]"); return [!!b && /GridPool divides every region/.test(norm(b.querySelector("blockquote")?.innerText)) && document.activeElement?.getAttribute("aria-label")==="Your question", "box "+!!b+", focus "+(document.activeElement?.getAttribute("aria-label")||"")];'
+  shot Q1-compose
+  $AB press Escape >/dev/null; sleep 0.4
+  check Q2 "Esc goes back to the selection actions (nothing sent)" 'return [!q("[data-testid=ask-compose]") && qa("[role=dialog][aria-label=Selection] [role=menuitem]").length>3 && qa(".pp-thread").length==='"$n0"', "menu items "+qa("[role=dialog][aria-label=Selection] [role=menuitem]").length+", pins "+qa(".pp-thread").length];'
+  $AB press t >/dev/null; sleep 0.5
+  check Q3 "the t key opens the same box" 'return [!!q("[data-testid=ask-compose]"), "box "+!!q("[data-testid=ask-compose]")];'
+  fill 'textarea[aria-label="Your question"]' "Is the grid size tied to the receptive field?"
+  $AB press Enter >/dev/null; sleep 1.5
+  waitJs 20 "turns('assistant').length===1 && btnIn(document,'Send')"
+  check Q4 "the thread starts with your question about the passage" 'const u = norm(turns("user")[0]?.innerText); return [/receptive field/.test(u) && turns("assistant").length===1 && qa(".pp-thread").length==='"$n0"'+1, u.slice(0,90)];'
+  check Q4 "…and the model was asked it (stored with the anchor)" 'const t = (await api(location.pathname.replace("/read/","/papers/")+"/threads")).body; const last = (t.threads||t)[0]; return [!!last && /receptive field|GridPool/.test(JSON.stringify(last)), JSON.stringify(last).slice(0,120)];'
+  shot Q4-thread-with-question
+  ;;
+
 K)  # Stop
   js 'qa("ul[aria-label=Threads] button").find(b=>/Grids/.test(b.innerText)).click(); return 1;' >/dev/null; sleep 1
   send "Explain slowly please"
@@ -161,7 +180,9 @@ V)  # area asks: vision on (dev model) and off (qwen3:1.7b)
   dragBox ${=pos}
   waitJs 10 "q('[role=dialog] img[alt=\"Selected area\"]')?.naturalWidth>50"
   check V1 "area card offers Explain and Ask (model reads images)" 'const d = q("[role=dialog]"); const e = btnIn(d,"Explain"), a = btnIn(d,"Ask"); return [e && a && !e.disabled && !a.disabled, "Explain "+(e?.disabled?"disabled":"enabled")+", Ask "+(a?.disabled?"disabled":"enabled")];'
-  js 'btnIn(q("[role=dialog]"),"Ask").click(); return 1;' >/dev/null; sleep 1.5
+  js 'btnIn(q("[role=dialog]"),"Ask").click(); return 1;' >/dev/null; sleep 0.6
+  check V1 "…Ask opens the question box first (optional), focused" 'return [!!q("[data-testid=ask-compose]") && document.activeElement?.getAttribute("aria-label")==="Your question", "box "+!!q("[data-testid=ask-compose]")+", focus "+(document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName)];'
+  $AB press Enter >/dev/null; sleep 1.5
   waitJs 20 "turns('assistant').length===1 && btnIn(document,'Send')"
   check V2 "Ask on an area: a thread whose question is the crop" 'return [/the selected area/.test(norm(turns("user")[0]?.innerText)) && turns("assistant").length===1, norm(turns("user")[0]?.innerText).slice(0,60)];'
   shot V2-area-thread

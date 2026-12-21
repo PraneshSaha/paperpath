@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, MessageSquarePlus, Sparkles, MessagesSquare, Layers, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Kbd, TagSwatch } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Label } from "../../components/ui/card";
@@ -38,6 +38,55 @@ export function TagPicker({ tags, value, onPick }: { tags: HighlightTag[]; value
   );
 }
 
+/** Before a thread starts: your own question about the passage or area, optional. Enter asks (empty: about
+ *  the passage as it is), Shift+Enter is a new line, Esc goes back. */
+export function AskCompose({ quote, onAsk, onBack }: { quote?: string; onAsk: (question: string) => void; onBack: () => void }) {
+  const [q, setQ] = useState("");
+  const back = useRef(onBack);
+  back.current = onBack;
+  useEffect(() => {
+    // before the popover's own Esc (which closes it): back to the actions instead
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        back.current();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  return (
+    <div className="flex flex-col gap-2 p-1" data-testid="ask-compose">
+      {quote && <blockquote className="line-clamp-2 border-l-[3px] border-accent pl-2 font-paper text-[13px] italic text-muted">“{quote}”</blockquote>}
+      <textarea
+        aria-label="Your question"
+        autoFocus
+        rows={3}
+        value={q}
+        maxLength={4000}
+        placeholder="Your question (optional)"
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            onAsk(q.trim());
+          }
+        }}
+        className="w-full"
+      />
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-auto text-[11.5px] text-muted">Enter to ask · Esc to go back</span>
+        <Button size="sm" variant="ghost" onClick={onBack}>
+          Back
+        </Button>
+        <Button size="sm" variant="primary" onClick={() => onAsk(q.trim())}>
+          <MessagesSquare {...ICON} /> Ask
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** What you can do with selected text. Later-milestone actions are visible but disabled. */
 export function SelectionMenu({
   anchor,
@@ -50,6 +99,8 @@ export function SelectionMenu({
   onNote,
   onExplain,
   onAsk,
+  composing,
+  onCompose,
   onReview,
   aiReason,
   onClose,
@@ -63,13 +114,19 @@ export function SelectionMenu({
   onHighlight: (t: HighlightTag) => void;
   onNote: () => void;
   onExplain: () => void;
-  onAsk: () => void;
+  onAsk: (question: string) => void;
+  composing: boolean;
+  onCompose: (on: boolean) => void;
   onReview: () => void;
   aiReason?: string;
   onClose: () => void;
 }) {
   return (
-    <Popover anchor={anchor} onClose={onClose} label="Selection" width={260} autoFocus={false} className="gap-1.5 p-1.5">
+    <Popover anchor={anchor} onClose={onClose} label="Selection" width={composing ? 320 : 260} autoFocus={false} className="gap-1.5 p-1.5">
+      {composing ? (
+        <AskCompose quote={text} onAsk={onAsk} onBack={() => onCompose(false)} />
+      ) : (
+        <>
       <TagPicker tags={tags} value={tag} onPick={onHighlight} />
       <MenuList label="Selection actions">
         <MenuItem icon={<TagSwatch color={tags.find((t) => t.id === tag)?.color ?? "#f5d547"} />} onSelect={() => onHighlight(tags.find((t) => t.id === tag) ?? tags[0])} disabled={busy} hint={<Kbd>h</Kbd>}>
@@ -90,7 +147,7 @@ export function SelectionMenu({
         <MenuItem icon={<Sparkles {...ICON} />} onSelect={onExplain} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>e</Kbd>}>
           Explain
         </MenuItem>
-        <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={onAsk} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
+        <MenuItem icon={<MessagesSquare {...ICON} />} onSelect={() => onCompose(true)} disabled={Boolean(aiReason)} title={aiReason} hint={<Kbd>t</Kbd>}>
           Ask in thread
         </MenuItem>
         <MenuItem icon={<Layers {...ICON} />} onSelect={onReview} disabled={busy} title="Highlight it and make a review card: the quote on the front, your note or the thread's answer on the back">
@@ -99,6 +156,8 @@ export function SelectionMenu({
       </MenuList>
       {aiReason && <SetupAI />}
       <ErrorText error={error} />
+        </>
+      )}
     </Popover>
   );
 }
@@ -136,9 +195,10 @@ export function AnnotationCard({
   onClose: () => void;
   onChanged: () => void;
   /** Explain / ask about an area crop (needs a model that can read images). */
-  onAskArea?: (mode: "popover" | "thread") => void;
+  onAskArea?: (mode: "popover" | "thread", question?: string) => void;
   areaAskReason?: string;
 }) {
+  const [composing, setComposing] = useState(false);
   const [note, setNote] = useState(ann.note_md ?? "");
   const [editing, setEditing] = useState(Boolean(startEditing || ann.note_md));
   const [confirm, setConfirm] = useState(false);
@@ -164,6 +224,10 @@ export function AnnotationCard({
           {ann.quote}
         </blockquote>
       )}
+      {composing && onAskArea ? (
+        <AskCompose onAsk={(q) => onAskArea("thread", q)} onBack={() => setComposing(false)} />
+      ) : (
+        <>
       {editing ? (
         <textarea
           aria-label="Note"
@@ -193,7 +257,7 @@ export function AnnotationCard({
             <Button size="sm" variant="ghost" onClick={() => onAskArea("popover")} disabled={Boolean(areaAskReason)} title={areaAskReason}>
               <Sparkles {...ICON} /> Explain
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => onAskArea("thread")} disabled={Boolean(areaAskReason)} title={areaAskReason}>
+            <Button size="sm" variant="ghost" onClick={() => setComposing(true)} disabled={Boolean(areaAskReason)} title={areaAskReason}>
               <MessagesSquare {...ICON} /> Ask
             </Button>
           </>
@@ -219,6 +283,8 @@ export function AnnotationCard({
           </Button>
         )}
       </Toolbar>
+        </>
+      )}
       {update.isSuccess && !dirty && <span className="text-xs text-muted">Saved</span>}
       <ErrorText error={update.error || remove.error || addReview.error} />
     </Popover>

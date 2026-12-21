@@ -195,6 +195,8 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
 
   // ---- popovers ----
   const [pending, setPending] = useState<Pending | null>(null);
+  const [composing, setComposing] = useState(false); // Ask in thread: your question first (optional)
+  useEffect(() => setComposing(false), [pending]);
   const [openAnn, setOpenAnn] = useState<{ id: string; anchor: Anchor; edit?: boolean } | null>(null);
   const [cite, setCite] = useState<{ hit: CitationHit; anchor: Anchor; keyboard: boolean } | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -245,20 +247,20 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
       return false;
     }
   };
-  const askSelection = async (mode: "popover" | "thread") => {
+  const askSelection = async (mode: "popover" | "thread", question?: string) => {
     if (!pending || aiReason) return;
     const p = pending;
     setPending(null);
     window.getSelection()?.removeAllRanges();
-    await ask(mode, { page: p.page0, rects: p.rects }, p.anchor, { quote: p.text });
+    await ask(mode, { page: p.page0, rects: p.rects }, p.anchor, { quote: p.text, question: question || undefined });
   };
-  const askArea = async (a: Annotation, mode: "popover" | "thread", at: Anchor) => {
+  const askArea = async (a: Annotation, mode: "popover" | "thread", at: Anchor, question?: string) => {
     try {
       const res = await fetch(reader.imageUrl(fileId, a.id, a.updated_at));
       if (!res.ok) throw new Error("Couldn't load the area's image");
       const b64 = await blobToBase64(await res.blob());
       setOpenAnn(null);
-      await ask(mode, { page: a.page, rects: a.rects, image_png_b64: b64 }, at, { quote: "the selected area" });
+      await ask(mode, { page: a.page, rects: a.rects, image_png_b64: b64 }, at, { quote: "the selected area", question: question || undefined });
     } catch (e) {
       toast(e instanceof Error ? e.message : "Couldn't ask about that area");
     }
@@ -416,7 +418,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           if (pending) void askSelection("popover");
           break;
         case "t":
-          if (pending) void askSelection("thread");
+          if (pending && !aiReason) setComposing(true);
           else togglePanel("threads");
           break;
         case "/":
@@ -727,7 +729,9 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           onHighlight={(t) => highlight(t)}
           onNote={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], true)}
           onExplain={() => void askSelection("popover")}
-          onAsk={() => void askSelection("thread")}
+          onAsk={(q) => void askSelection("thread", q)}
+          composing={composing}
+          onCompose={setComposing}
           onReview={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], false, true)}
           aiReason={aiReason}
           onClose={() => setPending(null)}
@@ -743,7 +747,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           startEditing={openAnn.edit}
           onClose={() => setOpenAnn(null)}
           onChanged={refreshAnns}
-          onAskArea={(mode) => void askArea(openAnnotation, mode, openAnn.anchor)}
+          onAskArea={(mode, q) => void askArea(openAnnotation, mode, openAnn.anchor, q)}
           areaAskReason={visionReason}
         />
       )}
