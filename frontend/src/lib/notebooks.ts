@@ -22,16 +22,27 @@ export interface Cell {
   /** the kernel session that produced the outputs */
   session?: string | null;
 }
-export type KernelStatus = "starting" | "idle" | "busy" | "lost";
+/** unreachable: a host that hasn't answered for 20 s (the kernel may be fine); failed: it never started */
+export type KernelStatus = "starting" | "idle" | "busy" | "lost" | "unreachable" | "failed";
 export interface KernelView {
   id: string;
   status: KernelStatus;
+  /** "This Mac" or the SSH runner's name */
   runner: string;
-  kind: string;
+  runner_id: string;
+  kind: "local" | "ssh";
   gen: number;
   idle_limit_s: number;
   /** seconds until the idle stop, while idle */
   idle_in_s?: number | null;
+  /** a host's session ends here at the latest */
+  deadline_at?: string | null;
+  /** what a starting host session is doing */
+  step?: string;
+  /** why it's unreachable, or why it didn't start */
+  error?: string;
+  /** unreachable since */
+  since?: string;
   started_at?: string;
   end_reason?: string;
   ended_at?: string;
@@ -63,8 +74,13 @@ export const notebooks = {
   get: (eid: string, path: string) => get<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`),
   apply: (eid: string, path: string, ops: CellOp[]) => patch<NotebookView>(`/experiments/${enc(eid)}/notebook${q(path)}`, { ops }),
   remove: (eid: string, path: string) => del(`/experiments/${enc(eid)}/notebook${q(path)}`),
-  /** a kernel on this Mac; `runAll` runs every code cell once it's ready */
-  start: (eid: string, path: string, runAll = false) => post<{ id: string }>(`/experiments/${enc(eid)}/notebook/kernel${q(path)}`, { run_all: runAll }),
+  /** a kernel on this Mac or an SSH host (`runnerId`); `runAll` runs every code cell once it's ready */
+  start: (eid: string, path: string, runAll = false, runnerId = "local") =>
+    post<{ id: string }>(`/experiments/${enc(eid)}/notebook/kernel${q(path)}`, { run_all: runAll, runner_id: runnerId }),
+  /** a host's kernel: send the files changed since they were sent (never deletes there) */
+  push: (eid: string, path: string) => post<{ files: string[] }>(`/experiments/${enc(eid)}/notebook/kernel/push${q(path)}`, {}),
+  /** a host's kernel: bring outputs/ back into sessions/<id>/outputs/ */
+  pull: (eid: string, path: string) => post<{ files: string[] }>(`/experiments/${enc(eid)}/notebook/kernel/pull${q(path)}`, {}),
   /** these cells, in order (one batch when several), or every code cell when `cells` is omitted */
   run: (eid: string, path: string, cells?: string[]) => post<{ queued: number }>(`/experiments/${enc(eid)}/notebook/run${q(path)}`, cells ? { cells } : {}),
   kernel: (eid: string, path: string, op: KernelOp) => post<{ ok: boolean }>(`/experiments/${enc(eid)}/notebook/kernel/${op}${q(path)}`, {}),

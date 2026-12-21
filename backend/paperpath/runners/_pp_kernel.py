@@ -29,7 +29,7 @@ import _pp_kcli as kcli
 KDIR = os.path.abspath(sys.argv[1])
 with open(os.path.join(KDIR, "config.json")) as _f:
     CFG = json.load(_f)
-CWD = CFG["cwd"]
+CWD = os.path.join(KDIR, CFG["cwd"])  # absolute (this Mac) or under the kernel dir (remote: "work")
 IDLE_S = float(CFG.get("idle_s") or 0)
 DEADLINE = float(CFG["deadline_at"]) if CFG.get("deadline_at") else None  # wall clock, epoch seconds
 CLOCK = time.monotonic if CFG.get("clock", "monotonic") == "monotonic" else time.time
@@ -82,7 +82,8 @@ def kernel_env() -> dict:
     env["PATH"] = os.pathsep.join([bindir, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
     env["PYTHONUNBUFFERED"] = "1"
     env["MPLBACKEND"] = "module://matplotlib_inline.backend_inline"
-    env.update({str(k): str(v) for k, v in (CFG.get("env") or {}).items()})
+    # "{kdir}" in a value is this kernel dir (a remote volume's path is relative to it)
+    env.update({str(k): str(v).replace("{kdir}", KDIR) for k, v in (CFG.get("env") or {}).items()})
     return env
 
 

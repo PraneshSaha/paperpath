@@ -105,7 +105,7 @@ function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean 
           ) : (
             <b className="font-mono text-fg">{ns.notebook}</b>
           )}
-          <span>{ns.runner_kind ? runnerLabel({ kind: ns.runner_kind as RunnerKind, name: "" }) : ""}</span>
+          <span>{ns.runner_kind ? runnerLabel({ kind: ns.runner_kind as RunnerKind, name: ns.runner ?? "" }) : ""}</span>
           {ns.ended_at && <span>{duration((new Date(ns.ended_at).getTime() - new Date(ns.started_at).getTime()) / 1000)}</span>}
           {ns.cost ? <span>{money(ns.cost)}</span> : null}
           <Pill tone={ns.end_reason === "lost" || ns.end_reason === "crashed" ? "warn" : "neutral"}>{SESSION_END[ns.end_reason ?? ""] ?? ns.end_reason ?? "ended"}</Pill>
@@ -113,6 +113,13 @@ function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean 
             · ran {ns.cells} cell{ns.cells === 1 ? "" : "s"}
             {ns.errors ? ` (${ns.errors} error${ns.errors === 1 ? "" : "s"})` : ""}
           </span>
+          {ns.pulled && ns.pulled.length > 0 && (
+            <span data-testid="entry-pulled">
+              · outputs/ pulled: {ns.pulled.slice(0, 4).join(", ")}
+              {ns.pulled.length > 4 ? ` and ${ns.pulled.length - 4} more` : ""}
+            </span>
+          )}
+          {ns.pulled === null && <span>· outputs/ couldn't be pulled</span>}
         </div>
       )}
       {r && <MetricList metrics={r.metrics} />}

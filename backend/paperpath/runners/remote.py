@@ -418,6 +418,16 @@ async def install_env(
         )
 
 
+async def ensure_env(
+    t: Target, h: str, reqs: list[str], python_version: str, on_line: Callable[[str], Any]
+) -> None:
+    """The env `h` is on the host (installed the first time, with uv's output as lines)."""
+    if not await env_ready(t, h):
+        on_line(f"Installing the environment on {t.host} ({', '.join(reqs)})…")
+        await install_env(t, h, reqs, python_version, on_line)
+        on_line("Environment ready.")
+
+
 async def ensure_uv(t: Target, on_line: Callable[[str], Any]) -> None:
     """Pods only (never on your own hosts): pip-install uv if the image lacks it."""
     o = await sh(
@@ -472,6 +482,56 @@ async def push_dataset(t: Target, spec: dict[str, Any], on_line: Callable[[str],
     return out
 
 
+# ---- folders -----------------------------------------------------------------------------------------
+def _names(out: str) -> list[str]:
+    return [x for x in out.splitlines() if x and not x.endswith("/")]
+
+
+async def push_tree(t: Target, local_dir: Path, rel: str, *, excludes: tuple[str, ...] = (),
+                    timeout_s: float = 900) -> list[str]:  # fmt: skip
+    """rsync a local folder into `<runner folder>/<rel>/` (only what changed; never deletes there).
+    Returns the files sent."""
+    await sh(t, f"mkdir -p {qbase(t)}/{shlex.quote(rel)}", timeout_s=30)
+    a = t.rsync_argv(str(local_dir) + "/", t.remote(rel.rstrip("/") + "/"), excludes=excludes)
+    a.insert(2, "--out-format=%n")
+    o = await call(a, timeout_s=timeout_s)
+    if o.returncode:
+        raise RemoteError(f"Uploading to {t.host} failed: {o.stderr.strip()[-300:]}")
+    return _names(o.stdout)
+
+
+async def pull_tree(t: Target, rel: str, local: Path, *, max_mb: int | None = None) -> list[str] | None:
+    """rsync `<runner folder>/<rel>` back to `local` (files over max_mb stay there). The files that came,
+    or None when it couldn't."""
+    local.parent.mkdir(parents=True, exist_ok=True)
+    argv = t.rsync_argv(t.remote(rel), str(local))
+    argv[argv.index("-a")] = "-rt"  # regular files and folders only: no links, owners or devices from there
+    argv.insert(2, "--out-format=%n")
+    if max_mb:
+        argv.insert(2, f"--max-size={max_mb}m")
+    o = await call(argv, timeout_s=600)
+    return _names(o.stdout) if o.returncode == 0 else None
+
+
+async def start_detached(t: Target, d: str, prep: str, cmd: str, out: str, ready: str) -> str:
+    """Start `cmd` in the remote folder `d` (quoted), detached from the ssh session, its output into
+    `out`; returns once the file `ready` exists (its contents), or raises with the output's tail."""
+    script = (
+        f"cd {d} && {prep} && "
+        # not nohup: macOS's exits without a terminal. SIGHUP ignored here survives exec; the program
+        # then calls setsid() and leaves the ssh session for good.
+        f"(trap '' HUP; exec {cmd} >> {out} 2>&1 < /dev/null &) && "
+        # a busy host can take a while to start Python: wait up to 30 s, then show what the output says
+        f"for i in $(seq 1 300); do test -s {ready} && break; sleep 0.1; done; "
+        f"if test -s {ready}; then echo __PP_OK__; cat {ready}; else echo 'nothing after 30 s'; tail -c 600 {out}; fi"
+    )
+    o = await sh(t, script, timeout_s=90)
+    _out, ok, rest = o.stdout.partition("__PP_OK__\n")
+    if o.returncode or not ok:
+        raise RemoteError(f"It didn't start on {t.host}: {(o.stderr or o.stdout).strip()[-400:]}")
+    return rest
+
+
 # ---- runs --------------------------------------------------------------------------------------------
 def check_run(run_id: str) -> str:
     if not _RUN.fullmatch(run_id):
@@ -482,12 +542,7 @@ def check_run(run_id: str) -> str:
 async def push_run(t: Target, local_dir: Path, run_id: str) -> None:
     check_run(run_id)
     (local_dir / WRAPPER_NAME).write_text(WRAPPER)
-    await sh(t, f"mkdir -p {qbase(t)}/runs/{run_id}", timeout_s=30)
-    o = await call(
-        t.rsync_argv(str(local_dir) + "/", t.remote(f"runs/{run_id}/"), excludes=("log.txt",)), timeout_s=900
-    )
-    if o.returncode:
-        raise RemoteError(f"Uploading the run to {t.host} failed: {o.stderr.strip()[-300:]}")
+    await push_tree(t, local_dir, f"runs/{run_id}", excludes=("log.txt",))
 
 
 def run_json(cmd: list[str], env: dict[str, str], timeout_s: float, idle_s: float | None) -> dict[str, Any]:
@@ -497,19 +552,10 @@ def run_json(cmd: list[str], env: dict[str, str], timeout_s: float, idle_s: floa
 async def start_run(t: Target, run_id: str, python: str) -> None:
     """Start the wrapper detached; returns once its pid file exists."""
     check_run(run_id)
-    d = f"{qbase(t)}/runs/{run_id}"
-    cmd = (
-        f"cd {d} && : > log.txt && rm -f state.json wrapper.pid && "
-        # not nohup: macOS's exits without a terminal. SIGHUP ignored here survives exec; the wrapper
-        # then calls setsid() and leaves the ssh session for good.
-        f"(trap '' HUP; exec {python} {WRAPPER_NAME} run.json >> log.txt 2>&1 < /dev/null &) && "
-        # a busy host can take a while to start Python: wait up to 30 s, then show what the log says
-        "for i in $(seq 1 300); do test -s wrapper.pid && break; sleep 0.1; done; "
-        "if test -s wrapper.pid; then cat wrapper.pid; else echo 'no wrapper.pid after 30 s'; tail -c 600 log.txt; fi"
-    )
-    o = await sh(t, cmd, timeout_s=90)
-    if o.returncode or not o.stdout.strip().isdigit():
-        raise RemoteError(f"The run didn't start on {t.host}: {(o.stderr or o.stdout).strip()[-400:]}")
+    pid = await start_detached(t, f"{qbase(t)}/runs/{run_id}", ": > log.txt && rm -f state.json wrapper.pid",
+                               f"{python} {WRAPPER_NAME} run.json", "log.txt", "wrapper.pid")  # fmt: skip
+    if not pid.strip().isdigit():
+        raise RemoteError(f"The run didn't start on {t.host}: {pid.strip()[-400:]}")
 
 
 @dataclass
@@ -564,13 +610,7 @@ async def pull(t: Target, run_id: str, rel: str, local: Path, *, max_mb: int | N
     """rsync a file or folder of the run back (the report, TensorBoard logs, an experiment's outputs).
     With max_mb, larger files stay on the runner."""
     check_run(run_id)
-    local.parent.mkdir(parents=True, exist_ok=True)
-    src = t.remote(f"runs/{run_id}/{rel}")
-    argv = t.rsync_argv(src, str(local))
-    if max_mb:
-        argv.insert(2, f"--max-size={max_mb}m")
-    o = await call(argv, timeout_s=600)
-    return o.returncode == 0
+    return await pull_tree(t, f"runs/{run_id}/{rel}", local, max_mb=max_mb) is not None
 
 
 def now() -> float:

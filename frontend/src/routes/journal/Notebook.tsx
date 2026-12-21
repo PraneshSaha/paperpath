@@ -1,7 +1,8 @@
 /** A notebook on its own page (docs/phases/M9b.md §9b.5): one editor for the cell you're in, the others as
  * highlighted text; Markdown cells rendered by the app's Markdown; outputs as the server made them safe.
  * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
- * A kernel (M9b-1b, this Mac) runs cells; it outlives the page and PaperPath, and is followed again. */
+ * A kernel runs cells on this Mac (M9b-1b) or an SSH host (M9b-2b); it outlives the page and PaperPath, and
+ * is followed again. A host's kernel works on a copy of the folder: Push files / Pull outputs. */
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
@@ -29,13 +30,23 @@ import {
   type NotebookView,
   type Output,
 } from "../../lib/notebooks";
+import { useRunners, type Runner } from "../../lib/runners";
 import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 
 const CodeEditor = lazy(() => import("../../components/impl/CodeEditor"));
 const SAVE_MS = 600;
-const LIVE = new Set(["starting", "idle", "busy"]);
-const KPILL: Record<string, string> = { none: "No kernel", starting: "Starting…", idle: "Idle", busy: "Busy", lost: "Kernel lost" };
+const LIVE = new Set(["starting", "idle", "busy", "unreachable"]);
+const KPILL: Record<string, string> = {
+  none: "No kernel",
+  starting: "Starting…",
+  idle: "Idle",
+  busy: "Busy",
+  lost: "Kernel lost",
+  unreachable: "Can't reach the kernel",
+  failed: "Didn't start",
+};
+const files = (xs: string[]) => (xs.length > 3 ? `${xs.slice(0, 3).join(", ")} and ${xs.length - 3} more` : xs.join(", "));
 
 function Highlighted({ text }: { text: string }) {
   const [html, setHtml] = useState<string | null>(null);
@@ -120,6 +131,8 @@ export function NotebookPage() {
   const [local, setLocal] = useState<Record<string, string>>({}); // sources typed but not yet sent
   const [status, setStatus] = useState<"saved" | "saving" | "error">("saved");
   const [picking, setPicking] = useState<null | { runAll: boolean }>(null);
+  const [machine, setMachine] = useState<string | null>(null); // the runner picked in Start kernel
+  const rs = useRunners();
   const timers = useRef<Record<string, number>>({});
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const localRef = useRef(local);
@@ -204,11 +217,21 @@ export function NotebookPage() {
     onError: (e) => toast(e instanceof Error ? e.message : "That didn't work."),
   });
   const start = useMutation({
-    mutationFn: (runAll: boolean) => send(flush()).then(() => notebooks.start(expId, path, runAll)),
+    mutationFn: (runAll: boolean) => send(flush()).then(() => notebooks.start(expId, path, runAll, chosen?.id ?? "local")),
     onSuccess: () => {
       setPicking(null);
       void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
     },
+  });
+  const push = useMutation({
+    mutationFn: () => send(flush()).then(() => notebooks.push(expId, path)),
+    onSuccess: (r) => toast(r.files.length ? `Pushed ${r.files.length} changed file${r.files.length === 1 ? "" : "s"} (${files(r.files)})` : "Nothing changed since the last push"),
+    onError: (e) => toast(e instanceof Error ? e.message : "Couldn't push the files."),
+  });
+  const pull = useMutation({
+    mutationFn: () => notebooks.pull(expId, path),
+    onSuccess: (r) => toast(r.files.length ? `Pulled outputs/: ${files(r.files)}` : "outputs/ has nothing new"),
+    onError: (e) => toast(e instanceof Error ? e.message : "Couldn't pull outputs/."),
   });
   const next = (id: string) => {
     const i = ids.indexOf(id);
@@ -230,6 +253,7 @@ export function NotebookPage() {
     const s = kernel?.status ?? null;
     if (prev.current === "starting" && s === "idle") toast("Kernel ready");
     if (prev.current && LIVE.has(prev.current) && s === "lost") toast("The kernel was lost");
+    if (prev.current === "starting" && s === "failed") toast("The kernel didn't start");
     prev.current = s;
   }, [kernel?.status, toast]);
 
@@ -241,6 +265,10 @@ export function NotebookPage() {
   const idleLeft = useIdleLeft(kernel);
   const title = exp.data?.title ?? "Experiment";
   const env = exp.data?.nb_env.state ?? null;
+  // where a kernel can run now: this Mac and SSH hosts (RunPod and Modal sessions come later)
+  const machines = (rs.data?.runners ?? []).filter((r) => !r.is_archived && (r.kind === "local" || r.kind === "ssh"));
+  const chosen: Runner | undefined = machines.find((r) => r.id === (machine ?? kernel?.runner_id)) ?? machines.find((r) => r.kind === "local");
+  const remote = chosen?.kind === "ssh";
   return (
     <div className="wrap" data-testid="notebook-page">
       <div className="flex flex-col gap-1.5">
@@ -265,7 +293,16 @@ export function NotebookPage() {
         </div>
       </div>
       <QueryState pending={nb.isPending} error={nb.error}>
-        <KernelBar k={kernel} busy={op.isPending || start.isPending} onPick={(runAll) => setPicking({ runAll })} onOp={(o) => op.mutate(o)} onRunAll={() => void runCells()} />
+        <KernelBar
+          k={kernel}
+          busy={op.isPending || start.isPending}
+          moving={push.isPending || pull.isPending}
+          onPick={(runAll) => setPicking({ runAll })}
+          onOp={(o) => op.mutate(o)}
+          onRunAll={() => void runCells()}
+          onPush={() => push.mutate()}
+          onPull={() => pull.mutate()}
+        />
         {kernel?.status === "idle" && idleLeft != null && idleLeft < 300 && (
           <div data-testid="nb-idle">
             <Callout tone="info">
@@ -276,6 +313,26 @@ export function NotebookPage() {
                 <Button size="sm" variant="primary" onClick={() => op.mutate("keepalive")} data-testid="nb-keepalive">
                   Keep alive
                 </Button>
+              </span>
+            </Callout>
+          </div>
+        )}
+        {kernel?.status === "unreachable" && (
+          <div data-testid="nb-unreachable">
+            <Callout tone="warn">
+              <span>
+                <b>Can't reach {kernel.runner}</b>
+                {kernel.since ? ` since ${hhmm(kernel.since)}` : ""}. The kernel may still be running there; PaperPath keeps trying and picks it up when the host answers.
+                {kernel.error ? <span className="block text-[12.5px] text-muted">{kernel.error}</span> : null}
+              </span>
+            </Callout>
+          </div>
+        )}
+        {kernel?.status === "failed" && (
+          <div data-testid="nb-failed">
+            <Callout tone="warn">
+              <span>
+                <b>The kernel didn't start on {kernel.runner}.</b> {kernel.error}
               </span>
             </Callout>
           </div>
@@ -341,7 +398,7 @@ export function NotebookPage() {
             <Button variant="ghost" onClick={() => setPicking(null)}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => start.mutate(!!picking?.runAll)} disabled={start.isPending || env?.status !== "ready"} data-testid="nb-start">
+            <Button variant="primary" onClick={() => start.mutate(!!picking?.runAll)} disabled={start.isPending || (!remote && env?.status !== "ready")} data-testid="nb-start">
               {start.isPending ? "Starting…" : picking?.runAll ? "Start and run all" : "Start kernel"}
             </Button>
           </div>
@@ -350,17 +407,29 @@ export function NotebookPage() {
         <div className="flex flex-col gap-3" data-testid="nb-start-drawer">
           <fieldset className="flex flex-col gap-1.5">
             <legend className="mb-1 text-[12px] font-semibold tracking-wide text-muted uppercase">Where it runs</legend>
-            <label className="flex items-start gap-2.5 rounded-[var(--radius-control)] border border-accent bg-accent-weak p-2.5">
-              <input type="radio" name="nb-machine" checked readOnly className="mt-1" />
-              <span className="flex flex-col gap-0.5">
-                <b className="text-[13.5px]">This Mac · free</b>
-                <span className="text-[12.5px] text-muted">Runs in the experiment folder itself: what the notebook writes lands there. Stops after {limit(kernel?.idle_limit_s ?? 7200)} idle.</span>
-              </span>
-            </label>
-            <span className="text-[12px] text-muted">SSH, RunPod and Modal kernels come next.</span>
+            <div className="runnerseg" role="group" aria-label="Machine" data-testid="nb-machines">
+              {machines.map((r) => (
+                <button key={r.id} type="button" aria-pressed={r.id === chosen?.id} onClick={() => setMachine(r.id)} data-testid={`nb-machine-${r.kind}`}>
+                  <b>{r.kind === "local" ? "This Mac" : `${r.name} (SSH)`}</b>
+                  <small>{r.kind === "local" ? "free · runs in the experiment folder" : "free · your machine"}</small>
+                </button>
+              ))}
+            </div>
+            <span className="text-[12px] text-muted">RunPod and Modal kernels come next.</span>
           </fieldset>
+          <Callout tone="info">
+            {remote
+              ? `Free (your machine). The folder (minus runs/ and outputs/) is copied there; Push files sends later changes, and outputs/ comes back when you stop or press Pull outputs. Stops after ${limit(kernel?.idle_limit_s ?? 7200)} idle, 12 h at most.`
+              : `Runs in the experiment folder itself: what the notebook writes lands there. Stops after ${limit(kernel?.idle_limit_s ?? 7200)} idle.`}
+          </Callout>
           <p className="m-0 text-[13px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back.</p>
-          {env && env.status !== "ready" && <EnvConfirm env={env} levelTitle={path} noun="notebook" />}
+          {remote ? (
+            <p className="m-0 text-[13px] text-muted">
+              Environment: requirements.txt plus ipykernel (added for notebooks), installed on {chosen?.name} the first time (about a minute). It's a separate env from your runs', so runs aren't affected.
+            </p>
+          ) : (
+            env && env.status !== "ready" && <EnvConfirm env={env} levelTitle={path} noun="notebook" />
+          )}
         </div>
       </Drawer>
     </div>
@@ -370,25 +439,36 @@ export function NotebookPage() {
 function KernelBar({
   k,
   busy,
+  moving,
   onPick,
   onOp,
   onRunAll,
+  onPush,
+  onPull,
 }: {
   k: KernelView | null;
   busy: boolean;
+  moving: boolean;
   onPick: (runAll: boolean) => void;
   onOp: (o: KernelOp) => void;
   onRunAll: () => void;
+  onPush: () => void;
+  onPull: () => void;
 }) {
   const s = k?.status ?? "none";
   const live = LIVE.has(s);
+  const gone = s === "unreachable"; // nothing reaches it but Stop (which says if it can't)
   return (
     <div className="nbbar" role="toolbar" aria-label="Kernel" data-testid="nb-kernelbar">
       <span className={cn("kpill", s)} data-testid="kernel" data-status={s}>
         <i aria-hidden="true" />
         {KPILL[s]}
       </span>
-      {k && <span className="costline">{k.runner} · free</span>}
+      {k && (
+        <span className="costline" data-testid="nb-machine">
+          {k.runner} · free{s === "starting" && k.step ? ` · ${k.step}` : ""}
+        </span>
+      )}
       <span className="flex-1" />
       {!live && (
         <Button size="sm" variant={s === "lost" ? "default" : "primary"} onClick={() => onPick(false)} data-testid="nb-pick">
@@ -408,12 +488,22 @@ function KernelBar({
           <Button size="sm" variant="default" onClick={() => onOp("interrupt")} disabled={s !== "busy"} data-testid="nb-interrupt">
             Interrupt
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => onOp("restart")} disabled={busy || s === "starting"} data-testid="nb-restart">
+          <Button size="sm" variant="ghost" onClick={() => onOp("restart")} disabled={busy || s === "starting" || gone} data-testid="nb-restart">
             Restart
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => onOp("restart_run_all")} disabled={busy || s === "starting"} data-testid="nb-rerun">
+          <Button size="sm" variant="ghost" onClick={() => onOp("restart_run_all")} disabled={busy || s === "starting" || gone} data-testid="nb-rerun">
             Restart and run all
           </Button>
+          {k?.kind !== "local" && (
+            <>
+              <Button size="sm" variant="ghost" onClick={onPush} disabled={moving || s === "starting" || gone} title="Send the files you changed since the kernel started" data-testid="nb-push">
+                Push files
+              </Button>
+              <Button size="sm" variant="ghost" onClick={onPull} disabled={moving || s === "starting" || gone} title="Bring outputs/ back" data-testid="nb-pull">
+                Pull outputs
+              </Button>
+            </>
+          )}
           <Button size="sm" variant="ghost" onClick={() => onOp("stop")} disabled={busy} data-testid="nb-stop">
             Stop
           </Button>

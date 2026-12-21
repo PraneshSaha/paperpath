@@ -225,6 +225,14 @@ Rules:
 - **Test in an experiment** (`StartExperimentDrawer` with `itemIds`): the questions as `.quote-line`s, "Also
   tested in…", then New experiment (the M9a form) or Add to an existing one (`Segmented`, shown only when
   experiments exist).
+- **Notebook** (`/journal/$expId/nb?path=`, M9b): breadcrumb, mono h1 with the save status, then the sticky
+  `.nbbar` toolbar: the kernel pill (`.kpill` none / starting / idle / busy / lost / unreachable / failed: idle
+  good, busy and starting accent, lost and unreachable warn, failed bad), the `.costline` (machine · free, and
+  a starting host's step), the actions (Run all, Interrupt, Restart, Restart and run all, Push files and Pull
+  outputs for a host's kernel, Stop). Below it at most one state `Callout`: the idle countdown with Keep alive,
+  "Can't reach <host>" (warn; the kernel may be fine), "didn't start on <host>" with the reason, or lost.
+  **Start kernel** is a `Drawer` whose "Where it runs" is a `.runnerseg` (a grid of `aria-pressed` buttons:
+  name over a muted one-line note), then an info `Callout` saying where the files live and when it stops.
 - **Journal entry** (`EntryItem`, `.journal-entry`): a 2px left rule (accent for a run); meta line (time,
   experiment link, paper link, run pill, runner · time · cost); a run's log tail in `.console` with no
   minimum height; the note; Edit / "+ Add what this shows" / Delete (notes only).
@@ -332,6 +340,9 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-21 (M9b-2b)**: notebook kernels on SSH hosts. `.runnerseg` (the machine choice in Start kernel)
+  and the `unreachable` / `failed` kernel pills; the Notebook pattern above; a session's journal line names
+  the host and what `outputs/` brought back.
 - **2026-12-21 (M9c-1)**: Runs gains route tabs (`TabNav`: Runs, Volumes at `/runs/volumes`). The Volumes
   tab is a list card (rows are `aria-pressed` buttons) beside a detail card (env var line, versions with Pin,
   top-level files, the newest complete checkpoint, Keep run-end versions, Checkpoint pattern, Remove with an

@@ -93,9 +93,13 @@ export interface EntrySession {
   ended_at: string | null;
   end_reason: string | null;
   runner_kind: string | null;
+  /** the runner's name (an SSH host's) */
+  runner: string | null;
   cost: number | null;
   cells: number;
   errors: number;
+  /** a host's session: what outputs/ held when it came back at the end (null: it couldn't) */
+  pulled?: string[] | null;
 }
 export interface Entry {
   id: string;

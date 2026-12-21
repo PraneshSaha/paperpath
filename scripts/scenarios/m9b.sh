@@ -3,9 +3,12 @@
 # page, edited by cell operations, outputs shown safely, an edit made outside PaperPath kept, and the layout
 # at 390 and 1280 px; then (M9b-1b) a kernel on this Mac: install, start, run, run all, interrupt, Keep alive,
 # a lost kernel and Restart and run all, Stop and the journal entry. Driven through a real, headed browser.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W
-# The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8.
-# Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (the scratch server's data folder), BASE.
+# M9b-2b (section H): a kernel on an SSH host (the user-space sshd in $WORK/sshd): pick it in Start kernel,
+# run, Push files, Pull outputs, the host going away (Can't reach the kernel) and back, Stop and the journal.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H
+# The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H needs it
+# started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H).
+# Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (the scratch server's data folder), BASE; WORK for H.
 set -u
 source "${0:A:h}/lib.sh"
 SEC=${1:?section}
@@ -246,6 +249,86 @@ J)  # Stop, and the journal keeps one entry per session
     const xs=qa("[data-testid=entry-session]").map(x=>norm(x.innerText)); const a=q("[data-testid=entry-session] a");
     return [xs.length>=2 && xs.some(x=>/kernel lost/.test(x)) && xs.some(x=>/stopped/.test(x)) && xs.every(x=>/ran \d+ cell/.test(x)) && /nb\?path=run\.ipynb/.test(a?.getAttribute("href")||""), xs.join(" | ").slice(0,200)];'
   shot J-journal-1280
+  ;;
+
+H)  # M9b-2b: a kernel on an SSH host; the runner's remote folder is under $WORK, never ~/.paperpath-remote
+  : ${WORK:?}
+  E=$(EXP)
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd) >/dev/null
+  BOX=$(apiSh POST /runners/ssh "{\"host\":\"pp-test\",\"name\":\"Box\",\"remote_dir\":\"$WORK/remote\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  shcheck H0 "setup: the test sshd and an SSH runner Box with its folder in the scratch dir" $([ -n "$BOX" ] && [ -f $WORK/sshd/port ] && echo 1 || echo 0) "runner=$BOX port=$(cat $WORK/sshd/port 2>/dev/null)"
+  apiSh PUT /experiments/$E/file '{"path":"helper.py","text":"X = 1\n"}' >/dev/null
+  apiSh POST /experiments/$E/notebooks '{"name":"remote"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=remote.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  OPS=$(C0=$C0 python3 -c '
+import json,os
+c0=os.environ["C0"]
+print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, helper\nimportlib.reload(helper)\nprint(\"helper\", helper.X)"},
+ {"op":"insert","after":c0,"type":"code","id":"h1","source":"import pathlib\npathlib.Path(\"outputs/plot.txt\").write_text(\"ok\")\nprint(\"wrote outputs/plot.txt\")"}]}))')
+  apiSh PATCH "/experiments/$E/notebook?path=remote.ipynb" "$OPS" >/dev/null
+  go "/journal/$E/nb?path=remote.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  click '[data-testid=nb-machine-ssh]'; sleep 0.8
+  check H1 "Start kernel lists This Mac and Box (SSH); picking Box says it's free, copied there, 12 h at most, and Start is on" '
+    const d=await waitFor(()=>q("[data-testid=nb-start-drawer]")); const t=norm(d?.innerText); const b=q("[data-testid=nb-machine-ssh]");
+    return [/This Mac/.test(t) && /Box \(SSH\)/.test(t) && b?.getAttribute("aria-pressed")==="true" && /Free \(your machine\)/.test(t) && /12 h at most/.test(t) && /Pull outputs/.test(t) && !q("[data-testid=nb-start]").disabled, t.slice(0,200)];'
+  shot H-start-1280
+  click '[data-testid=nb-start]'
+  check H2 "starting on Box: the toolbar names the host and the step it is on" '
+    await waitFor(()=>kst()==="starting"||kst()==="idle",10000);
+    const m=txt("[data-testid=nb-machine]"); return [/^Box · free/.test(m) && (kst()==="idle" || /…/.test(m)), kst()+" · "+m];'
+  waitJs 600 'q("[data-testid=kernel]")?.dataset.status==="idle"'
+  check H3 "the kernel is ready on Box (the session env installed there): Push files and Pull outputs are on the toolbar" '
+    return [kst()==="idle" && !!q("[data-testid=nb-push]") && !!q("[data-testid=nb-pull]") && /^Box · free/.test(txt("[data-testid=nb-machine]")), kst()+" · "+txt("[data-testid=nb-machine]")];'
+  js 'sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check H4 "a cell runs on the host, importing the experiment's own helper.py from the copied folder" '
+    await waitFor(()=>/helper 1/.test(outTxt(0)),30000); return [/helper 1/.test(outTxt(0)), outTxt(0)];'
+  shot H-ran-1280
+  apiSh PUT /experiments/$E/file '{"path":"helper.py","text":"X = 2\n"}' >/dev/null
+  click '[data-testid=nb-push]'
+  check H5 "Push files sends what changed (helper.py); running the cell again sees it" '
+    const t=await waitFor(()=>/Pushed/.test(toastTxt()) && toastTxt(),15000);
+    sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click();
+    await waitFor(()=>/helper 2/.test(outTxt(0)),30000);
+    return [/helper\.py/.test(t||"") && /helper 2/.test(outTxt(0)), (t||"no toast").slice(0,90)+" · "+outTxt(0)];'
+  js 'sel(1); return "ok";' >/dev/null; sleep 0.6
+  js 'cellEl(1).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  waitJs 40 '/wrote/.test(norm(qa(".nb-cell")[1]?.querySelector("[data-testid=nb-outputs]")?.innerText||""))'
+  click '[data-testid=nb-pull]'
+  check H6 "a cell writes outputs/plot.txt on the host; Pull outputs brings it back and says so" '
+    const t=await waitFor(()=>/Pulled outputs/.test(toastTxt()) && toastTxt(),15000);
+    return [/wrote/.test(outTxt(1)) && /plot\.txt/.test(t||""), outTxt(1)+" · "+(t||"no toast").slice(0,90)];'
+  shcheck H7 "the pulled file is in the experiment's sessions/<id>/outputs/" $(ls $HOMEDIR/experiments/$E/sessions/nbs-*/outputs/plot.txt >/dev/null 2>&1 && echo 1 || echo 0) "$(ls $HOMEDIR/experiments/$E/sessions 2>/dev/null | head -1)"
+  # the host goes away (sshd down and the shared connection closed, as a dropped network would)
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
+  ssh -F $WORK/sshd/ssh_config -o ControlPath=/tmp/pp-ssh-$(id -u)/%C -O exit pp-test >/dev/null 2>&1
+  waitJs 90 'q("[data-testid=kernel]")?.dataset.status==="unreachable"'
+  check H8 "the host stops answering: Can't reach the kernel, with the band saying it may still be running" '
+    const b=q("[data-testid=nb-unreachable]"); return [kst()==="unreachable" && /Can.t reach Box/.test(norm(b?.innerText)) && /may still be running/.test(norm(b?.innerText)) && /Can.t reach the kernel/.test(txt("[data-testid=kernel]")) && q("[data-testid=nb-push]")?.disabled, kst()+" · "+norm(b?.innerText).slice(0,100)];'
+  shot H-unreachable-1280
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd $(cat $WORK/sshd/port)) >/dev/null
+  waitJs 60 'q("[data-testid=kernel]")?.dataset.status==="idle"'
+  check H9 "the host answers again: the kernel is Idle and the band goes" '
+    return [kst()==="idle" && !q("[data-testid=nb-unreachable]") && /helper 2/.test(outTxt(0)), kst()];'
+  click '[data-testid=nb-stop]'
+  check H10 "Stop ends the kernel on Box" '
+    const t=await waitFor(()=>/Kernel stopped/.test(toastTxt()) && toastTxt(),8000);
+    await waitFor(()=>kst()==="none",30000); return [kst()==="none" && !!t, kst()+" · "+(t||"no toast")];'
+  go /journal/$E; sleep 2
+  check H11 "the journal has the Box session: stopped, cells run, and what outputs/ brought back" '
+    const x=await waitFor(()=>qa("[data-testid=entry-session]").map(e=>norm(e.innerText)).find(t=>/remote\.ipynb/.test(t)),20000);
+    return [!!x && /Box/.test(x) && /stopped/.test(x) && /outputs\/ pulled: plot\.txt/.test(x), (x||"none").slice(0,160)];'
+  shot H-journal-1280
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  go "/journal/$E/nb?path=remote.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  check H12 "390 px: the machine choice fits, no horizontal page scroll" '
+    await waitFor(()=>q("[data-testid=nb-machines]")); const r=q("[data-testid=nb-machines]").getBoundingClientRect();
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && r.right<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
+  shot H-start-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  shcheck H13 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
   ;;
 
 W)  # layout with the toolbar at 390 px

@@ -288,13 +288,16 @@ async def patch_notebook(eid: str, path: str, body: CellOps, rt: RT) -> dict[str
 
 class StartKernel(BaseModel):
     run_all: bool = False
+    runner_id: str = Field(default="local", max_length=40)  # this Mac, or an SSH host (M9b-2b)
 
 
 @router.post("/experiments/{eid}/notebook/kernel")
 async def start_kernel(eid: str, path: str, rt: RT, body: StartKernel | None = None) -> dict[str, Any]:
-    """Start a kernel on this Mac (other machines come in M9b-2)."""
+    """Start a kernel on the machine picked: this Mac at once; a host once it's connected and set up
+    (the toolbar follows the steps)."""
+    b = body or StartKernel()
     with _Err():
-        return await _kernels(rt).start(eid, path, run_all=bool(body and body.run_all))
+        return await _kernels(rt).start(eid, path, run_all=b.run_all, runner_id=b.runner_id)
 
 
 class RunCells(BaseModel):
@@ -306,6 +309,20 @@ async def run_cells(eid: str, path: str, body: RunCells, rt: RT) -> dict[str, An
     with _Err():
         n = await _kernels(rt).run(eid, path, body.cells, batch=body.cells is None or len(body.cells) > 1)
     return {"queued": n}
+
+
+@router.post("/experiments/{eid}/notebook/kernel/push")
+async def kernel_push(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    """A host's kernel: send the experiment's files changed since they were sent (never deletes there)."""
+    with _Err():
+        return {"files": await _kernels(rt).push(eid, path)}
+
+
+@router.post("/experiments/{eid}/notebook/kernel/pull")
+async def kernel_pull(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    """A host's kernel: bring its outputs/ into the experiment's sessions/<id>/outputs/."""
+    with _Err():
+        return {"files": await _kernels(rt).pull(eid, path)}
 
 
 @router.post("/experiments/{eid}/notebook/kernel/{op}")

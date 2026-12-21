@@ -1,6 +1,7 @@
 """PaperPath kernel files (docs/phases/M9b.md §9b.2, §9b.4). Standard library only: the same file is
 imported by the server on this Mac and copied next to the supervisor on remote machines, where it runs
-as a CLI over ssh/exec (`python _pp_kcli.py put|get|state|ctl <kernel dir> …`, bytes on stdin/stdout).
+as a CLI over ssh/exec (`python _pp_kcli.py put|get|state|poll|ctl <kernel dir> …`, bytes on stdin/stdout).
+`poll` is the one call a follower makes per tick: the state plus every open request's new bytes.
 
 Layout of a kernel directory:
     state.json                 the supervisor's state (alive, gen, ready, busy, heartbeat, …)
@@ -12,6 +13,7 @@ Every write is atomic (tmp + rename); readers only take bytes up to the last new
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -19,6 +21,8 @@ import time
 from typing import Any
 
 MAX_REQUEST = 256 * 1024
+POLL_BYTES = 16 * 1024 * 1024  # one poll's output bytes (the first request's always come whole)
+POLL_WANTS = 500
 CTL_OPS = ("interrupt", "restart", "shutdown", "keepalive")
 
 
@@ -41,13 +45,19 @@ def gen_dir(kdir: str, gen: int) -> str:
     return os.path.join(kdir, f"gen-{_int(gen, 'gen')}")
 
 
-def put(kdir: str, gen: int, req: dict[str, Any]) -> None:
-    """Write one execute request (seq from the request)."""
-    seq = _int(req.get("seq"), "seq")
+def encode(req: dict[str, Any]) -> bytes:
+    """A request as written, refused over MAX_REQUEST (checked before anything is sent anywhere)."""
+    _int(req.get("seq"), "seq")
     data = json.dumps(req, ensure_ascii=True).encode()
     if len(data) > MAX_REQUEST:
         raise ValueError("A cell is limited to 256 KB of code.")
-    atomic_write(os.path.join(gen_dir(kdir, gen), "in", f"{seq}.json"), data)
+    return data
+
+
+def put(kdir: str, gen: int, req: dict[str, Any]) -> None:
+    """Write one execute request (seq from the request)."""
+    data = encode(req)
+    atomic_write(os.path.join(gen_dir(kdir, gen), "in", f"{_int(req['seq'], 'seq')}.json"), data)
 
 
 def get(kdir: str, gen: int, seq: int, offset: int = 0) -> bytes:
@@ -72,6 +82,27 @@ def state(kdir: str) -> dict[str, Any] | None:
         return None
 
 
+def poll(kdir: str, wants: list[Any]) -> dict[str, Any]:
+    """The state, and each wanted request's bytes from its offset ([gen, seq, offset] → [gen, seq, offset,
+    bytes]), up to POLL_BYTES in all: what doesn't fit comes on the next poll."""
+    if not isinstance(wants, list) or len(wants) > POLL_WANTS:
+        raise ValueError("bad poll")
+    out: list[list[Any]] = []
+    room = POLL_BYTES
+    for w in wants:
+        if not isinstance(w, list) or len(w) != 3:
+            raise ValueError("bad poll")
+        gen, seq, off = (_int(x, "number") for x in w)
+        data = get(kdir, gen, seq, off)
+        if not data:
+            continue
+        if out and len(data) > room:
+            break
+        out.append([gen, seq, off, data])
+        room -= len(data)
+    return {"state": state(kdir), "out": out}
+
+
 def ctl(kdir: str, op: str) -> None:
     if op not in CTL_OPS:
         raise ValueError("bad control")
@@ -82,12 +113,17 @@ def ctl(kdir: str, op: str) -> None:
 
 def main(argv: list[str]) -> int:
     cmd, kdir = argv[0], argv[1]
-    if cmd == "put":
-        put(kdir, int(argv[2]), json.loads(sys.stdin.buffer.read()))
+    if cmd == "put":  # a JSON list of requests on stdin
+        for req in json.loads(sys.stdin.buffer.read()):
+            put(kdir, int(argv[2]), req)
     elif cmd == "get":
         sys.stdout.buffer.write(get(kdir, int(argv[2]), int(argv[3]), int(argv[4]) if len(argv) > 4 else 0))
     elif cmd == "state":
         sys.stdout.write(json.dumps(state(kdir)))
+    elif cmd == "poll":  # [[gen, seq, offset], …] on stdin; the bytes come back base64
+        r = poll(kdir, json.loads(sys.stdin.buffer.read() or b"[]"))
+        r["out"] = [[g, q, o, base64.b64encode(d).decode()] for g, q, o, d in r["out"]]
+        sys.stdout.write(json.dumps(r))
     elif cmd == "ctl":
         ctl(kdir, argv[2])
     else:

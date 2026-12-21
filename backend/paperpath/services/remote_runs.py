@@ -864,13 +864,9 @@ class SshBackend:
 
     async def install(self, rid: str, t: remote.Target, spec: base.RunSpec) -> None:
         await self.ready(rid, t)
-        h = spec.env_hash
-        if not await remote.env_ready(t, h):
-            self.drv.line(rid, f"Installing the environment on {t.host} ({', '.join(spec.requirements)})…")
-            await remote.install_env(
-                t, h, spec.requirements, envs.PYTHON_VERSION, lambda s: self.drv.line(rid, s)
-            )
-            self.drv.line(rid, "Environment ready.")
+        await remote.ensure_env(
+            t, spec.env_hash, spec.requirements, envs.PYTHON_VERSION, lambda s: self.drv.line(rid, s)
+        )
 
     def python(self, spec: base.RunSpec) -> str:
         return f"{{run}}/../../envs/{spec.env_hash}/bin/python"

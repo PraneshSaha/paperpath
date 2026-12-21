@@ -59,6 +59,44 @@ server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
   and archives a runner whose history has sessions (the FK is RESTRICT).
 - Not yet: `/runs` listing sessions (with the first paid session, 2c).
 
+**Status (2026-12-21)**: M9b-2b built (notebook kernels on SSH hosts). No migration (`ref_json` and
+`deadline_at` were there). As built, differing from the text below:
+- **One link per machine** in `services/kernels.py`: `LocalLink` (in-process) and `SshLink` (one
+  `_pp_kcli` call per step over the ControlMaster ssh). The follower's step is a new `_pp_kcli poll`: the
+  state *and* every open request's new bytes from the offsets asked for, in one call (16 MB a poll; base64
+  over ssh). Each request's bytes are kept and its outputs rebuilt from all of them, so a follower that
+  starts again (PaperPath restarted) reads from 0 and replaces the outputs once. Local uses the same poll.
+  `put` over the CLI takes a list, so a batch is one call. Delays: SSH 0.5 s while bytes arrive, doubling to
+  2 s while busy, 5 s idle; Local as before.
+- **Shared steps in `runners/remote.py`**, used by runs and sessions alike: `ensure_env` (check + install),
+  `push_tree` / `pull_tree` (both report the files moved; pulls are now `rsync -rt` for runs too: no links,
+  owners or devices come back) and `start_detached` (the `trap '' HUP; exec … &` start that `start_run` had).
+- **Starting on a host** returns at once ("Starting…"); the toolbar's machine line shows the step
+  (connecting, environment, copying, starting). The kernel's folder is `kernels/<id>/` with the snapshot in
+  `work/` (cwd; `config.json` `cwd` may now be relative to the kernel folder) and an empty `outputs/`. A start
+  that fails ends `failed` with the reason in `ref_json`; the page shows a "Didn't start" pill and the reason
+  (not in the mock). A start cut off by PaperPath closing is ended `failed` at boot. The local kernel folder
+  keeps the staging copy and `session.log` (connect, uv's install output, volume lines).
+- **Unreachable** (not a column): a host whose poll fails for 20 s (`PAPERPATH_NB_UNREACHABLE_S`) shows "Can't
+  reach the kernel" with a band; that time doesn't count towards lost, the heartbeat window restarts when it
+  answers, and past the deadline it's ended lost. Run, Restart, Push and Pull say they can't reach it (502).
+- **Ending**: the session is marked ended first (the toolbar frees at once), then `outputs/` is pulled once
+  into `sessions/<id>/outputs/` and the volumes come home, for every end reason (stop, idle, deadline, lost),
+  rather than pull → release → ended. The 200 MB limit is per file (`--max-size`), not a total.
+- **Volumes**: `VolumeSync` driven by the kernel manager (sharing the runs' per-host cache locks); a volume's
+  `{run}/../../volwork/…` path becomes `{kdir}/../../volwork/…`, which the supervisor fills in; `work/volumes`
+  links to the session's `runs/<id>/volumes/`, as a run's `volumes/` does.
+- **Journal**: a host session's entry names the host and lists what `outputs/` held once back.
+- **Tests**: `tests/backend/unit/test_kernel_links.py` (ids, quoting, one call per step, a missing folder vs
+  a silent host), `_pp_kcli` poll and list put in `test_kernel_supervisor.py`;
+  `tests/backend/integration/test_kernels_ssh.py` over the user-space sshd (start, run, Push, Pull, restart
+  PaperPath mid-cell → output once, unreachable then back, Stop pulls and versions the volume, killed
+  supervisor → lost, idle, deadline, a refused host → failed). `m9b.sh` section H (headed, 390 and 1280 px):
+  m9b 54/54 (run order S F E M O X L K R I A D J W H; the server also gets `PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config`),
+  m9a 60/60, m9c 30/30; the backend suite 1290 passed.
+- Not yet: removing a host's `kernels/<id>/` after the session (they stay, small); the poll touching
+  `.heartbeat` (a pod's dead-man, 2c); RunPod and Modal in the machine choice ("come next").
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

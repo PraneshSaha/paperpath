@@ -182,3 +182,39 @@ def test_kcli_reads_only_whole_lines_and_checks_numbers(tmp_path):
         kcli.put(str(tmp_path), 0, {"seq": 1, "code": "x" * (kcli.MAX_REQUEST + 1)})
     with pytest.raises(ValueError):
         kcli.ctl(str(tmp_path), "rm")
+
+
+def test_kcli_poll_is_state_plus_new_bytes_in_one_call(tmp_path, monkeypatch):
+    """§9b.4: a follower's one call per tick; offsets checked, a budget per poll, the first request whole."""
+    import base64
+    import io
+    import subprocess
+    import sys
+
+    k = str(tmp_path)
+    kcli.atomic_write(str(tmp_path / "state.json"), b'{"alive": true, "gen": 0}')
+    out = tmp_path / "gen-0" / "out"
+    out.mkdir(parents=True)
+    (out / "0.jsonl").write_bytes(b'{"a":1}\n{"b":2}\n')
+    (out / "1.jsonl").write_bytes(b'{"c":3}\n{"d"')
+    r = kcli.poll(k, [[0, 0, 0], [0, 1, 0], [0, 2, 0]])
+    assert r["state"]["alive"] and r["out"] == [[0, 0, 0, b'{"a":1}\n{"b":2}\n'], [0, 1, 0, b'{"c":3}\n']]
+    assert kcli.poll(k, [[0, 0, 8]])["out"] == [[0, 0, 8, b'{"b":2}\n']]  # from the offset asked for
+    monkeypatch.setattr(kcli, "POLL_BYTES", 10)
+    assert [x[1] for x in kcli.poll(k, [[0, 0, 0], [0, 1, 0]])["out"]] == [0]  # the rest next time
+    for bad in ([[0, -1, 0]], [[0, 0]], [["0", 0, 0]], "x", [[0, 0, 0]] * (kcli.POLL_WANTS + 1)):
+        with pytest.raises(ValueError):
+            kcli.poll(k, bad)  # type: ignore[arg-type]
+
+    # the same over the CLI (as ssh runs it): a list put on stdin, poll's bytes as base64
+    cli = [sys.executable, kcli.__file__]
+    reqs = [
+        {"seq": 5, "batch": "b", "cell_id": "c5", "code": "1"},
+        {"seq": 6, "batch": "b", "cell_id": "c6", "code": "2"},
+    ]
+    assert subprocess.run([*cli, "put", k, "0"], input=json.dumps(reqs).encode()).returncode == 0
+    assert sorted(p.name for p in (tmp_path / "gen-0" / "in").iterdir()) == ["5.json", "6.json"]
+    p = subprocess.run([*cli, "poll", k], input=b"[[0, 0, 8]]", capture_output=True)
+    v = json.load(io.BytesIO(p.stdout))
+    assert v["state"]["gen"] == 0 and base64.b64decode(v["out"][0][3]) == b'{"b":2}\n'
+    assert subprocess.run([*cli, "poll", k], input=b"[[0, 0, -1]]", capture_output=True).returncode != 0

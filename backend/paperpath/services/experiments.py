@@ -658,7 +658,8 @@ def entries(
         "j.discussion_id, j.source_json, j.session_id, ns.notebook, ns.started_at, ns.ended_at, ns.end_reason, ns.kind, "
         "ns.cost_actual, "
         "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state IN ('ok','error')), "
-        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state = 'error') "
+        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state = 'error'), "
+        "(SELECT name FROM runners WHERE id = ns.runner_id), ns.ref_json "
         "FROM journal_entries j LEFT JOIN notebook_sessions ns ON ns.id = j.session_id LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
         "LEFT JOIN impl_runs r ON r.id = j.run_id LEFT JOIN runners rn ON rn.id = r.runner_id "
         f"WHERE {' AND '.join(where)} ORDER BY j.created_at DESC, j.rowid DESC LIMIT ?",
@@ -678,7 +679,10 @@ def entries(
                     "discussion_id": r[18], "source": json.loads(r[19]) if r[19] else None,
                     "session": {"id": r[20], "notebook": r[21], "started_at": r[22], "ended_at": r[23],
                                 "end_reason": r[24], "runner_kind": r[25], "cost": r[26], "cells": r[27],
-                                "errors": r[28]} if r[20] else None, "finding": None})  # fmt: skip
+                                "errors": r[28], "runner": r[29],
+                                # a host's session: what outputs/ held once back at its end (None: it couldn't)
+                                **{k: v for k, v in (json.loads(r[30]) if r[30] else {}).items() if k == "pulled"}}
+                    if r[20] else None, "finding": None})  # fmt: skip
     if not found:
         return out
     merged = sorted(out + found, key=lambda x: x["created_at"], reverse=True)
