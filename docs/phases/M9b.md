@@ -319,6 +319,12 @@ RunPod CPU pod (2 vCPU, 4 GB, $0.06/hr), kernel ready in 31 s; a cell printing e
 lines arrived, output latency p50 1.27 s, p95 1.95 s, max 2.16 s (pod clock offset 0.22 s corrected); Stop
 pulled outputs and released the pod; cost $0.0011.
 
+**Live check (2026-12-22, the user ran `scripts/modal_smoke.py --session`, `modal-session-20261222-114935.json`)**: 10/10
+checks. Modal CPU sandbox ready in 30 s (image build included); 40 of 40 lines arrived, output latency p50 9.4 s,
+p95 12.1 s, max 12.5 s; one state.json read p50 1.34 s vs one folder listing p50 0.39 s; Push → kernel sees the file
+13.0 s; Pull 7.6 s; PaperPath restart → same kernel answers in 8.7 s (stdin index 6 → 1007); Stop 20.4 s, nothing left
+running; cost $0.0075.
+
 ## 9b.4a Modal transport without `exec` (redesigned 2026-12-21, Fable-reviewed §R2)
 **Why.** The user's live spike never got one `exec` through: `exec` in modal 1.7.1 (both sandbox
 implementations, `exec_via_tcr`) connects straight to the sandbox's own host `task-….w.modal.host`, and
