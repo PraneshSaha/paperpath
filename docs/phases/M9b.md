@@ -273,6 +273,11 @@ function on Local, over ssh on SSH/RunPod, through `exec` on Modal; one set of u
   sandboxes tagged `{paperpath, session}`, pods named with the session id (`_RUN_NAME` accepts `nbs-…`);
   sessions reattach **before** the boot sweep; an ended session's machine is swept as before.
 
+**Live check (2026-12-22, the user ran `scripts/runpod_smoke.py --session`, `runpod-session-20261222-100853.json`)**:
+RunPod CPU pod (2 vCPU, 4 GB, $0.06/hr), kernel ready in 31 s; a cell printing every 0.5 s for 20 s: all 40
+lines arrived, output latency p50 1.27 s, p95 1.95 s, max 2.16 s (pod clock offset 0.22 s corrected); Stop
+pulled outputs and released the pod; cost $0.0011.
+
 ## 9b.4a Modal transport without `exec` (redesigned 2026-12-21, Fable-reviewed §R2)
 **Why.** The user's live spike never got one `exec` through: `exec` in modal 1.7.1 (both sandbox
 implementations, `exec_via_tcr`) connects straight to the sandbox's own host `task-….w.modal.host`, and
