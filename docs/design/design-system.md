@@ -249,6 +249,25 @@ Rules:
   in a warn `Callout`), then its journal. Right (360px): Run (command, runner select limited to Local and
   SSH, time limit, `EnvConfirm` with `noun="experiment"` until the env is ready, Run/Stop, live console)
   and Runs.
+- **Find answers (M12)** (`components/research/Answers.tsx`, `routes/reader/ReadingFor.tsx`): one line on a
+  question's card (Board, and each question in the reader's Questions tab), `AnswersLine`: **Find answers**
+  (`Button sm` with the search icon; "Find more" once answered; its title says what leaves the computer), a
+  `.spin` and the search's step with Show while it runs, then "N possible answers" (a link) with a good `Pill`
+  "k may answer" and "· looked …". **Possible answers** is a `Drawer` (`/research?item=<id>&answers=1`): the
+  question in a `surface-2` box; while running, the step and a line saying it keeps going if closed; then at
+  most one warn `Callout` (similarity only, with the Preferences link; AI ranking failed or some unranked, with
+  Retry ranking), groups under `.label` headings (May answer it, Related, Not ranked yet; unlikely behind
+  "Show N unlikely"; dismissed behind "Show N dismissed") and a footer line with Search more widely / Search
+  again. A candidate (`CandidateCard`) is a bordered `surface` box: serif title, a muted meta line (authors ·
+  year · venue · citations), pills (cites X (acc) or wider search; In your library (good) / PDF may be available
+  / No PDF found (warn); the likelihood (good/warn/neutral) or "similarity 0.42"; No abstract available), an
+  `AI` pill before the reason, the quote as an italic serif line with a 3px accent rule and "— from the
+  abstract", then Read now (primary; Open once read) and Not relevant (ghost; a toast with Undo).
+  **Reading for your question** is an accent-bordered `accent-weak` box pinned at the top of the reader's
+  Questions tab (opened by `?item=`) and beside the no-PDF empty state: the question, where it came from, any
+  answer recorded from this paper (`VerdictPill` + words with a good rule), Record answer (the one
+  `FindingForm`, with the paper cited and "answers it" ticked), Not relevant and "← Back to possible answers".
+  `FindingForm` has a **Paper** field (a removable `Pill`, or "+ Cite a paper" → `PaperSearch`).
 
 ## 5. Product rules expressed in UI
 - **AI providers:**
@@ -347,6 +366,10 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-22 (M12)**: Find answers. `AnswersLine`, the Possible answers drawer, `CandidateCard`, the pinned
+  Reading for your question box; `FindingForm` gains the Paper field (`paper`, `answers`, `onSaved`) and is
+  exported for inline use; the reader's no-PDF state offers Upload PDF and the DOI page; `Callout` passes
+  `data-testid` through.
 - **2026-12-22 (M9b-3)**: notebook kernels on Modal. The Start kernel choice offers Modal ("paid · output every
   few seconds"); `PaidConfirmDrawer`'s session mode for Modal says the sandbox ends with the kernel, and the
   notebook drawer adds the output-lag `Callout` and Modal's file and image lines (Push files at most 5 MB).

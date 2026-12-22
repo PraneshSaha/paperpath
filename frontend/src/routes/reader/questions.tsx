@@ -1,19 +1,22 @@
 /** Note a question or experiment idea while reading: from a selection (the passage becomes its source) or
  * from the panel's Questions tab. Each one goes to the Research board, tied to this paper and, by default,
  * the path it's read for. */
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HelpCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { ErrorText } from "../../components/ui/field";
+import { AnswersLine } from "../../components/research/Answers";
 import { VerdictPill } from "../../components/research/Findings";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { useToast } from "../../components/toast";
 import { dayLabel } from "../../lib/journal";
+import { reader } from "../../lib/library";
 import { bank, type ItemKind } from "../../lib/passes";
+import { ReadingFor } from "./ReadingFor";
 import { useReader } from "./store";
 
 const ICON = { size: 15, strokeWidth: 1.6 } as const;
@@ -146,9 +149,13 @@ export function useQuestionSaved() {
 export function QuestionsTab({ paperId, pathId, page }: { paperId: number; pathId: string | null; page: number }) {
   const q = usePaperItems(paperId);
   const toast = useToast((s) => s.show);
+  const navigate = useNavigate();
+  const readFor = useSearch({ from: "/read/$paperId" }).item;
+  const title = useQuery({ queryKey: ["reader", paperId], queryFn: () => reader.boot(paperId) }).data?.paper.title ?? "";
   const items = q.data?.items ?? [];
   return (
     <>
+      {readFor && <ReadingFor itemId={readFor} paperId={paperId} paperTitle={title} />}
       <QuestionForm paperId={paperId} pathId={pathId} page={page} onSaved={(k) => toast(k === "experiment" ? "Experiment idea saved" : "Question saved")} />
       <QueryState pending={q.isPending} error={q.error}>
         {items.length === 0 ? (
@@ -169,6 +176,7 @@ export function QuestionsTab({ paperId, pathId, page }: { paperId: number; pathI
                   {i.source?.label && <span>· {i.source.label}</span>}
                   {i.findings.length > 0 && <VerdictPill f={i.findings[i.findings.length - 1]} />}
                 </span>
+                {i.stage !== "dropped" && <AnswersLine item={i} compact onOpen={() => void navigate({ to: "/research", search: { item: i.id, answers: 1 } })} />}
               </li>
             ))}
           </ul>

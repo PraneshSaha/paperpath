@@ -1,6 +1,7 @@
 /** Primary papers, the five passes and the question bank (docs/phases/M7.md): API, types, live hooks. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, download, get, patch, post, put } from "./api";
+import type { AnswerSummary } from "./answers";
 import { useSSE } from "./sse";
 
 const enc = encodeURIComponent;
@@ -90,6 +91,8 @@ export interface ResearchItem {
   findings: Finding[];
   /** M11-3: the finding it came out of ("New question from this"). */
   raised_by: { finding_id: string; verdict: Verdict; item: { id: string; text: string } } | null;
+  /** M12: Find answers on this question (null until it's been searched) */
+  answers?: AnswerSummary | null;
 }
 export interface ItemList {
   items: ResearchItem[];

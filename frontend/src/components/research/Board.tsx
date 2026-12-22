@@ -14,6 +14,7 @@ import { Button } from "../ui/button";
 import { Drawer } from "../ui/drawer";
 import { Pill } from "../ui/pill";
 import { QueryState } from "../ui/state";
+import { AnswersDrawer, AnswersLine } from "./Answers";
 import { FindingDrawer, type FindingTarget } from "./FindingForm";
 import { VerdictPill } from "./Findings";
 import { ItemCard, NewItemForm, RaisedBy } from "./ItemCard";
@@ -25,7 +26,24 @@ const COLUMNS: { id: string; label: string; stages: ItemStage[]; empty: string }
   { id: "dropped", label: "Dropped", stages: ["dropped"], empty: "Nothing dropped." },
 ];
 
-export function Board({ paperId, creating, onCreated, openItem, onOpenItem }: { paperId: number | null; creating: boolean; onCreated: () => void; openItem: string | null; onOpenItem: (id: string | null) => void }) {
+export function Board({
+  paperId,
+  creating,
+  onCreated,
+  openItem,
+  onOpenItem,
+  answersFor,
+  onAnswers,
+}: {
+  paperId: number | null;
+  creating: boolean;
+  onCreated: () => void;
+  openItem: string | null;
+  onOpenItem: (id: string | null) => void;
+  /** the question whose Possible answers are open (M12) */
+  answersFor: string | null;
+  onAnswers: (id: string | null) => void;
+}) {
   const [kind, setKind] = useState<"all" | ItemKind>("all");
   const [pathId, setPathId] = useState("");
   const [sel, setSel] = useState<string[]>([]);
@@ -72,7 +90,7 @@ export function Board({ paperId, creating, onCreated, openItem, onOpenItem }: { 
                 <h3 className="label flex items-center gap-1.5 px-1">
                   {c.label} <span className="rounded-full bg-surface px-1.5 text-[11px]">{its.length}</span>
                 </h3>
-                {its.length ? its.map((i) => <BoardCard key={i.id} item={i} selected={sel.includes(i.id)} onToggle={() => toggle(i.id)} onOpen={() => onOpenItem(i.id)} />) : <p className="m-0 px-1 text-[12.5px] text-muted">{c.empty}</p>}
+                {its.length ? its.map((i) => <BoardCard key={i.id} item={i} selected={sel.includes(i.id)} hot={answersFor === i.id} onToggle={() => toggle(i.id)} onOpen={() => onOpenItem(i.id)} onAnswers={() => onAnswers(i.id)} />) : <p className="m-0 px-1 text-[12.5px] text-muted">{c.empty}</p>}
               </section>
             );
           })}
@@ -110,15 +128,16 @@ export function Board({ paperId, creating, onCreated, openItem, onOpenItem }: { 
       />
       <ExtendQuestionDrawer itemId={extending} onClose={() => setExtending(null)} />
       <FindingDrawer target={recording} onClose={() => setRecording(null)} />
+      <AnswersDrawer itemId={answersFor} onClose={() => onAnswers(null)} />
     </div>
   );
 }
 
-function BoardCard({ item, selected, onToggle, onOpen }: { item: ResearchItem; selected: boolean; onToggle: () => void; onOpen: () => void }) {
+function BoardCard({ item, selected, hot, onToggle, onOpen, onAnswers }: { item: ResearchItem; selected: boolean; hot: boolean; onToggle: () => void; onOpen: () => void; onAnswers: () => void }) {
   const navigate = useNavigate();
   const last = item.findings[item.findings.length - 1];
   return (
-    <article className={cn("card flex flex-col gap-1.5 !p-2.5 text-[13px]", selected && "outline outline-2 -outline-offset-1 outline-accent")} data-testid="board-card" data-stage={item.stage}>
+    <article className={cn("card flex flex-col gap-1.5 !p-2.5 text-[13px]", (selected || hot) && "outline outline-2 -outline-offset-1 outline-accent")} data-testid="board-card" data-stage={item.stage}>
       <div className="flex items-start gap-2">
         {item.stage !== "dropped" && <input type="checkbox" aria-label={`Select: ${item.text}`} className="mt-[3px]" checked={selected} onChange={onToggle} />}
         <button type="button" className="min-w-0 flex-1 text-left hover:text-accent" onClick={onOpen} data-testid="board-open">
@@ -147,6 +166,7 @@ function BoardCard({ item, selected, onToggle, onOpen }: { item: ResearchItem; s
         </div>
       )}
       {item.stage === "answered" && !item.findings.some((f) => f.answers) && <span className="text-[12px] text-muted">answered (no finding)</span>}
+      {item.stage !== "dropped" && <AnswersLine item={item} onOpen={onAnswers} />}
       {item.experiments.length > 0 && (
         <span className="text-[12px] text-muted">
           Tested in{" "}

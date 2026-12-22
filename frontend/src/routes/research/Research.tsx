@@ -95,8 +95,10 @@ export function ResearchPage() {
           paperId={paperId}
           creating={creating}
           onCreated={() => setCreating(false)}
-          openItem={search.item ?? null}
+          openItem={search.answers ? null : (search.item ?? null)}
           onOpenItem={(id) => void navigate({ to: "/research", search: id ? { item: id } : {} })}
+          answersFor={search.answers ? (search.item ?? null) : null}
+          onAnswers={(id) => void navigate({ to: "/research", search: id ? { item: id, answers: 1 } : {} })}
         />
       )}
       {view === "journal" && <JournalView paperId={paperId} />}

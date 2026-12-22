@@ -22,6 +22,7 @@ import { cn } from "../../lib/utils";
 import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
 import { QuestionForm, useQuestionSaved } from "./questions";
+import { ReadingFor } from "./ReadingFor";
 import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
@@ -49,29 +50,51 @@ export function Reader() {
 
 function ReaderBody({ boot }: { boot: ReaderBoot }) {
   const f = boot.file;
-  const nodeParam = useSearch({ from: "/read/$paperId" }).node;
+  const { node: nodeParam, item: readFor } = useSearch({ from: "/read/$paperId" });
   const qc = useQueryClient();
+  const upl = useRef<HTMLInputElement>(null);
+  const uploadPdf = useMutation({ mutationFn: (file: File) => lib.uploadFor(boot.paper.id, file), onSuccess: () => void qc.invalidateQueries() });
+  // read for a question (Find answers' Read now, M12): the Questions tab opens with it pinned
+  useEffect(() => {
+    if (readFor) useReader.getState().setPanel("questions");
+  }, [readFor]);
   const fetchPdf = useMutation({ mutationFn: () => lib.fetch({ paper_id: boot.paper.id }), onSuccess: () => void qc.invalidateQueries() });
   if (!f || !f.exists)
     return (
       <div className="wrap">
         <BackLink node={boot.nodes.find((n) => n.id === nodeParam) ?? boot.nodes[0]} />
         <h1 className="font-paper">{boot.paper.title}</h1>
+        {readFor && <ReadingFor itemId={readFor} paperId={boot.paper.id} paperTitle={boot.paper.title} />}
         <EmptyState
-          title={f ? "The PDF file is missing" : "No PDF for this paper yet"}
+          title={f ? "The PDF file is missing" : readFor ? "No PDF found for this paper" : "No PDF for this paper yet"}
           actions={
             !f && (
-              <Button variant="primary" onClick={() => fetchPdf.mutate()} disabled={fetchPdf.isPending}>
-                Get the PDF
-              </Button>
+              <>
+                <Button variant={readFor ? "default" : "primary"} onClick={() => fetchPdf.mutate()} disabled={fetchPdf.isPending} data-testid="get-pdf">
+                  {readFor ? "Try downloading" : "Get the PDF"}
+                </Button>
+                <Button variant={readFor ? "primary" : "default"} onClick={() => upl.current?.click()} disabled={uploadPdf.isPending} data-testid="upload-pdf">
+                  Upload PDF
+                </Button>
+                <input ref={upl} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => e.target.files?.[0] && uploadPdf.mutate(e.target.files[0])} />
+                {boot.paper.doi && (
+                  <Button variant="ghost" asChild>
+                    <a href={`https://doi.org/${boot.paper.doi}`} target="_blank" rel="noreferrer">
+                      Open the DOI page
+                    </a>
+                  </Button>
+                )}
+              </>
             )
           }
         >
           {f
             ? "The file was moved or deleted. Put it back (or add it again from the Library) and your highlights will return."
-            : "PaperPath only has this paper's details. Download an open-access copy, or upload one from the Library."}
+            : readFor
+              ? "No open-access copy is known. If you have the PDF (from your library or the publisher), upload it; you can still record an answer from the abstract."
+              : "PaperPath only has this paper's details. Download an open-access copy, or upload one."}
         </EmptyState>
-        <ErrorText error={fetchPdf.error} />
+        <ErrorText error={fetchPdf.error ?? uploadPdf.error} />
       </div>
     );
   return <Viewer boot={boot} fileId={f.id} />;

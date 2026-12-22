@@ -56,9 +56,11 @@ const read = createRoute({
   path: "/read/$paperId",
   component: lazyRouteComponent(() => import("./routes/reader/Reader"), "Reader"),
   // node: the path node the paper is read for (stepper + quiz); page: open at this 1-based page
-  validateSearch: (s: Record<string, unknown>): { node?: string; page?: number } => ({
+  // item: the question it's read for (Find answers' Read now, M12): the Questions tab opens with it pinned
+  validateSearch: (s: Record<string, unknown>): { node?: string; page?: number; item?: string } => ({
     ...(typeof s.node === "string" && s.node ? { node: s.node } : {}),
     ...(Number.isInteger(Number(s.page)) && Number(s.page) > 0 ? { page: Number(s.page) } : {}),
+    ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
   }),
 });
 // A primary paper's five passes, wide (M7): pass 2's dimensions and the critique. path: whose dimensions.
@@ -73,9 +75,11 @@ const passesPage = createRoute({
 const researchPage = createRoute({
   getParentRoute: () => root,
   path: "/research",
-  validateSearch: (s: Record<string, unknown>): { view?: "journal" | "discussions"; item?: string } => ({
+  // item: the question open in its drawer; answers=1: its Possible answers instead (M12)
+  validateSearch: (s: Record<string, unknown>): { view?: "journal" | "discussions"; item?: string; answers?: 1 } => ({
     ...(s.view === "journal" || s.view === "discussions" ? { view: s.view } : {}),
     ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
+    ...(String(s.answers) === "1" ? { answers: 1 as const } : {}),
   }),
   component: lazyRouteComponent(() => import("./routes/research/Research"), "ResearchPage"),
 });

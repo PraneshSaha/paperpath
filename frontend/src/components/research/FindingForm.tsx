@@ -11,7 +11,9 @@ import { Segmented } from "../ui/bits";
 import { Button } from "../ui/button";
 import { Drawer } from "../ui/drawer";
 import { ErrorText, Field } from "../ui/field";
+import { Pill } from "../ui/pill";
 import { Toolbar } from "../ui/toolbar";
+import { PaperSearch } from "../PaperSearch";
 
 export interface FindingTarget {
   /** the questions it can be about (an experiment's questions, or one question) */
@@ -20,6 +22,10 @@ export interface FindingTarget {
   itemIds: string[];
   experiment?: { id: string; runs: ExpRun[] } | null;
   runId?: string | null;
+  /** the paper it cites, to start with (Record answer from a paper read for the question, M12) */
+  paper?: { id: number; title: string } | null;
+  /** the "This answers the question" box, ticked to start with */
+  answers?: boolean;
 }
 
 export function FindingDrawer({ target, onClose }: { target: FindingTarget | null; onClose: () => void }) {
@@ -30,14 +36,16 @@ export function FindingDrawer({ target, onClose }: { target: FindingTarget | nul
   );
 }
 
-function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => void }) {
+export function FindingForm({ target, onDone, onSaved }: { target: FindingTarget; onDone: () => void; onSaved?: () => void }) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const [ids, setIds] = useState<string[]>(target.itemIds);
   const [verdict, setVerdict] = useState<Verdict | "">("");
   const [runId, setRunId] = useState(target.runId ?? "");
   const [body, setBody] = useState("");
-  const [answers, setAnswers] = useState(false);
+  const [answers, setAnswers] = useState(target.answers ?? false);
+  const [paper, setPaper] = useState(target.paper ?? null);
+  const [findingPaper, setFindingPaper] = useState(false);
   const runs = target.experiment?.runs ?? [];
   const run = runs.find((r) => r.id === runId) ?? null;
   const [cite, setCite] = useState<string[]>(Object.keys(run?.metrics ?? {}));
@@ -64,13 +72,15 @@ function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => 
         answers,
         experiment_id: target.experiment?.id ?? null,
         run_id: runId || null,
+        paper_id: paper?.id ?? null,
         metrics: Object.keys(cited).length ? cited : null,
         drafted: draftText !== null && body.trim() === draftText.trim(),
       }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["bank"] });
       void qc.invalidateQueries({ queryKey: ["journal"] });
-      toast(r.ids.length > 1 ? `Finding saved for ${r.ids.length} questions` : "Finding saved");
+      toast(r.ids.length > 1 ? `Finding saved for ${r.ids.length} questions` : paper && answers ? "Answer recorded · question answered" : "Finding saved");
+      onSaved?.();
       onDone();
     },
   });
@@ -114,6 +124,25 @@ function FindingForm({ target, onDone }: { target: FindingTarget; onDone: () => 
           {run?.metrics_error && <span className="text-[12px] text-muted">metrics.json wasn't read: {run.metrics_error}</span>}
         </Field>
       )}
+      <div className="flex flex-col gap-1.5" data-testid="finding-paper">
+        <span className="text-[12.5px] font-medium">Paper</span>
+        {paper ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Pill wrap className="max-w-full font-paper">
+              {paper.title}
+              <button type="button" aria-label="Don't cite this paper" className="text-muted hover:text-fg" onClick={() => setPaper(null)}>
+                ×
+              </button>
+            </Pill>
+          </span>
+        ) : findingPaper ? (
+          <PaperSearch onPick={(id, title) => (setPaper({ id, title }), setFindingPaper(false))} />
+        ) : (
+          <Button size="sm" variant="ghost" className="self-start" onClick={() => setFindingPaper(true)} data-testid="cite-paper">
+            + Cite a paper
+          </Button>
+        )}
+      </div>
       {run && (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={() => draft.mutate()} disabled={!ids.length || draft.isPending} data-testid="draft-finding">
