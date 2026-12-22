@@ -201,6 +201,12 @@ N)  # Note a question while reading: from a selection (q) with the quote, and fr
   $AB press Escape >/dev/null; js 'document.activeElement?.blur(); return 1;' >/dev/null
   $AB press Q >/dev/null; sleep 0.4
   check N8 "Shift+Q toggles the Questions tab" 'return [!q("nav[aria-label=Panel] [aria-current=page]")?.innerText.startsWith("Questions"), "current "+(q("nav[aria-label=Panel] [aria-current=page]")?.innerText||"closed")];'
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  selectText '^GridPool divides every region' 0.95 end
+  menu "Note a question"; sleep 0.5
+  check N9 "near the bottom of the window the question form is fully on screen" 'const d = q("[data-testid=question-form]")?.closest("[role=dialog]"); const r = d?.getBoundingClientRect(); return [!!r && r.top >= 0 && r.bottom <= innerHeight + 0.5 && d.scrollHeight <= d.clientHeight + 1, r ? Math.round(r.top)+"-"+Math.round(r.bottom)+" of "+innerHeight : "no form"];'
+  shot N9-question-form-near-bottom
+  $AB press Escape >/dev/null; $AB press Escape >/dev/null
   ;;
 
 V)  # area asks: vision on (dev model) and off (qwen3:1.7b)

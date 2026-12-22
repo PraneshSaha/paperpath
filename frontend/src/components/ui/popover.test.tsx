@@ -37,4 +37,27 @@ describe("Popover placement for growing content (the Explain answer)", () => {
     );
     expect(screen.getByRole("dialog", { name: "Menu" }).style.top).toBe("724px");
   });
+
+  it("without grow, content too tall for below opens above, or as low as fits, always on screen", () => {
+    const tall = (h: number) => Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => h });
+    try {
+      tall(300); // the Note a question form near the end of the page: room above
+      const a = render(
+        <Popover anchor={at(700)} onClose={() => undefined} label="Form">
+          form
+        </Popover>,
+      );
+      expect(a.getByRole("dialog", { name: "Form" }).style.top).toBe(`${700 - 300 - 6}px`);
+      a.unmount();
+      tall(500); // fits neither below nor above a mid-page anchor: as low as still fits
+      const b = render(
+        <Popover anchor={at(400)} onClose={() => undefined} label="Form">
+          form
+        </Popover>,
+      );
+      expect(b.getByRole("dialog", { name: "Form" }).style.top).toBe(`${768 - 500 - 8}px`);
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+    }
+  });
 });
