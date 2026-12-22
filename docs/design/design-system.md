@@ -237,7 +237,9 @@ Rules:
   Picking a paid machine opens `PaidConfirmDrawer` in **session mode** instead, with the same "Where it runs"
   on top (`lead`): the machine picker, "Stop when idle for" and "Stop at the latest after" selects (deadlines
   the per-run limit can't buy are left out, and the hint says the longest it allows), "It bills while it's on",
-  at most = deadline × rate, this month with live sessions, and Start reads "Start for at most $X".
+  at most = deadline × rate, this month with live sessions, and Start reads "Start for at most $X". Modal's
+  machine note reads "paid · output every few seconds", and its drawer opens with an info `Callout` saying
+  output arrives in steps of several seconds there and that RunPod, an SSH host or This Mac suit quick cells.
 - **Journal entry** (`EntryItem`, `.journal-entry`): a 2px left rule (accent for a run); meta line (time,
   experiment link, paper link, run pill, runner · time · cost); a run's log tail in `.console` with no
   minimum height; the note; Edit / "+ Add what this shows" / Delete (notes only).
@@ -345,6 +347,9 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-22 (M9b-3)**: notebook kernels on Modal. The Start kernel choice offers Modal ("paid · output every
+  few seconds"); `PaidConfirmDrawer`'s session mode for Modal says the sandbox ends with the kernel, and the
+  notebook drawer adds the output-lag `Callout` and Modal's file and image lines (Push files at most 5 MB).
 - **2026-12-21 (M9b-2c)**: notebook kernels on RunPod. `PaidConfirmDrawer` gains a session mode (`session`,
   `lead`, `children`, `description`); the kernel toolbar's paid cost line; Runs lists notebook sessions (a
   `notebook` pill, "Notebook", "ended (idle)", and a Stop that stops the kernel); a pod session's journal line

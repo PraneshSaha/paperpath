@@ -200,3 +200,90 @@ def test_listdir_walks_folder_by_folder_never_recursive():
         ("runs/x/outputs/sub/b.bin", 5),
         ("runs/x/outputs/sub/deep/c", 7),
     ]
+
+
+def test_session_sandboxes_are_v1_mount_the_sessions_volume_and_keep_one_stdin_writer(monkeypatch, tmp_path):
+    """§9b.4a, Fable R3-1/R3-7: `sandbox_v2` is set off once, when the adapter is built (a V1 sandbox's stdin
+    goes through api.modal.com); a session's sandbox mounts `paperpath-<install>-sessions` at /pp/sess; its
+    stdin writer is the create handle's, and one PaperPath didn't create starts at the kept index + 1 000."""
+    import modal
+
+    from paperpath.runners import modal_client as mc
+
+    monkeypatch.delenv("MODAL_SANDBOX_V2", raising=False)
+    r = _Rec()
+    monkeypatch.setitem(sys.modules, "modal", r.mod)
+    a = ModalClient("ak-xxxxxxxx", "as-xxxxxxxx")
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    assert modal.config.config.get("sandbox_v2") is False  # the create path picks SandboxImplV1
+
+    class W:
+        def __init__(self, at=1):
+            self._index, self.sent = at, []
+
+        def write(self, d):
+            self.buf = d
+
+        def drain(self):
+            self.sent.append((self._index, self.buf))
+            self._index += 1
+
+    created = W()
+    monkeypatch.setattr(mc, "_writer", lambda w: w)
+    a.create(install="abc", image=None, args=["python"], workdir="/pp/sess/x", tags={}, timeout=60, gpu=None,
+             cpu=(0.125, 1.0), memory=(128, 1024), session=True)  # fmt: skip
+    made = next(kw for n, kw in r.calls if n == "Sandbox.create")
+    assert set(made["volumes"]) == {mc.SESS}
+    assert ("Volume.from_name", {"create_if_missing": True, "client": r.client}) in [
+        (n, kw) for n, kw in r.calls if n == "Volume.from_name"
+    ]
+    a._stdin["sb-1"] = created
+    assert a.stdin_write("sb-1", b"a\n", None) == 2 and a.stdin_write("sb-1", b"b\n", 2) == 3
+    assert created.sent == [(1, b"a\n"), (2, b"b\n")]
+
+    fresh = W()  # PaperPath restarted: a new handle, whose index would start at 1 again (dropped, spike F5)
+    a._sb = lambda sid: types.SimpleNamespace(stdin=fresh)  # type: ignore[method-assign]
+    assert a.stdin_write("sb-2", b"c\n", 7) == 1008 and fresh.sent == [(1007, b"c\n")]
+
+    class Failing(W):
+        def drain(self):
+            self._index += 1
+            raise ConnectionError("lost")
+
+    bad = Failing(5)
+    a._stdin["sb-3"] = bad
+    with pytest.raises(ModalError):
+        a.stdin_write("sb-3", b"d\n", 5)
+    assert bad._index == 5  # the same index (and bytes) can go again
+
+
+def test_the_stdin_writer_still_has_the_index_the_adapter_keeps():
+    """`_writer(w)._index` is private SDK state the adapter relies on (R3-1)."""
+    import modal.io_streams as io
+
+    src = inspect.getsource(io._StreamWriterThroughServer)
+    assert "self._index = 1" in src and "index = self._get_next_index()" in src
+    assert "_impl" in inspect.getsource(io._StreamWriter)
+
+
+def test_reads_are_bounded_and_only_run_or_session_folders_are_removed():
+    class Vol:
+        def __init__(self) -> None:
+            self.removed: list[str] = []
+
+        def read_file(self, path):
+            yield from (b"x" * 10 for _ in range(100))
+
+        def remove_file(self, path, recursive=False):
+            self.removed.append(path)
+
+    a = object.__new__(modal_client.ModalClient)
+    v = Vol()
+    a.volume = lambda install: v  # type: ignore[method-assign]
+    assert a.read("abc", "f", max_bytes=50) is None and len(a.read("abc", "f", max_bytes=5000) or b"") == 1000
+    a.remove("abc", "runs/run-0123456789ab")
+    a.remove("abc-sessions", "nbs-0123456789ab")
+    for bad in ("runs/../x", "nbs-0123456789ab/../..", "", "sessions", "runs/run-0123456789ab/outputs"):
+        with pytest.raises(ValueError):
+            a.remove("abc", bad)
+    assert v.removed == ["runs/run-0123456789ab", "nbs-0123456789ab"]

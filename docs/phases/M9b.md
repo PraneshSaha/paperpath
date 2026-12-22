@@ -131,6 +131,47 @@ server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
   it, Stop pulls then releases, spend; idle-out while closed → pod ends a grace later and is billed to then;
   a lost pod's bound). m9b.sh section P (headed, 390 and 1280 px).
 
+**Status (2026-12-22)**: M9b-3 built (notebook kernels on Modal), per §9b.4a as amended by §R3 and the follow-up
+results. Migration `0021_notebook_outbox.sql` (`notebook_outbox`, `notebook_sessions.stdin_index`). As built,
+differing from (or settling) the text below:
+- **Bridge** `runners/_pp_mbridge.py` is the sandbox's main process; the kernel folder is a fresh temp folder on
+  the sandbox's disk (never removed by path). Output files are copied up to their last newline, cut into
+  ≤ 1 MB parts `<sid>/out/g<gen>-s<seq>/p<n:06d>.jsonl` on the sessions Volume; a finished request also gets an
+  `index.json` (state.json lists open requests and those finished in the last 10 min, ≤ 200). Commit cadence as
+  R3-4; heartbeat commit every 10 s. On the kernel's end: last copy, `outputs/` copied, final state, commit,
+  exit. Executes for an old gen, or stranded by a restart race, get an `aborted` done line.
+- **Paths**: everything of a session is `<sid>/…` on `paperpath-<install>-sessions` (mounted at `/pp/sess`;
+  the working copy at `<sid>/boot/`). `remove` accepts `runs/<run>` or `nbs-…` only (`modal_client.removable`);
+  release catches every refusal (the old escaping `RemoteError` is gone). The Modal sweep also drops `nbs-…`
+  folders no live session owns (non-recursive listing; sessions ended within the hour are spared).
+- **Mac side** `kernels.ModalLink`: reads `state.json` (≤ 64 KB, no NULs), acks the outbox, resends unacked
+  messages after 15 s (60 s for a push piece), reads parts 8 at a time into the mirror
+  `kernels/<sid>/gen-<n>/out/<seq>.jsonl` (bookkeeping in `mirror.json`, cut back after a crash) and hands it to
+  `_pp_kcli.poll`, so `_apply_outputs` is unchanged. No new state.json for 60 s: Modal's `poll` decides
+  (running → unreachable; ended → the last commit, else `crashed`). The follower polls fast until the kernel is
+  first ready (all machines).
+- **stdin**: one cached writer per sandbox; a writer PaperPath didn't create starts at the stored index + 1 000;
+  a failed write keeps its index. `sandbox_v2` is set off once in `ModalClient.__init__`.
+- **Push files** goes over stdin in 192 KB pieces through the outbox (≤ 5 MB a push, 413 above); changes are
+  by content hash against `pushed.json`. **Pull outputs** sends `pull`, waits (≤ 2 min) for `pulled` in
+  state.json, then downloads `<sid>/outputs/`. **Stop** sends `shutdown`; after 90 s without an end, the
+  sandbox is terminated.
+- **Kernel deadline** = sandbox creation + Modal's timeout − 2 min (the estimate adds that margin to "at most").
+- **Volumes** don't attach to Modal kernels yet (409 at start, as for Modal runs).
+- **UI**: Modal in "Where it runs" ("paid · output every few seconds"); the session drawer's lag `Callout`,
+  Modal's file and image lines, "the sandbox ends when the kernel stops".
+- **Live check** (the user runs it): `uv run python scripts/modal_smoke.py --session` (one small CPU sandbox,
+  ~10 min, cents): latency of 40 ticks, the time of one state read and one listing, Push, Pull, a PaperPath
+  restart mid-session (the stdin index jump, F5), Stop; saved to `~/.paperpath/spikes/modal-session-*.json`.
+  `--session --fake` runs it on FakeModal.
+- **Tests**: `tests/backend/unit/test_modal_link.py` (parts in order, bounded, NUL and over-length refused,
+  mirror recovery, oversized state, end from Modal), `test_modal_client.py` (V1, sessions Volume, the stdin
+  writer and its index, bounded reads, removable paths); `tests/backend/integration/test_kernels_modal.py`
+  (FakeModal with commit semantics, dropped commits, a failed stdin write, restart with a fresh writer, push,
+  pull, Stop and billing; a sandbox ending under a live kernel; the folder sweep; volumes refused).
+  m9b.sh section Q (headed). Full suite 1311 passed; m9b 78/78 headed (S…P Q), m9a 60/60, m9c 30/30;
+  `modal_smoke.py --session --fake` 10/10.
+
 ## 9b.0 What exists today (read from the code)
 - **Experiments** (`services/experiments.py`): a folder `~/.paperpath/experiments/<id>/`; the editor opens
   `EDITABLE` text files ≤ 1 MB (`:27-28`, `:277`, `:305`) through `PUT /experiments/{eid}/file`

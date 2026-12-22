@@ -73,6 +73,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "journal_entries",
         "notebook_sessions",
         "notebook_requests",
+        "notebook_outbox",
         "volumes",
         "volume_versions",
         "volume_attachments",

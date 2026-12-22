@@ -277,7 +277,7 @@ export function PaidConfirmDrawer({
               <dd>
                 <strong data-testid="paid-total">{money(e.total)}</strong>
                 {session && sess
-                  ? ` (${minutes(sess.deadline_minutes)} × ${money(e.price_per_hr)}/hr), held against your monthly cap while it's on`
+                  ? ` (${minutes(modal ? e.max_minutes : sess.deadline_minutes)} × ${money(e.price_per_hr)}/hr), held against your monthly cap while it's on`
                   : modal
                     ? " (the limits for the whole time; most runs cost less, and PaperPath records this worst case against your cap)"
                     : " — the pod is stopped and terminated before it costs more"}
@@ -288,7 +288,9 @@ export function PaidConfirmDrawer({
               </dd>
               <dt>If you close PaperPath</dt>
               <dd>
-                {session
+                {session && modal
+                  ? "The kernel keeps running and is picked up when you're back. The sandbox ends when the kernel stops (idle limit or deadline), and Modal ends it at its deadline at the latest."
+                  : session
                   ? "The kernel keeps running and is picked up when you're back. The pod ends itself 10 minutes after the kernel stops (idle limit or deadline), and never later than its deadline."
                   : modal
                     ? "The run carries on; its result is collected next time you open PaperPath. You're charged at most to its time limit."

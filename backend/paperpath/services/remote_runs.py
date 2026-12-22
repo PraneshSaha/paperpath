@@ -685,8 +685,6 @@ async def estimate_for(
         raise RunnerError("That runner doesn't charge, so there's nothing to confirm.", 409)
     modal = provider == MODAL_ID
     sess = session_limits(body.get("session")) if body.get("session") is not None else None
-    if sess and modal:
-        raise RunnerError("Notebook kernels on Modal come in a later step.", 409)
     with db.read() as c:
         cfg = modal_settings(c) if modal else runpod_settings(c)
         held = committed(c, provider, exclude)
@@ -1216,7 +1214,7 @@ class ModalBackend:
                            "list takes a minute or two; Modal keeps it for next time.")  # fmt: skip
         self.images[rid] = await self.call(self.cl().build_image, list(spec.requirements))
         self.drv.line(rid, "Image ready.")
-        return self.target(ref)
+        return ModalHandle(rid, ref)
 
     async def install(self, rid: str, t: ModalHandle, spec: base.RunSpec) -> None:
         return None  # the packages are in the image
@@ -1275,6 +1273,29 @@ class ModalBackend:
             rid,
             f"Sandbox {sid} started ({machines.modal_name(m)}; Modal stops it after {timeout // 60} min).",
         )
+
+    async def start_session(self, t: ModalHandle, sid: str, args: list[str]) -> str:
+        """A notebook session's sandbox (docs/phases/M9b.md §9b.4a): the session env's image, the sessions
+        Volume at /pp/sess, the bridge as its main process. Billing starts here. Returns the sandbox id."""
+        timeout = int(t.ref["timeout"])
+        deadline = datetime.now(UTC) + timedelta(seconds=timeout + 30)
+        t.ref["deadline"] = deadline.isoformat()
+        await _set_ref(self.drv.rt.db, sid, t.ref)
+        image = self.images.pop(sid, None)
+        if image is None:
+            raise RunnerError("The image for this kernel wasn't built. Start it again.", 409)
+        m = t.ref.get("machine") or machines.modal_machine({"gpu": t.ref.get("gpu_id") or ""})
+        req_cpu, req_mib = machines.modal_request(m)
+        sb = await self.call(self.cl().create, install=t.ref["install"], image=image, args=args,
+                             workdir=f"{modal_client.SESS}/{sid}", tags=t.ref["tags"], timeout=timeout,
+                             gpu=m["gpu"] or None, cpu=(req_cpu, float(m["cpu"])),
+                             memory=(req_mib, int(m["memory_gib"]) * 1024), session=True)  # fmt: skip
+        t.ref["sandbox_id"] = sb
+        await _set_ref(self.drv.rt.db, sid, t.ref)
+        self.drv.line(
+            sid, f"Sandbox {sb} started ({machines.modal_name(m)}; Modal stops it after {timeout // 60} min)."
+        )
+        return str(sb)
 
     async def heartbeat(self, t: ModalHandle) -> None:
         return None
@@ -1378,12 +1399,14 @@ class ModalBackend:
                 for sid in ids:
                     await self.call(cl.terminate, sid)
                 if ref.get("install"):
-                    folder = "sessions" if lease_table(rid)[0] == "notebook_sessions" else "runs"
-                    await self.call(cl.remove, ref["install"], f"{folder}/{rid}")
+                    if lease_table(rid)[0] == "notebook_sessions":  # its folder on the sessions Volume
+                        await self.call(cl.remove, f"{ref['install']}-sessions", rid)
+                    else:
+                        await self.call(cl.remove, ref["install"], f"runs/{rid}")
                 ref["terminated"] = _now()
                 if ids:
                     self.drv.line(rid, "Sandbox ended.")
-            except (modal_client.ModalError, RunnerError) as e:
+            except (remote.RemoteError, RunnerError, ValueError) as e:
                 self.drv.line(rid, f"Couldn't end the sandbox ({e}). Modal stops it at its time limit, and PaperPath "
                                    "checks again at its next start.")  # fmt: skip
         cost = run_cost(float(price), started, ref) if price and started else 0.0
@@ -1416,6 +1439,7 @@ class ModalBackend:
                     others.append(
                         {"id": sb.id, "name": sb.tags.get("run") or sb.tags.get("session") or sb.id}
                     )
+            await self._sweep_session_folders(cl, install, is_live)
         except (modal_client.ModalError, RunnerError) as e:
             return {"checked": False, "error": str(e), "terminated": done, "others": others}
         res = {"checked": True, "terminated": done, "others": others, "at": _now()}
@@ -1426,6 +1450,20 @@ class ModalBackend:
                 cfg["last_sweep"] = res
                 _save_config(c, MODAL_ID, cfg)
         return res
+
+    async def _sweep_session_folders(
+        self, cl: modal_client.Adapter, install: str, is_live: Callable[[str], bool]
+    ) -> None:
+        """Session folders on the sessions Volume that no live session owns (one non-recursive listing, Fable
+        R3-8). A session that ended in the last hour is spared: its wrap-up may still be bringing files home."""
+        vol = f"{install}-sessions"
+        with self.drv.rt.db.read() as c:
+            recent = {r[0] for r in c.execute(
+                "SELECT id FROM notebook_sessions WHERE kind = 'modal' AND (status != 'ended' OR ended_at > ?)",
+                ((datetime.now(UTC) - timedelta(hours=1)).isoformat(),))}  # fmt: skip
+        for name in await self.call(cl.top, vol, ""):
+            if _LEASE_SESSION.fullmatch(name) and not is_live(name) and name not in recent:
+                await self.call(cl.remove, vol, name)
 
 
 Backend = SshBackend  # the detached interface; LocalBackend only answers detached/paid

@@ -1,8 +1,8 @@
 /** A notebook on its own page (docs/phases/M9b.md §9b.5): one editor for the cell you're in, the others as
  * highlighted text; Markdown cells rendered by the app's Markdown; outputs as the server made them safe.
  * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
- * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b) or a RunPod pod (M9b-2c, confirmed in the
- * paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
+ * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b), a RunPod pod (M9b-2c) or a Modal sandbox
+ * (M9b-3; the paid ones confirmed in the paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
  * works on a copy of the folder: Push files / Pull outputs. */
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -104,7 +104,7 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, Math.flo
 const hhmm = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 const limit = (s: number) => (s >= 3600 ? `${Math.round(s / 360) / 10} h` : `${Math.round(s / 60)} min`);
 const hm = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.max(0, Math.floor(s / 60))}m`);
-const KINDS = new Set(["local", "ssh", "runpod"]); // where a kernel can run (Modal sessions come in M9b-3)
+const KINDS = new Set(["local", "ssh", "runpod", "modal"]); // where a kernel can run
 
 /** A ticking clock (ms), for what a paid kernel has cost so far and how long it has left. */
 function useNow(on: boolean, every = 15000): number {
@@ -282,11 +282,12 @@ export function NotebookPage() {
   const idleLeft = useIdleLeft(kernel);
   const title = exp.data?.title ?? "Experiment";
   const env = exp.data?.nb_env.state ?? null;
-  // where a kernel can run now: this Mac, SSH hosts and RunPod (once its key is saved)
+  // where a kernel can run: this Mac, SSH hosts, RunPod and Modal (once their key or token is saved)
   const machines = usableRunners(rs.data?.runners).filter((r) => KINDS.has(r.kind));
   const chosen: Runner | undefined = machines.find((r) => r.id === (machine ?? kernel?.runner_id)) ?? machines.find((r) => r.kind === "local");
   const remote = chosen?.kind === "ssh";
-  const paid = chosen?.kind === "runpod";
+  const paid = chosen?.kind === "runpod" || chosen?.kind === "modal";
+  const onModal = chosen?.kind === "modal";
   const choice = <MachineChoice machines={machines} chosen={chosen} onPick={setMachine} />;
   return (
     <div className="wrap" data-testid="notebook-page">
@@ -411,20 +412,39 @@ export function NotebookPage() {
       {picking !== null && paid && chosen && (
         <PaidConfirmDrawer
           owner={{ kind: "experiment", id: expId }}
-          provider="runpod"
+          provider={onModal ? "modal" : "runpod"}
           session
           title={`${path} · notebook session`}
-          description={picking.runAll ? "Start a new kernel on a RunPod pod, then run every cell in order" : "A pod is rented for this kernel and terminated when it stops."}
+          description={
+            onModal
+              ? picking.runAll
+                ? "Start a new kernel in a Modal sandbox, then run every cell in order"
+                : "A Modal sandbox runs this kernel, billed per second, and ends when it stops."
+              : picking.runAll
+                ? "Start a new kernel on a RunPod pod, then run every cell in order"
+                : "A pod is rented for this kernel and terminated when it stops."
+          }
           busy={start.isPending}
           onClose={() => setPicking(null)}
           onConfirm={(c) => start.mutate({ runAll: picking.runAll, confirm: c })}
           lead={choice}
         >
+          {onModal && (
+            <div data-testid="nb-modal-lag">
+              <Callout tone="info">
+                Output arrives in steps of several seconds on Modal (it comes back through Modal's storage). RunPod, an SSH host or This Mac are better for quick interactive cells.
+              </Callout>
+            </div>
+          )}
           <p className="m-0 text-[13px] text-muted" data-testid="nb-paid-files">
-            The experiment folder (minus runs/ and outputs/) is copied to the pod. Push files sends later changes; outputs/ comes back when you stop or press Pull outputs.
+            {onModal
+              ? "The experiment folder (minus runs/ and outputs/) is copied to Modal. Push files sends later changes (at most 5 MB at a time); outputs/ comes back when you stop or press Pull outputs."
+              : "The experiment folder (minus runs/ and outputs/) is copied to the pod. Push files sends later changes; outputs/ comes back when you stop or press Pull outputs."}
           </p>
           <p className="m-0 text-[13px] text-muted">
-            Environment: requirements.txt plus ipykernel (added for notebooks), installed on the pod as it starts (about a minute, billed). It's a separate env from your runs'.
+            {onModal
+              ? "Environment: requirements.txt plus ipykernel (added for notebooks), built into an image Modal keeps (the first build takes a minute or two). It's a separate image from your runs'."
+              : "Environment: requirements.txt plus ipykernel (added for notebooks), installed on the pod as it starts (about a minute, billed). It's a separate env from your runs'."}
           </p>
           <ErrorText error={start.error} />
         </PaidConfirmDrawer>
@@ -566,7 +586,7 @@ function MachineLine({ k }: { k: KernelView }) {
   );
 }
 
-/** "Where it runs": this Mac, SSH hosts, RunPod (paid: the drawer becomes the cost confirmation). */
+/** "Where it runs": this Mac, SSH hosts, RunPod, Modal (paid: the drawer becomes the cost confirmation). */
 function MachineChoice({ machines, chosen, onPick }: { machines: Runner[]; chosen: Runner | undefined; onPick: (id: string) => void }) {
   return (
     <fieldset className="flex flex-col gap-1.5">
@@ -575,11 +595,11 @@ function MachineChoice({ machines, chosen, onPick }: { machines: Runner[]; chose
         {machines.map((r) => (
           <button key={r.id} type="button" aria-pressed={r.id === chosen?.id} onClick={() => onPick(r.id)} data-testid={`nb-machine-${r.kind}`}>
             <b>{r.kind === "local" ? "This Mac" : r.kind === "ssh" ? `${r.name} (SSH)` : r.name}</b>
-            <small>{r.kind === "local" ? "free · runs in the experiment folder" : r.kind === "ssh" ? "free · your machine" : "paid · billed per second"}</small>
+            <small>{r.kind === "local" ? "free · runs in the experiment folder" : r.kind === "ssh" ? "free · your machine" : r.kind === "modal" ? "paid · output every few seconds" : "paid · billed per second"}</small>
           </button>
         ))}
       </div>
-      <span className="text-[12px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back. Modal kernels come next.</span>
+      <span className="text-[12px] text-muted">The kernel keeps running if you close PaperPath or the laptop sleeps; it's picked up again when you're back.</span>
     </fieldset>
   );
 }

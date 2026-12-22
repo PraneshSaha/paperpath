@@ -769,6 +769,7 @@ class NotebookSessions(SQLModel, table=True):
     last_activity_at: str | None = Field(default=None)
     started_at: str
     ended_at: str | None = Field(default=None)
+    stdin_index: int | None = Field(default=None)
 
 
 class NotebookRequests(SQLModel, table=True):
@@ -782,6 +783,15 @@ class NotebookRequests(SQLModel, table=True):
     execution_count: int | None = Field(default=None)
     created_at: str
     finished_at: str | None = Field(default=None)
+
+
+class NotebookOutbox(SQLModel, table=True):
+    __tablename__ = "notebook_outbox"
+    session_id: str = Field(primary_key=True)
+    id: int | None = Field(primary_key=True, default=None)
+    body: str
+    created_at: str
+    acked_at: str | None = Field(default=None)
 
 
 class Volumes(SQLModel, table=True):

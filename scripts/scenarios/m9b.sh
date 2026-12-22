@@ -7,10 +7,14 @@
 # run, Push files, Pull outputs, the host going away (Can't reach the kernel) and back, Stop and the journal.
 # M9b-2c (section P): a kernel on a RunPod pod against the fakes (the fake RunPod on 7992, its pods the test
 # sshd): Start kernel's paid drawer in session mode, start, run, the cost line, the /runs row, Stop, the journal.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H P
+# M9b-3 (section Q): a kernel in a Modal sandbox against FakeModal (the real bridge and supervisor; output only
+# through commits of its sessions Volume): the paid drawer's session mode with the output-lag line, start, run,
+# Pull outputs, Stop, the journal.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H P Q
 # The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
 # started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
-# PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}.
+# PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}; Q with
+# PAPERPATH_MODAL_FAKE=$WORK/fake-modal.
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), HOMEDIR (the scratch server's data folder), BASE; WORK for H.
 set -u
 source "${0:A:h}/lib.sh"
@@ -407,6 +411,65 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
   shcheck P12 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   [ -s "$WORK/fake.pid" ] && { p=$(cat "$WORK/fake.pid"); pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null; : > "$WORK/fake.pid"; }
   (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
+  ;;
+
+Q)  # M9b-3: a kernel on Modal (FakeModal); nothing here talks to Modal
+  : ${WORK:?}
+  E=$(EXP)
+  mkdir -p $WORK/fake-modal
+  apiSh PUT /runners/modal '{"token_id":"ak-fake-test","token_secret":"as-fake-test","budget":2,"monthly_cap":20}' >/dev/null
+  apiSh POST /experiments/$E/notebooks '{"name":"sandbox"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=sandbox.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  OPS=$(C0=$C0 python3 -c '
+import json,os
+print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/sb.txt\").write_text(\"ok\")\nprint(\"in the sandbox\", 6*7)"}]}))')
+  apiSh PATCH "/experiments/$E/notebook?path=sandbox.ipynb" "$OPS" >/dev/null
+  shcheck Q0 "setup: the fake Modal token saved" $(apiSh GET /runners | python3 -c 'import json,sys; print(1 if json.load(sys.stdin)["modal"]["has_token"] else 0)') ""
+  go "/journal/$E/nb?path=sandbox.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  click '[data-testid=nb-machine-modal]'; sleep 0.5
+  check Q1 "picking Modal turns Start kernel into the cost confirmation, saying output comes in steps of several seconds and what fits better" '
+    const d=await waitFor(()=>q("[data-testid=paid-total]") && q("[data-testid=pc-session]") && q("[role=dialog]"),20000); const t=norm(d?.innerText);
+    const lag=txt("[data-testid=nb-modal-lag]"); const btn=txt("[data-testid=paid-confirm]");
+    return [q("[data-testid=nb-machine-modal]")?.getAttribute("aria-pressed")==="true" && /steps of several seconds on Modal/.test(lag) && /RunPod, an SSH host or This Mac/.test(lag)
+      && /bills while it.s on, idle or not/.test(t) && /copied to Modal/.test(t) && /at most 5 MB/.test(t) && /Modal ends it at its deadline/.test(t) && /^Start for at most \$/.test(btn)
+      && /paid · output every few seconds/.test(txt("[data-testid=nb-machine-modal]")), btn+" · "+lag+" · "+t.slice(0,160)];'
+  shot Q-drawer-1280
+  click '[data-testid=paid-confirm]'
+  check Q2 "starting: the toolbar says Modal and the step" '
+    await waitFor(()=>kst()==="starting"||kst()==="idle",15000); const m=txt("[data-testid=nb-machine]"); return [/^Modal/.test(m), kst()+" · "+m];'
+  waitJs 240 'q("[data-testid=kernel]")?.dataset.status==="idle"'
+  check Q3 "ready in the sandbox: the cost line shows Modal, the cost so far and the idle limit; Push and Pull are there" '
+    const m=txt("[data-testid=nb-machine]"); return [kst()==="idle" && /^Modal · .*(\$0\.\d\d|<\$0\.01) so far.*stops after 30 min idle/.test(m) && !!q("[data-testid=nb-push]") && !!q("[data-testid=nb-pull]"), kst()+" · "+m];'
+  shot Q-ready-1280
+  js 'sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check Q4 "a cell runs in the sandbox" '
+    await waitFor(()=>/in the sandbox 42/.test(outTxt(0)),60000); return [/in the sandbox 42/.test(outTxt(0)), outTxt(0)];'
+  click '[data-testid=nb-pull]'
+  check Q5 "Pull outputs brings outputs/sb.txt home" '
+    const t=await waitFor(()=>/Pulled outputs\/: sb\.txt/.test(toastTxt()) && toastTxt(),90000); return [!!t, t||toastTxt()];'
+  click '[data-testid=nb-stop]'
+  check Q6 "Stop ends the kernel (outputs/ pulled, the sandbox ended)" '
+    const t=await waitFor(()=>/Kernel stopped/.test(toastTxt()) && toastTxt(),15000);
+    await waitFor(()=>kst()==="none",90000); return [kst()==="none" && !!t, kst()+" · "+(t||"no toast")];'
+  sleep 3
+  TERM=$(sqlite3 "$DB" "select json_extract(ref_json,'$.terminated') is not null from notebook_sessions where notebook='sandbox.ipynb' order by started_at desc limit 1")
+  shcheck Q7 "the sandbox is ended and outputs/sb.txt came back" $([ "$TERM" = 1 ] && ls $HOMEDIR/experiments/$E/sessions/nbs-*/outputs/sb.txt >/dev/null 2>&1 && echo 1 || echo 0) "terminated=$TERM"
+  go /journal/$E; sleep 2
+  check Q8 "the journal has the Modal session: its cost, stopped, outputs/ pulled" '
+    const x=await waitFor(()=>qa("[data-testid=entry-session]").map(e=>norm(e.innerText)).find(t=>/sandbox\.ipynb/.test(t)),20000);
+    return [!!x && /Modal/.test(x) && /(\$0\.\d\d|<\$0\.01)/.test(x) && /stopped/.test(x) && /sb\.txt/.test(x), (x||"none").slice(0,180)];'
+  shot Q-journal-1280
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  go "/journal/$E/nb?path=sandbox.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1
+  click '[data-testid=nb-machine-modal]'; sleep 2
+  check Q9 "390 px: the Modal session confirmation and its lag line fit, no horizontal page scroll" '
+    await waitFor(()=>q("[data-testid=pc-session]") && q("[data-testid=nb-modal-lag]"),15000); const r=q("[data-testid=paid-confirm]")?.getBoundingClientRect();
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!r && r.right<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
+  shot Q-drawer-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  shcheck Q10 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   ;;
 
 W)  # layout with the toolbar at 390 px

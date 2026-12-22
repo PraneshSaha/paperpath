@@ -18,6 +18,9 @@ What it checks, through the same adapter and wrapper PaperPath uses:
   7. nothing the run wrote contains the token
   8. M9a-4: a sandbox that reserves less than its limit (⅛ core, 1 GiB reserved; 0.5 core, 2 GiB at most) runs, and
      can use memory above what it reserved
+
+With `--session` it runs the notebook-session check instead (scripts/modal_session_check.py; add `--fake` for
+the dry run).
 """
 
 from __future__ import annotations
@@ -284,4 +287,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--session" in sys.argv:  # the notebook-session check (M9b-3): scripts/modal_session_check.py
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from modal_session_check import main as session_main
+
+        sys.exit(session_main(fake="--fake" in sys.argv))
     sys.exit(main())

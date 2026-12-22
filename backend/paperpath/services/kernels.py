@@ -1,5 +1,5 @@
-"""Notebook kernel sessions (docs/phases/M9b.md §9b.2–§9b.4): on this Mac (M9b-1b), an SSH host (M9b-2b) or a
-RunPod pod (M9b-2c).
+"""Notebook kernel sessions (docs/phases/M9b.md §9b.2–§9b.4a): on this Mac (M9b-1b), an SSH host (M9b-2b), a
+RunPod pod (M9b-2c) or a Modal sandbox (M9b-3).
 
 A session is a detached supervisor (`runners/_pp_kernel.py`) running ipykernel in the notebook environment.
 PaperPath talks to it only through its files, with `_pp_kcli`: requests in, output lines out, control
@@ -22,6 +22,10 @@ follows it again (`boot`). Each step (poll, put, ctl) is one function of a *link
   monthly cap from the insert; the pod is acquired and released by the runs' backend (`remote_runs`), and its
   transfers go under the pod's heartbeat. Every poll touches `.heartbeat`, and the pod's dead-man counts a live
   supervisor as busy, so the kernel outlives PaperPath being closed and the pod ends a grace after the kernel.
+- Modal (§9b.4a, `ModalLink`): no `exec`. Requests go over the sandbox's main process's stdin to the bridge
+  (`_pp_mbridge.py`), each recorded first in `notebook_outbox` and sent again until the bridge acknowledges
+  it; output and state come back as files on the sessions Volume, read through Modal's API into a mirror of
+  the kernel folder here, which the same reader follows. Output arrives in steps of several seconds.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.runners import _pp_kcli as kcli
-from paperpath.runners import base, envs, remote, runpod
+from paperpath.runners import base, envs, modal_client, remote, runpod
 from paperpath.runners.proc import scrubbed_env
 from paperpath.services import experiments as ex
 from paperpath.services import notebooks as nbs
@@ -61,10 +65,26 @@ UNREACHABLE_S = float(os.environ.get("PAPERPATH_NB_UNREACHABLE_S", "20"))
 # a few heartbeats fit in the lost window, whatever it is set to
 HEARTBEAT_S = min(float(os.environ.get("PAPERPATH_NB_HEARTBEAT_S", "10")), LOST_AFTER_S / 3.5)
 OPS = ("interrupt", "restart", "keepalive", "stop", "restart_run_all")
-KINDS = ("local", "ssh", "runpod")  # Modal sessions come in M9b-3
+KINDS = ("local", "ssh", "runpod", "modal")
 SYNC_RESERVE_S = 300  # a paid kernel ends this long (or the volumes' reserve) before its pod, to pull first
 POD_CHECK_S = 30.0  # while a pod doesn't answer, ask RunPod whether it still exists this often
 OUTPUTS_MB = ex.MAX_OUTPUTS // 1024**2
+# Modal (§9b.4a)
+MODAL_STALE_S = float(
+    os.environ.get("PAPERPATH_NB_MODAL_STALE_S", "60")
+)  # no new state.json this long: ask Modal
+MODAL_STOP_S = float(
+    os.environ.get("PAPERPATH_NB_MODAL_STOP_S", "90")
+)  # Stop waits this long, then terminates
+MODAL_PULL_S = 120.0  # Pull outputs waits this long for the sandbox to say it copied outputs/
+RESEND_S = 15.0  # an outbox message not acknowledged this long is sent again (60 s for a big one)
+STATE_MAX = 64 * 1024  # the most PaperPath reads of the bridge's state.json, and of a part 1 MB (Fable R2-8)
+PART_MAX = 1024 * 1024
+PARTS_MAX = 20_000
+PARTS_AT_ONCE = 8  # parts of one request read in parallel (each read is a few seconds on a slow link)
+WRITE_MAX = 1024 * 1024  # one stdin write (Modal buffers 2 MB)
+PUSH_MAX = 5 * 1024 * 1024  # Push files to Modal goes over stdin (~250 KB/s, spike F3)
+PUSH_CHUNK = 192 * 1024
 _SRC = Path(kcli.__file__).parent
 
 
@@ -180,7 +200,282 @@ class SshLink:
             raise remote.RemoteError(f"Sending {op} to {self.t.host} failed: {o.stderr.strip()[-300:]}")
 
 
-Link = LocalLink | SshLink
+def outbox_add(c: sqlite3.Connection, sid: str, bodies: list[dict[str, Any]]) -> list[int]:
+    """Messages to a Modal session's bridge, recorded with their ids in the caller's transaction (R3-2)."""
+    (top,) = c.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM notebook_outbox WHERE session_id = ?", (sid,)
+    ).fetchone()
+    ids = []
+    for i, b in enumerate(bodies, 1):
+        mid = int(top) + i
+        c.execute(
+            "INSERT INTO notebook_outbox(session_id, id, body, created_at) VALUES (?,?,?,?)",
+            (sid, mid, json.dumps({**b, "id": mid}, ensure_ascii=True), _now()),
+        )
+        ids.append(mid)
+    return ids
+
+
+class ModalSide:
+    """What PaperPath keeps about a Modal session between polls (one per session, in the manager)."""
+
+    def __init__(self) -> None:
+        self.bridge_at: float | None = None
+        self.seen = time.monotonic()  # when bridge_at last moved (this server's clock)
+        self.ready = False  # nothing is sent before the first state.json (R3-11)
+        self.last: dict[str, Any] | None = None
+        self.sent: dict[int, float] = {}  # outbox id → when it was last written
+        self.acked = 0
+        self.fill = asyncio.Lock()
+        self.send = asyncio.Lock()
+        self.mirror: dict[str, list[int]] | None = None  # "g-s" → [parts, bytes] copied into the mirror
+        self.index: dict[tuple[int, int], dict[str, int]] = {}
+        self.warned: set[tuple[int, int]] = set()
+
+
+def _int_ok(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10**9
+
+
+class ModalLink:
+    """A Modal sandbox (§9b.4a): requests through the outbox and the main process's stdin; state and output
+    from the sessions Volume (`<sid>/state.json`, `<sid>/out/g<gen>-s<seq>/p<n>.jsonl`) into the mirror
+    `kernels/<sid>/gen-<n>/out/<seq>.jsonl` here, which `_pp_kcli.poll` reads as on this Mac. Nothing the
+    sandbox writes is trusted: sizes are bounded, parts are taken in order and only while they add up to what
+    state.json says; whether the sandbox ended comes from Modal (`poll`), never from the sandbox."""
+
+    delays = (1.0, 2.0, 10.0)  # each read through Modal's API takes a few seconds anyway
+
+    def __init__(self, km: Kernels, s: dict[str, Any]) -> None:
+        ref = _ref(s)
+        self.km, self.sid = km, s["id"]
+        self.vol = f"{ref.get('install')}-sessions"
+        self.sb = ref.get("sandbox_id")
+        self.k = kdir(km.home, s["experiment_id"], s["id"])
+        self.m = km.modal_side(s["id"])
+        self.lost_s = max(LOST_AFTER_S, MODAL_STALE_S * 2)  # the link says unreachable or ended before this
+
+    async def _call(self, f: Any, *a: Any) -> Any:
+        try:
+            cl = remote_runs.modal_adapter()
+        except remote_runs.RunnerError as e:
+            raise remote.RemoteError(str(e)) from None
+        return await asyncio.to_thread(getattr(cl, f), *a)
+
+    async def bridge(self) -> dict[str, Any] | None:
+        """The bridge's state.json, or None (not there yet, too big, or not what it should be)."""
+        raw = await self._call("read", self.vol, f"{self.sid}/state.json", STATE_MAX)
+        if not raw or b"\x00" in raw:
+            return None
+        try:
+            v = json.loads(raw)
+        except ValueError:
+            return None
+        ok = (
+            isinstance(v, dict)
+            and isinstance(v.get("state"), dict)
+            and isinstance(v.get("bridge_at"), (int, float))
+        )
+        return v if ok else None
+
+    async def poll(self, wants: list[list[int]]) -> Polled:
+        m = self.m
+        b = await self.bridge()
+        now = time.monotonic()
+        if b is not None and b["bridge_at"] != m.bridge_at:
+            m.bridge_at, m.seen, m.ready, m.last = b["bridge_at"], now, True, b
+        b = b if b is not None else m.last
+        st = dict(b["state"]) if b else None
+        ended = st is not None and st.get("alive") is False
+        if not ended and now - m.seen > MODAL_STALE_S:
+            rc = await self._call("poll", self.sb) if self.sb else 0
+            if rc is None:
+                raise remote.RemoteError(
+                    "The sandbox hasn't reported for a minute, though Modal says it's running."
+                )
+            again = await self.bridge()  # it ended: its last commit is in, or never came
+            if again is not None:
+                b, m.last = again, again
+                st = dict(again["state"])
+            if st is None or st.get("alive") is not False:
+                st = {**(st or {}), "alive": False, "ready": False, "busy": False, "end_reason": "crashed",
+                      "ended_at": None}  # fmt: skip
+            ended = True
+        if b is not None:
+            await self._ack(b.get("in_applied"))
+            if not ended:
+                with contextlib.suppress(remote.RemoteError):  # unsent messages wait for the next poll
+                    await self.flush()
+        out: list[list[Any]] = []
+        if b is not None and wants:
+            async with m.fill:
+                await self._fill(b, wants, final=ended)
+            out = (await asyncio.to_thread(kcli.poll, str(self.k), wants))["out"]
+        if st is not None:
+            st["heartbeat"] = b["bridge_at"] if b else None
+        return {"state": st, "out": out}
+
+    async def _ack(self, upto: Any) -> None:
+        if not _int_ok(upto) or upto <= self.m.acked:
+            return
+        async with self.km.rt.db.write() as c:
+            c.execute("UPDATE notebook_outbox SET acked_at = ? WHERE session_id = ? AND id <= ? AND acked_at IS NULL",
+                      (_now(), self.sid, upto))  # fmt: skip
+        self.m.acked = upto
+        for i in [i for i in self.m.sent if i <= upto]:
+            self.m.sent.pop(i, None)
+
+    async def flush(self) -> None:
+        """Write every message not yet acknowledged that wasn't written in the last RESEND_S (in id order; the
+        bridge ignores ids it has applied). Nothing before the bridge's first state.json."""
+        m = self.m
+        if not m.ready or not self.sb:
+            return
+        async with m.send:
+            with self.km.rt.db.read() as c:
+                rows = c.execute("SELECT id, body FROM notebook_outbox WHERE session_id = ? AND acked_at IS NULL "
+                                 "AND id > ? ORDER BY id", (self.sid, m.acked)).fetchall()  # fmt: skip
+                r = c.execute(
+                    "SELECT stdin_index FROM notebook_sessions WHERE id = ?", (self.sid,)
+                ).fetchone()
+            index = r[0] if r else None
+            now = time.monotonic()
+            due = [(i, (body + "\n").encode()) for i, body in rows
+                   if now - m.sent.get(i, -1e9) >= (60.0 if len(body) > 64 * 1024 else RESEND_S)]  # fmt: skip
+            while due:
+                batch: list[tuple[int, bytes]] = []
+                size = 0
+                while due and (not batch or size + len(due[0][1]) <= WRITE_MAX):
+                    batch.append(due.pop(0))
+                    size += len(batch[-1][1])
+                index = await self._call("stdin_write", self.sb, b"".join(d for _i, d in batch), index)
+                async with self.km.rt.db.write() as c:
+                    c.execute("UPDATE notebook_sessions SET stdin_index = ? WHERE id = ?", (index, self.sid))
+                for i, _d in batch:
+                    m.sent[i] = time.monotonic()
+
+    async def put(self, gen: int, reqs: list[dict[str, Any]]) -> None:
+        """The requests are in the outbox already (Kernels.run): send what's waiting."""
+        try:
+            await self.flush()
+        except remote.RemoteError as e:  # recorded: the follower sends them again
+            log.info("notebook kernel %s: sending to the sandbox failed, will retry (%s)", self.sid, e)
+
+    async def ctl(self, op: str) -> None:
+        if op not in kcli.CTL_OPS:
+            raise ValueError("bad control")
+        async with self.km.rt.db.write() as c:
+            outbox_add(c, self.sid, [{"kind": "ctl", "op": op}])
+        await self.flush()
+
+    # -- output: parts on the Volume → the mirror here --
+    def _mirror(self) -> dict[str, list[int]]:
+        """The mirror's bookkeeping, loaded once: a file longer than recorded (a crash between appending and
+        saving) is cut back, a shorter one starts over."""
+        if self.m.mirror is None:
+            try:
+                v = json.loads((self.k / "mirror.json").read_text())
+            except (OSError, ValueError):
+                v = {}
+            out: dict[str, list[int]] = {}
+            for key, (n, size) in v.items() if isinstance(v, dict) else []:
+                g, q = (int(x) for x in key.split("-"))
+                f = Path(kcli.gen_dir(str(self.k), g)) / "out" / f"{q}.jsonl"
+                have = f.stat().st_size if f.is_file() else 0
+                if have < size:
+                    n, size = 0, 0
+                if f.is_file():
+                    with f.open("r+b") as fh:
+                        fh.truncate(size)
+                out[key] = [n, size]
+            self.m.mirror = out
+        return self.m.mirror
+
+    def _save_mirror(self) -> None:
+        kcli.atomic_write(str(self.k / "mirror.json"), json.dumps(self.m.mirror).encode())
+
+    async def _info(self, b: dict[str, Any], g: int, q: int) -> dict[str, int] | None:
+        for x in b.get("seqs") or []:
+            if isinstance(x, dict) and x.get("gen") == g and x.get("seq") == q:
+                return x if all(_int_ok(x.get(k)) for k in ("parts", "out_bytes")) else None
+        if (g, q) in self.m.index:
+            return self.m.index[(g, q)]
+        st = b.get("state") or {}
+        over = g < int(st.get("gen", 0) or 0) or (
+            g == st.get("gen") and q <= int(st.get("done_seq", -1) or -1)
+        )
+        if not over:
+            return None  # not started yet
+        raw = await self._call("read", self.vol, f"{self.sid}/out/g{g}-s{q}/index.json", 4096)
+        try:
+            x = json.loads(raw) if raw else None
+        except ValueError:
+            x = None
+        if isinstance(x, dict) and all(_int_ok(x.get(k)) for k in ("parts", "out_bytes")):
+            self.m.index[(g, q)] = x
+            return x
+        return None
+
+    async def _fill(self, b: dict[str, Any], wants: list[list[int]], *, final: bool) -> None:
+        mirror = self._mirror()
+        for attempt in range(3 if final else 1):
+            short = False
+            for g, q, _off in wants:
+                x = await self._info(b, g, q)
+                if x is None:
+                    continue
+                parts, total = int(x["parts"]), int(x["out_bytes"])
+                if parts > PARTS_MAX or total > nbs_cell_cap() + 64 * 1024:
+                    if (g, q) not in self.m.warned:
+                        self.m.warned.add((g, q))
+                        log.warning(
+                            "notebook kernel %s: request %s/%s is larger than allowed; not read",
+                            self.sid,
+                            g,
+                            q,
+                        )
+                    continue
+                key = f"{g}-{q}"
+                have = mirror.setdefault(key, [0, 0])
+                while have[0] < parts:
+                    nums = list(range(have[0], min(parts, have[0] + PARTS_AT_ONCE)))
+                    got = await asyncio.gather(*(self._call("read", self.vol, f"{self.sid}/out/g{g}-s{q}/p{n:06d}.jsonl",
+                                                            PART_MAX) for n in nums), return_exceptions=True)  # fmt: skip
+                    took = bytearray()
+                    n_ok = 0
+                    for d in got:
+                        if (
+                            not isinstance(d, bytes)
+                            or not d
+                            or b"\x00" in d
+                            or have[1] + len(took) + len(d) > total
+                        ):
+                            break
+                        took += d
+                        n_ok += 1
+                    if took:
+                        f = Path(kcli.gen_dir(str(self.k), g)) / "out" / f"{q}.jsonl"
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        with f.open("ab") as fh:
+                            fh.write(took)
+                        have[0] += n_ok
+                        have[1] += len(took)
+                        self._save_mirror()
+                    if n_ok < len(nums):
+                        break  # not visible yet (or not right): the next poll asks again
+                if have[1] < total:
+                    short = True
+            if not short:
+                return
+            if final and attempt < 2:
+                await asyncio.sleep(2)
+
+
+def nbs_cell_cap() -> int:
+    return 5 * 1024 * 1024  # the supervisor's CELL_CAP
+
+
+Link = LocalLink | SshLink | ModalLink
 
 
 # ---- reading ------------------------------------------------------------------------------------------
@@ -276,6 +571,10 @@ class Kernels:
         self.closing = False
         self.wake: dict[str, asyncio.Event] = {}  # sid → set when cells are sent, to cut the follower's wait
         self._costed: dict[str, float] = {}  # sid → when its cost so far was last written
+        self.modal: dict[str, ModalSide] = {}  # sid → what's kept about a Modal session between polls
+
+    def modal_side(self, sid: str) -> ModalSide:
+        return self.modal.setdefault(sid, ModalSide())
 
     # -- lifecycle --
     async def boot(self) -> None:
@@ -316,6 +615,8 @@ class Kernels:
             return SshLink(
                 remote_runs._target(self.home, _ref(s)), s["env_hash"], s["id"], beat=s["kind"] == "runpod"
             )
+        if s["kind"] == "modal":
+            return ModalLink(self, s)
         raise KernelError(f"Kernels on {s['kind']} aren't supported yet.", 409)
 
     def _live(self, eid: str, notebook: str) -> dict[str, Any]:
@@ -407,6 +708,11 @@ class Kernels:
                 atts = volumes.attach(c, home, session_id=sid, eid=eid)
             except volumes.VolumeError as e:
                 raise KernelError(str(e), e.status) from None
+            if atts and kind not in ("local", *volume_sync.SUPPORTED):
+                raise KernelError(
+                    "Volumes attach to kernels on this Mac, SSH hosts and RunPod for now; detach them or pick "
+                    f"another machine. {runner['name']} gets volumes next.", 409,
+                )  # fmt: skip
             label = runner_label(c, {"kind": kind, "runner_id": runner_id})
         self.eids[sid] = eid
         v = {
@@ -420,7 +726,10 @@ class Kernels:
             "paid": paid,
         }
         if kind != "local":
-            self.view[sid] = {**v, "step": "Starting a pod…" if paid else "Connecting…"}
+            first = {"modal": "Building the image on Modal…", "runpod": "Starting a pod…"}.get(
+                kind, "Connecting…"
+            )
+            self.view[sid] = {**v, "step": first}
             self.tasks[f"start:{sid}"] = asyncio.create_task(self._start_remote(sid, eid, notebook, run_all))
             self._publish(eid, notebook, self.view[sid])
             return {"id": sid}
@@ -490,6 +799,12 @@ class Kernels:
         drv = self._drv()
         be = drv.backend(s["kind"])
         try:
+            if s["kind"] == "modal":
+                await self._start_modal(sid, eid, notebook, s, ref, be, runner)
+                self._follow(sid, eid, notebook)
+                if run_all:
+                    self._after_restart(eid, notebook, sid, -1)
+                return
             if be.paid:
                 self._step(sid, eid, notebook, f"Starting a pod on {runner['name']}…")
                 spec = base.RunSpec(run_id=sid, owner=base.Owner.experiment(eid), kind="command",
@@ -525,6 +840,38 @@ class Kernels:
         self._follow(sid, eid, notebook)
         if run_all:
             self._after_restart(eid, notebook, sid, -1)
+
+    async def _start_modal(
+        self, sid: str, eid: str, notebook: str, s: dict[str, Any], ref: dict[str, Any], be: Any, runner: dict[str, Any]
+    ) -> None:  # fmt: skip
+        """Modal (§9b.4a): the session env's image (built before any sandbox exists), the working copy and the
+        bridge onto the sessions Volume, then the sandbox, whose main process is the bridge. The kernel's
+        deadline is MARGIN_S before Modal's own, time for the bridge's last pull and commit."""
+        reqs = session_reqs(self.home, eid)
+        spec = base.RunSpec(run_id=sid, owner=base.Owner.experiment(eid), kind="command",
+                            materialise=lambda _d: None, cmd=[], env={}, env_hash=s["env_hash"],
+                            requirements=reqs, timeout_s=float(s["idle_timeout_s"]))  # fmt: skip
+        t = await be.acquire(sid, spec, runner, ref, ref.get("confirm") or {}, asyncio.Event())
+        self._step(sid, eid, notebook, "Copying the experiment to Modal…")
+        k = await asyncio.to_thread(self._stage, eid, sid)
+        for f in ("_pp_kernel.py", "_pp_kcli.py", "_pp_mbridge.py"):
+            shutil.copy2(_SRC / f, k / f)
+        deadline = time.time() + int(t.ref["timeout"]) - modal_client.MARGIN_S
+        (k / "config.json").write_bytes(self._config("work", {}, sid, deadline, int(s["idle_timeout_s"])))
+        await asyncio.to_thread(_save_pushed, k, _hashes(k / "work"))
+        install = t.ref["install"]
+        await be.call(be.cl().upload, f"{install}-sessions", k, f"{sid}/boot", ("session.log", "pushed.json"))
+        self._step(sid, eid, notebook, "Starting the sandbox on Modal…")
+        py, sess = be.cl().python, modal_client.SESS
+        await be.start_session(t, sid, [py, f"{sess}/{sid}/boot/_pp_mbridge.py", f"{sess}/{sid}", sess])
+        dl = datetime.fromtimestamp(deadline, UTC).isoformat()
+        t.ref["spawned"] = True
+        async with self.rt.db.write() as c:
+            c.execute("UPDATE notebook_sessions SET ref_json = ?, deadline_at = ? WHERE id = ?",
+                      (json.dumps(t.ref), dl, sid))  # fmt: skip
+        if sid in self.view:
+            self.view[sid] = {**self.view[sid], "deadline_at": dl}
+        self._step(sid, eid, notebook, "Waiting for the kernel on Modal…")
 
     async def _set_up(
         self, sid: str, eid: str, notebook: str, s: dict[str, Any], ref: dict[str, Any], be: Any, t: remote.Target
@@ -619,6 +966,8 @@ class Kernels:
                     "INSERT INTO notebook_requests(session_id, gen, seq, batch, cell_id, state, created_at) VALUES (?,?,?,?,?,?,?)",
                     (s["id"], gen, r["seq"], r["batch"], r["cell_id"], "queued", _now()),
                 )
+            if s["kind"] == "modal":  # each one's message, in the same transaction (R3-2)
+                outbox_add(c, s["id"], [{"kind": "execute", "gen": gen, **r} for r in reqs])
             c.execute("UPDATE notebook_sessions SET gen = ? WHERE id = ?", (gen, s["id"]))
         try:  # recorded first, then written: a crash in between is reconciled as aborted
             await link.put(gen, reqs)
@@ -656,6 +1005,8 @@ class Kernels:
         try:
             if op == "stop":
                 await link.ctl("shutdown")
+                if s["kind"] == "modal":
+                    self.tasks[f"stop:{s['id']}"] = asyncio.create_task(self._stop_watch(s))
             elif op == "restart_run_all":
                 old_gen = int(((await link.poll([]))["state"] or {}).get("gen", 0))  # before the restart
                 await link.ctl("restart")
@@ -670,6 +1021,20 @@ class Kernels:
                 await self._end(s["id"], eid, notebook, "stopped")
                 return
             raise KernelError(f"Can't reach the kernel: {e}", 502) from None
+
+    async def _stop_watch(self, s: dict[str, Any]) -> None:
+        """Modal: Stop asks the kernel to end (the bridge pulls outputs/ and commits, then the sandbox ends);
+        if the session hasn't ended within MODAL_STOP_S, the sandbox is ended through Modal's API."""
+        await asyncio.sleep(MODAL_STOP_S)
+        with self.rt.db.read() as c:
+            now = session(c, s["id"])
+        if now is None or now["status"] == "ended":
+            return
+        self.line(s["id"], f"The kernel didn't stop within {MODAL_STOP_S:.0f} s: ending the sandbox.")
+        f = self.tasks.pop(s["id"], None)
+        if f is not None:
+            f.cancel()
+        await self._end(s["id"], s["experiment_id"], s["notebook"], "stopped")
 
     def _after_restart(self, eid: str, notebook: str, sid: str, old_gen: int) -> None:
         self.tasks[f"rerun:{sid}"] = asyncio.create_task(
@@ -709,6 +1074,8 @@ class Kernels:
 
     async def push(self, eid: str, notebook: str) -> list[str]:
         """Send the experiment's files that changed since they were last sent (never deletes there)."""
+        if self._live(eid, notebook)["kind"] == "modal":
+            return await self._push_modal(self._live(eid, notebook))
         s, t = self._remote(eid, notebook)
         k = await asyncio.to_thread(self._stage, eid, s["id"])
         try:
@@ -717,11 +1084,99 @@ class Kernels:
             raise KernelError(str(e), 502) from None
 
     async def pull(self, eid: str, notebook: str) -> list[str]:
+        if self._live(eid, notebook)["kind"] == "modal":
+            return await self._pull_modal(self._live(eid, notebook))
         s, t = self._remote(eid, notebook)
         got = await self._pull_outputs(s, t)
         if got is None:
             raise KernelError(f"Couldn't bring outputs/ back from {t.host}.", 502)
         return got
+
+    def _spawned(self, s: dict[str, Any]) -> None:
+        if not _ref(s).get("spawned"):
+            raise KernelError("The kernel is still starting.", 409)
+
+    async def _push_modal(self, s: dict[str, Any]) -> list[str]:
+        """Modal: an upload isn't seen by a running sandbox (spike F2), so changed files go over stdin, in
+        pieces through the outbox (at most PUSH_MAX a push)."""
+        self._spawned(s)
+        k = await asyncio.to_thread(self._stage, s["experiment_id"], s["id"])
+        now = await asyncio.to_thread(_hashes, k / "work")
+        before = await asyncio.to_thread(_load_pushed, k)
+        changed = sorted(r for r, h in now.items() if before.get(r) != h)
+        total = sum((k / "work" / r).stat().st_size for r in changed)
+        if total > PUSH_MAX:
+            raise KernelError(
+                f"{total / 1024**2:.1f} MB changed; Push files sends at most {PUSH_MAX // 1024**2} MB to Modal at a "
+                "time (it goes at about 250 KB/s). Push fewer files, or stop and start the kernel.", 413,
+            )  # fmt: skip
+        if not changed:
+            return []
+        bodies: list[dict[str, Any]] = []
+        for r in changed:
+            data = (k / "work" / r).read_bytes()
+            for off in range(0, max(1, len(data)), PUSH_CHUNK):
+                piece = data[off : off + PUSH_CHUNK]
+                bodies.append({"kind": "push", "path": r, "off": off, "data": base64.b64encode(piece).decode(),
+                               "last": off + PUSH_CHUNK >= len(data)})  # fmt: skip
+        async with self.rt.db.write() as c:
+            outbox_add(c, s["id"], bodies)
+        await asyncio.to_thread(_save_pushed, k, now)
+        self.line(s["id"], f"Pushing {len(changed)} file(s), {total / 1024:.0f} KB, to the sandbox.")
+        await ModalLink(self, s).put(0, [])
+        return changed
+
+    async def _pull_modal(self, s: dict[str, Any]) -> list[str]:
+        """Modal: the bridge copies outputs/ onto the sessions Volume and commits; then it's downloaded."""
+        self._spawned(s)
+        link = ModalLink(self, s)
+        async with self.rt.db.write() as c:
+            (mid,) = outbox_add(c, s["id"], [{"kind": "pull"}])
+        await link.put(0, [])
+        end = time.monotonic() + MODAL_PULL_S
+        while True:
+            try:
+                b = await link.bridge()
+            except remote.RemoteError as e:
+                raise KernelError(f"Can't reach the kernel: {e}", 502) from None
+            if b is not None and _int_ok(b.get("pulled")) and b["pulled"] >= mid:
+                break
+            if time.monotonic() > end:
+                raise KernelError("The sandbox didn't copy outputs/ within 2 minutes. Try again.", 504)
+            await asyncio.sleep(2)
+            await link.put(0, [])
+        got = await self._modal_outputs(s)
+        if got is None:
+            raise KernelError("Couldn't bring outputs/ back from Modal.", 502)
+        return got
+
+    async def _modal_outputs(self, s: dict[str, Any]) -> list[str] | None:
+        """`<sid>/outputs/` on the sessions Volume into the experiment's `sessions/<id>/outputs/` (files over
+        200 MB stay there). None when Modal couldn't be read."""
+        ref, sid = _ref(s), s["id"]
+        vol = f"{ref.get('install')}-sessions"
+        cl = remote_runs.modal_adapter()
+        dst = ex.folder(self.home, s["experiment_id"]) / "sessions" / sid / "outputs"
+        pre = f"{sid}/outputs"
+        try:
+            entries = await asyncio.to_thread(cl.listdir, vol, pre)
+            got = []
+            for path, size in entries:
+                rel = path.split(pre, 1)[-1].lstrip("/")
+                if not rel or ".." in rel.split("/") or size > OUTPUTS_MB * 1024**2:
+                    continue
+                data = await asyncio.to_thread(cl.read, vol, f"{pre}/{rel}")
+                if data is None:
+                    continue
+                out = dst / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(data)
+                got.append(rel)
+        except remote.RemoteError as e:
+            self.line(sid, f"Couldn't bring outputs/ back from Modal: {e}")
+            return None
+        self.line(sid, f"Pulled outputs/ from Modal: {len(got)} file(s).")
+        return sorted(got)
 
     async def _pull_outputs(self, s: dict[str, Any], t: remote.Target) -> list[str] | None:
         """The kernel's `outputs/` into the experiment's `sessions/<id>/outputs/` (files over 200 MB stay)."""
@@ -741,6 +1196,7 @@ class Kernels:
         try:
             link = self._link(s)
             fast, slow, idle = link.delays
+            lost_s = float(getattr(link, "lost_s", LOST_AFTER_S))
             bufs: dict[tuple[int, int], bytearray] = {}
             seen_hb: float | None = None
             seen_at = time.monotonic()
@@ -787,12 +1243,12 @@ class Kernels:
                         sid, eid, notebook, str(st.get("end_reason") or "crashed"), st.get("ended_at")
                     )
                     return
-                if time.monotonic() - seen_at > LOST_AFTER_S:
+                if time.monotonic() - seen_at > lost_s:
                     await self._end(sid, eid, notebook, "lost")
                     return
                 if st is not None:
                     await self._update(sid, eid, notebook, s, label, st)
-                busy = bool(st and st.get("busy")) or bool(open_reqs)
+                busy = bool(st and st.get("busy")) or bool(open_reqs) or not (st and st.get("ready"))
                 delay = fast if got else (min(slow, delay * 2) if busy else idle)
                 await self._nap(sid, delay)
         except asyncio.CancelledError:
@@ -1006,6 +1462,13 @@ class Kernels:
     async def _bring_home(self, s: dict[str, Any]) -> None:
         sid = s["id"]
         ref = _ref(s)
+        if s["kind"] == "modal":  # the bridge's last pull is on the sessions Volume; no volumes on Modal yet
+            got = None
+            if ref.get("spawned"):
+                with contextlib.suppress(remote.RemoteError, remote_runs.RunnerError, OSError):
+                    got = await self._modal_outputs(s)
+            await self._record_pulled(s, ref, got)
+            return
         try:
             t = remote_runs._target(self.home, ref)
         except (remote.RemoteError, KeyError):
@@ -1021,7 +1484,14 @@ class Kernels:
         if ref.get("spawned"):
             with contextlib.suppress(remote.RemoteError, OSError):
                 got = await self._pull_outputs(s, t)
-        dst = ex.folder(self.home, s["experiment_id"]) / "sessions" / sid / "outputs"
+        await self._record_pulled(s, ref, got)
+        try:
+            await self._vols().final(t, volume_sync.python_for(t, s["env_hash"]), sid)
+        except Exception:
+            log.warning("notebook kernel %s: bringing volumes home failed", sid, exc_info=True)
+
+    async def _record_pulled(self, s: dict[str, Any], ref: dict[str, Any], got: list[str] | None) -> None:
+        dst = ex.folder(self.home, s["experiment_id"]) / "sessions" / s["id"] / "outputs"
         here = (
             sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file())
             if dst.is_dir()
@@ -1029,14 +1499,30 @@ class Kernels:
         )
         ref["pulled"] = here[:100] if got is not None else None  # what outputs/ holds here now
         async with self.rt.db.write() as c:
-            c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
-        try:
-            await self._vols().final(t, volume_sync.python_for(t, s["env_hash"]), sid)
-        except Exception:
-            log.warning("notebook kernel %s: bringing volumes home failed", sid, exc_info=True)
+            c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), s["id"]))
 
     def _publish(self, eid: str, notebook: str, kernel: dict[str, Any] | None) -> None:
         self.rt.bus.publish("notebook.kernel", experiment_id=eid, path=notebook, kernel=kernel)
+
+
+def _hashes(work: Path) -> dict[str, str]:
+    """Every file of a working copy by its content (what Push files compares against)."""
+    import hashlib
+
+    return {p.relative_to(work).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(work.rglob("*")) if p.is_file() and not p.is_symlink()}  # fmt: skip
+
+
+def _load_pushed(k: Path) -> dict[str, str]:
+    try:
+        v = json.loads((k / "pushed.json").read_text())
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_pushed(k: Path, h: dict[str, str]) -> None:
+    kcli.atomic_write(str(k / "pushed.json"), json.dumps(h).encode())
 
 
 def session_cost(s: dict[str, Any]) -> float:

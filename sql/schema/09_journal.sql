@@ -60,6 +60,15 @@ CREATE TABLE journal_entries (
   updated_at TEXT NOT NULL
 , discussion_id TEXT REFERENCES discussions(id) ON DELETE SET NULL, source_json TEXT, session_id TEXT REFERENCES notebook_sessions(id) ON DELETE SET NULL);
 
+CREATE TABLE notebook_outbox (
+  session_id TEXT NOT NULL REFERENCES notebook_sessions(id) ON DELETE CASCADE,
+  id INTEGER NOT NULL CHECK (id >= 1),
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  acked_at TEXT,
+  PRIMARY KEY (session_id, id)
+) WITHOUT ROWID;
+
 CREATE TABLE notebook_requests (
   session_id TEXT NOT NULL REFERENCES notebook_sessions(id) ON DELETE CASCADE,
   gen INTEGER NOT NULL,
@@ -94,7 +103,7 @@ CREATE TABLE notebook_sessions (
   last_activity_at TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT
-);
+, stdin_index INTEGER);
 
 CREATE TABLE volume_attachments (
   id TEXT PRIMARY KEY,
