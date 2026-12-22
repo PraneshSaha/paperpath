@@ -97,6 +97,34 @@ def path_sources(rt: Any, http: Any) -> tuple[Any, Any, Any]:
     return scholar_for(http, rt.settings.home, emb), emb, Arxiv(http)
 
 
+def answer_sources(rt: Any) -> tuple[Any, Any, Any]:
+    """(http to close, scholar, embedder) for Find answers (M12 §12.2): always OpenAlex with local vectors,
+    whatever the S2 key (S2's citing path drops works without a DOI or arXiv id). Few retries: a person is
+    waiting. The test override and the dev world as for path builds."""
+    from paperpath.ingest.embed import FakeEmbedder, FastEmbedder
+    from paperpath.ingest.http import CacheStore, ScholarlyHttp, credentials_from_prefs
+    from paperpath.ingest.openalex import OpenAlex
+    from paperpath.pathbuilder import devworld
+    from paperpath.pathbuilder.source import OpenAlexScholar
+
+    if (override := rt.parts.get("scholar_override")) is not None:
+        scholar, emb, _arxiv = override()
+        return scholar.http, scholar, emb
+    if devworld.enabled():
+        fake = FakeEmbedder()
+        dev = devworld.SyntheticOpenAlex()
+        return dev, OpenAlexScholar(OpenAlex(dev), fake), fake  # type: ignore[arg-type]
+    s = rt.settings
+    http = ScholarlyHttp(
+        credentials_from_prefs(rt.db),
+        CacheStore(s.db_path, s.home / "cache" / "http"),
+        max_retries=2,
+        max_rate_limit_retries=1,
+    )
+    emb = FastEmbedder(s.home / "cache" / "models")
+    return http, OpenAlexScholar(OpenAlex(http), emb), emb
+
+
 def web_scout(factory: Any, check_cancelled: Any, *, enabled: bool) -> Any:
     """The path builder's web step: run only when it's on and a provider you added can search the web."""
     from paperpath.agents.outputs import parse_web_scout

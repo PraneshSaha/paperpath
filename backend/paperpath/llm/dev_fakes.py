@@ -791,6 +791,95 @@ def survey_check(text: str) -> dict[str, Any]:
     return {"checks": checks}
 
 
+_STOP = set(
+    [
+        "does",
+        "do",
+        "did",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "than",
+        "then",
+        "they",
+        "them",
+        "their",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "still",
+        "have",
+        "has",
+        "been",
+        "were",
+        "will",
+        "would",
+        "could",
+        "should",
+        "about",
+        "over",
+        "under",
+        "more",
+        "most",
+        "less",
+        "only",
+        "also",
+        "after",
+        "before",
+        "between",
+        "each",
+        "every",
+        "other",
+        "some",
+        "such",
+        "these",
+        "those",
+        "there",
+        "here",
+        "your",
+        "yours",
+        "paper",
+        "papers",
+        "abstract",
+    ]
+)
+
+
+def _words(t: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z][a-z-]{3,}", t.lower()) if w not in _STOP}
+
+
+def answer_screen(text: str) -> dict[str, Any]:
+    """Find answers (M12): word overlap with the question decides; the evidence is the abstract's sentence that
+    overlaps most, copied as given. A paper without an abstract is at most related, with no evidence."""
+    m = re.search(r"<question>(.*?)</question>", text, re.S)
+    q = _words(m.group(1) if m else "")
+    checks = []
+    for n, body in re.findall(r"<paper n=(\d+)>(.*?)</paper>", text, re.S):
+        head, _, abstract = body.strip().partition("\n")
+        abstract = abstract.strip()
+        if not abstract or abstract == "(no abstract)":
+            hit = q & _words(head)
+            checks.append({"paper": int(n), "likely": "related" if hit else "unlikely",
+                           "why": "Title only: " + ", ".join(sorted(hit)[:3]) if hit else "No abstract to go on",
+                           "evidence": ""})  # fmt: skip
+            continue
+        sents = [x.strip() for x in re.split(r"(?<=[.!?])\s+", abstract) if x.strip()]
+        best = max(sents, key=lambda x: len(q & _words(x)))
+        hit = q & _words(abstract)
+        likely = "may_answer" if len(q & _words(best)) >= 3 else "related" if hit else "unlikely"
+        why = ("Its abstract talks about " + ", ".join(sorted(hit)[:4])) if hit else "A different problem"
+        checks.append({"paper": int(n), "likely": likely, "why": why, "evidence": best if hit else ""})
+    return {"checks": checks}
+
+
 _DIMS = [
     ("Input representation", "What raw inputs become the model's representation, and through what encoder?"),
     ("What is predicted", "What exactly does the model output or predict?"),
@@ -819,6 +908,7 @@ def pass_dimensions(text: str) -> dict[str, Any]:
 HANDLERS = {
     "PassDimensionsOut": pass_dimensions,
     "SurveyChecks": survey_check,
+    "AnswerScreen": answer_screen,
     "WebScoutOut": web_scout,
     "TopicSpecOut": topic,
     "ConceptBatch": concepts,

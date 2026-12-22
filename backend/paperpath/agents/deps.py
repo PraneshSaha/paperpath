@@ -95,6 +95,14 @@ class BaseDeps(BaseModel):
     services: Any = Field(default=None, exclude=True, json_schema_extra={"hidden": True})
 
 
+def data_text(text: str | None, limit: int | None = None) -> str:
+    """Untrusted text (a paper's title or abstract) made safe to put inside a prompt's data tags: angle
+    brackets become look-alikes, so it can't close the tag it sits in or open one of its own. Cut to `limit`
+    characters first. Every agent that lists papers in its user message passes them through this."""
+    t = (text or "")[:limit] if limit else (text or "")
+    return t.replace("<", "‹").replace(">", "›")
+
+
 # Fields holding untrusted text: the linter rejects them inside `instructions` (rule 7).
 UNTRUSTED_PATHS = ("anchor.quote", "anchor.context", "anchor.section", "input.")
 

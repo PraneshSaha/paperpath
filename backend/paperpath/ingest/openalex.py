@@ -56,7 +56,7 @@ def to_record(w: dict[str, Any]) -> PaperRecord:
         venue=((loc.get("source") or {}).get("display_name")) or None,
         authors=[(a.get("author") or {}).get("display_name", "") for a in w.get("authorships") or []],
         citation_count=w.get("cited_by_count"),
-        oa_pdf_url=loc.get("pdf_url") or None,
+        oa_pdf_url=loc.get("pdf_url") or (w.get("best_oa_location") or {}).get("pdf_url") or None,
         source="openalex",
         work_type=w.get("type") or None,
         pages=_pages(w.get("biblio")),

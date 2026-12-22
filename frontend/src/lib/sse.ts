@@ -17,6 +17,7 @@ export const EVENT_TYPES = [
   "job.log",
   "agent.delta",
   "library.changed",
+  "answers.changed", // Find answers (M12): {item_id, status, stage?}
   "annotations.changed",
   "qa.delta",
   "qa.ref",

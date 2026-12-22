@@ -20,6 +20,7 @@ def register_routers(app: FastAPI) -> None:
         review,
         runners,
     )
+    from paperpath.api import answers as answers_api
     from paperpath.api import discussions as discussions_api
     from paperpath.api import findings as findings_api
     from paperpath.api import journal as journal_api
@@ -50,5 +51,6 @@ def register_routers(app: FastAPI) -> None:
         runners,
         open_problems_api,
         discussions_api,
+        answers_api,
     ):
         app.include_router(module.router, prefix="/api")

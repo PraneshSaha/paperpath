@@ -460,7 +460,9 @@ async def fetch(body: FetchIn, db: DB, rt: RT) -> dict[str, Any]:
         jid = await lib.request_pdf(rt, pid)
     except LookupError:
         raise HTTPException(404, "no such paper") from None
-    return {"paper_id": pid, "job_id": jid, "already": jid is None}
+    with db.read() as c:
+        has_file = lib.current_file(c, pid) is not None
+    return {"paper_id": pid, "job_id": jid, "already": jid is None and has_file}
 
 
 @router.post("/library/papers/{paper_id}/upload", status_code=201)

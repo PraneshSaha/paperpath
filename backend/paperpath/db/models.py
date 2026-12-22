@@ -411,6 +411,38 @@ class ResearchItemPapers(SQLModel, table=True):
     item_id: str = Field(primary_key=True)
     paper_id: int | None = Field(primary_key=True, default=None)
 
+
+class AnswerSearches(SQLModel, table=True):
+    __tablename__ = "answer_searches"
+    item_id: str = Field(primary_key=True)
+    status: str
+    stage: str | None = Field(default=None)
+    attempt_at: str
+    error: str | None = Field(default=None)
+    ok_at: str | None = Field(default=None)
+    ranked: str | None = Field(default=None)
+    wider: int
+    seeds_json: str | None = Field(default=None)
+    agent_run_id: str | None = Field(default=None)
+
+
+class AnswerCandidates(SQLModel, table=True):
+    __tablename__ = "answer_candidates"
+    id: str = Field(primary_key=True)
+    item_id: str
+    work_key: str
+    record_json: str
+    origin: str
+    cites_paper_id: int | None = Field(default=None)
+    similarity: float | None = Field(default=None)
+    likely: str | None = Field(default=None)
+    why: str | None = Field(default=None)
+    evidence: str | None = Field(default=None)
+    screened: int
+    paper_id: int | None = Field(default=None)
+    dismissed_at: str | None = Field(default=None)
+    created_at: str
+
 # --- 05_quiz_review ----------------------------------------------------------------------------
 
 

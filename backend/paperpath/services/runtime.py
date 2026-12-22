@@ -68,6 +68,10 @@ class Runtime:
 
             if discussions.sweep_interrupted(c):
                 log.info("marked discussion turns interrupted by the last shutdown as cancelled")
+            from paperpath.services import answers
+
+            if answers.sweep_interrupted(c):
+                log.info("marked Find answers searches interrupted by the last shutdown as failed")
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         rt.parts["impl"] = impl.Manager(rt)
@@ -112,6 +116,9 @@ class Runtime:
             await self.parts["socratic"].stop_all()
         if "discussions" in self.parts:  # running turns end as cancelled; nothing resumes by itself
             await self.parts["discussions"].stop_all()
+        from paperpath.services import answers
+
+        await answers.stop_all(self)  # Find answers searches end as failed; Search again starts over
         if "kernels" in self.parts:  # stops following; the kernels themselves keep running
             await self.parts["kernels"].shutdown()
         if "impl" in self.parts:

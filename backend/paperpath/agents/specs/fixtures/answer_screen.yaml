@@ -1,0 +1,22 @@
+default:
+  learner:
+    name: Sam
+  input:
+    question: Does the fixed pooling grid still help small objects at higher input
+      resolution?
+    quote: GridPool divides every region of interest into a 7 by 7 grid and max-pools
+      the features inside each cell.
+    papers:
+    - n: 1
+      title: 'Region pooling at higher input resolution: when does the grid still
+        help?'
+      year: 2024
+      venue: Dev Proceedings
+      abstract: We revisit RoI pooling at higher input resolution. The fixed pooling
+        grid still helps small objects at high resolution, but its benefit shrinks
+        as the feature maps grow.
+    - n: 2
+      title: Notes on adaptive pooling grids for region detectors
+      year: 2025
+      venue: Dev Proceedings
+      abstract: (no abstract)

@@ -68,6 +68,26 @@ class SurveyChecks(BaseModel):
     checks: list[SurveyCheck] = Field(default=[], max_length=12)
 
 
+class AnswerCheck(BaseModel):
+    paper: int = Field(description="The paper's number in the list")
+    likely: Literal["may_answer", "related", "unlikely"] = Field(
+        description="may_answer: its abstract addresses the question; related: same problem, not this "
+        "question; unlikely: neither"
+    )
+    why: str = Field(default="", description="At most 30 words: what in the abstract made you decide")
+    evidence: str = Field(
+        default="",
+        description="One sentence copied exactly from this paper's abstract that supports your answer; empty "
+        "when there is none",
+    )
+
+
+class AnswerScreen(BaseModel):
+    """Find answers (M12): which follow-up papers may answer the learner's question, with a quoted sentence."""
+
+    checks: list[AnswerCheck] = Field(default=[], max_length=40)
+
+
 class TopicSpecOut(BaseModel):
     """IntentAgent: what a path about the learner's topic should cover."""
 

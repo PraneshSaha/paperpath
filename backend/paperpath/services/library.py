@@ -130,14 +130,25 @@ def file_row(c: sqlite3.Connection, file_id: int) -> dict[str, Any] | None:
     return dict(zip([d[0] for d in cur.description], r, strict=True)) if r else None
 
 
+def pdf_sources(arxiv_id: str | None, oa_pdf_url: str | None) -> list[str]:
+    """Where a paper's PDF can be downloaded from: arXiv first, then an open-access URL (not arXiv's again)."""
+    from paperpath.ingest.arxiv import pdf_url
+
+    return ([pdf_url(arxiv_id)] if arxiv_id else []) + (
+        [oa_pdf_url] if oa_pdf_url and "arxiv.org" not in oa_pdf_url else []
+    )
+
+
 async def request_pdf(rt: Any, paper_id: int) -> str | None:
     """Add a known paper to the library and queue its PDF download (then parsing). Returns the job id, or
-    None when it already has a file. One step for the Library's Add and the reader's read_cited_paper.
-    Raises LookupError for an unknown paper."""
+    None when nothing was queued: it already has a file, or no PDF source is known (then it is only marked in
+    the library, for an upload). One step for the Library's Add, the reader's read_cited_paper and Find
+    answers' Read now. Raises LookupError for an unknown paper."""
     from paperpath.jobs import queue
 
     with rt.db.read() as c:
-        if c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None:
+        row = c.execute("SELECT arxiv_id, oa_pdf_url FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if row is None:
             raise LookupError(paper_id)
         has_file = c.execute(
             "SELECT id FROM paper_files WHERE paper_id = ? AND parse_status <> 'missing'", (paper_id,)
@@ -146,7 +157,13 @@ async def request_pdf(rt: Any, paper_id: int) -> str | None:
         return None
     async with rt.db.write() as c:
         c.execute("UPDATE papers SET is_in_library = 1 WHERE id = ?", (paper_id,))
-        jid = queue.enqueue(c, "paper_fetch", {"paper_id": paper_id})
+        if not pdf_sources(row[0], row[1]):
+            jid = None
+        else:
+            jid = queue.enqueue(c, "paper_fetch", {"paper_id": paper_id})
+    if jid is None:
+        rt.bus.publish("library.changed", paper_id=paper_id)
+        return None
     rt.bus.publish("job.status", job_id=jid, status="queued", kind="paper_fetch")
     rt.bus.publish("library.changed", paper_id=paper_id)
     rt.worker.notify()
@@ -306,6 +323,12 @@ _PAPER_FK = (
     ("threads", "paper_id"),
     ("bib_entries", "resolved_paper_id"),
 )
+_PAPER_REFS = (
+    ("research_items", "source_paper_id"),
+    ("findings", "paper_id"),
+    ("answer_candidates", "paper_id"),
+    ("answer_candidates", "cites_paper_id"),
+)
 
 
 def merge_papers(c: sqlite3.Connection, *, src: int, dst: int) -> None:
@@ -313,6 +336,16 @@ def merge_papers(c: sqlite3.Connection, *, src: int, dst: int) -> None:
     if src == dst:
         return
     for table, col in _PAPER_FK:
+        c.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (dst, src))
+    # questions and their answers (M12 §12.3): links (one per question and paper), sources, findings' and
+    # Find answers' papers
+    c.execute(
+        "INSERT OR IGNORE INTO research_item_papers(item_id, paper_id) SELECT item_id, ? FROM research_item_papers "
+        "WHERE paper_id = ?",
+        (dst, src),
+    )
+    c.execute("DELETE FROM research_item_papers WHERE paper_id = ?", (src,))
+    for table, col in _PAPER_REFS:
         c.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (dst, src))
     # reading progress: keep whichever row has more reading in it
     a = c.execute("SELECT active_seconds FROM reading_progress WHERE paper_id = ?", (src,)).fetchone()

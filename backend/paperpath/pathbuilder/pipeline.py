@@ -657,18 +657,19 @@ class PathBuild:
     async def _check_surveys(
         self, spec: TopicSpec, top: list[Any], reasons: dict[str, str]
     ) -> dict[str, dict[str, Any]] | None:
+        from paperpath.agents.deps import data_text
         from paperpath.agents.outputs import SurveyChecks
         from paperpath.pathbuilder.surveys import signals
 
         listed = [
             {
                 "n": i + 1,
-                "title": c.rec.title,
+                "title": data_text(c.rec.title),
                 "year": c.rec.year,
                 "citations": c.rec.citation_count or 0,
                 "flagged": reasons[c.key],
                 "signals": "; ".join(signals(c)) or "none",
-                "abstract": (c.rec.abstract or "")[:900],
+                "abstract": data_text(c.rec.abstract, 900),
             }
             for i, c in enumerate(top)
         ]

@@ -324,7 +324,6 @@ async def _link_references(ctx: JobContext, pid: int, fid: int, parsed: Any) -> 
 @job("paper_fetch")
 async def paper_fetch(ctx: JobContext) -> dict[str, Any]:
     """Download a paper's PDF (arXiv → S2/OpenAlex open-access URL) into the library, then parse it."""
-    from paperpath.ingest.arxiv import pdf_url
     from paperpath.ingest.http import download_pdf
     from paperpath.services import library
 
@@ -334,9 +333,7 @@ async def paper_fetch(ctx: JobContext) -> dict[str, Any]:
     if row is None:
         raise RuntimeError("that paper is no longer in the database")
     arxiv_id, oa_url, title = row
-    urls = ([pdf_url(arxiv_id)] if arxiv_id else []) + (
-        [oa_url] if oa_url and "arxiv.org" not in oa_url else []
-    )
+    urls = library.pdf_sources(arxiv_id, oa_url)
     if not urls:
         raise RuntimeError(f"No open-access PDF is known for “{title}”. Use Upload PDF if you have it.")
     dest = library.paper_dir(ctx.runtime.settings, pid) / "paper.pdf"

@@ -215,8 +215,13 @@ async def list_items(
     path_id: str | None = None,
     paper_id: int | None = None,
 ) -> dict[str, Any]:
+    from paperpath.services import answers
+
     with rt.db.read() as c:
         all_items = items_svc.items(c, kind=kind, path_id=path_id, paper_id=paper_id)
+        found = answers.summary(c, [i["id"] for i in all_items])
+        for i in all_items:  # Find answers on the card (M12 §12.4)
+            i["answers"] = found.get(i["id"])
         paths = [{"id": r[0], "title": r[1]} for r in c.execute(
             "SELECT DISTINCT pa.id, pa.title FROM research_items i JOIN paths pa ON pa.id = i.path_id ORDER BY pa.title")]  # fmt: skip
         # every live path, for the New question form: a new item can go to a path with nothing in the bank yet
@@ -260,8 +265,12 @@ class ItemPatch(BaseModel):
 
 @router.get("/research-items/{item_id}")
 async def get_item(item_id: str, rt: RT) -> dict[str, Any]:
+    from paperpath.services import answers
+
     with _Err(), rt.db.read() as c:
-        return items_svc.item(c, item_id)
+        it = items_svc.item(c, item_id)
+        it["answers"] = answers.summary(c, [item_id]).get(item_id)
+        return it
 
 
 @router.patch("/research-items/{item_id}")
@@ -274,6 +283,9 @@ async def update_item(item_id: str, body: ItemPatch, rt: RT) -> dict[str, Any]:
 
 @router.delete("/research-items/{item_id}")
 async def delete_item(item_id: str, rt: RT) -> dict[str, Any]:
+    from paperpath.services import answers
+
+    await answers.cancel(rt, item_id)  # its Find answers search stops first
     with _Err():
         async with rt.db.write() as c:
             items_svc.delete(c, item_id)

@@ -609,7 +609,12 @@ async def read_cited_paper(ctx: RunContext[Any], reference: str, question: str) 
             job = await library.request_pdf(rt, pid)
         except LookupError:
             job = None
-        f, why = await _wait_for_text(rt, pid, job)
+        with rt.db.read() as c:
+            src = c.execute("SELECT arxiv_id, oa_pdf_url FROM papers WHERE id = ?", (pid,)).fetchone()
+        if job is None and not (src and library.pdf_sources(src[0], src[1])):
+            f, why = _parsed_file(rt, pid), "no open-access PDF is known (the learner can upload it)"
+        else:
+            f, why = await _wait_for_text(rt, pid, job)
         if f is None:
             return f"{head}\nIts full text isn't available: {why}.\nAbstract: {(abstract or 'none known')[:1200]}"
     found = _passages(rt, f, question, 4)

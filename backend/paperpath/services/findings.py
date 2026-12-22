@@ -229,6 +229,10 @@ def create(
              int(drafted), now, now),
         )  # fmt: skip
         c.execute("UPDATE research_items SET updated_at = ? WHERE id = ?", (now, iid))
+        if paper_id is not None:  # a finding that cites a paper ties that paper to its question (M12 §12.1)
+            c.execute(
+                "INSERT OR IGNORE INTO research_item_papers(item_id, paper_id) VALUES (?,?)", (iid, paper_id)
+            )
         out.append(fid)
     if not drafted:
         _learned(c, ids[0], text)

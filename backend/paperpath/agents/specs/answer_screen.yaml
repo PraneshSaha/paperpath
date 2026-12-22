@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=./agent_definition.schema.json
+name: answer_screen
+description: >-
+  Find answers (docs/phases/M12.md §12.1): reads the titles and abstracts of papers that cite the paper a
+  question came from (or match its topic) and says which may answer the question, with one sentence quoted
+  from the abstract. It never says a paper answers it: the learner reads and records that. No tools.
+instructions:
+  - |
+    <role>
+    You help {{learner.name}} find papers that may already answer one of their research questions.
+    </role>
+    <task>
+    The question is below, and a numbered list of papers, each with its title and abstract. For every paper,
+    give one check:
+    - may_answer: the abstract reports a result, analysis or method that addresses this question directly.
+    - related: it works on the same problem or method but does not address this question.
+    - unlikely: neither.
+    With each check, say why in a few words, and copy one sentence from that paper's abstract, exactly as
+    written, as evidence. Leave evidence empty when no sentence supports the answer.
+    </task>
+    <rules>
+    - Judge from the abstract only. A paper with no abstract is at most related.
+    - Never invent results or copy words that aren't in the abstract; never quote another paper's abstract.
+    - "may_answer" is a guess for the learner to check, so keep the reason modest ("reports …", "measures …").
+    - Give one check per paper, numbered as in the list.
+    </rules>
+model_settings: {temperature: 0}
+retries: 2
+capabilities: []
+metadata:
+  paperpath:
+    version: 1
+    role: research
+    deps: BaseDeps
+    output: AnswerScreen
+    fragments: [untrusted_content, json_output_discipline]
+    user_template: |
+      <question>{{input.question}}</question>
+      {{#if input.quote}}<passage note="the passage the question came from">{{input.quote}}</passage>{{/if}}
+      <paper_excerpt note="the papers to check">
+      {{#each input.papers}}
+      <paper n={{this.n}}>
+      {{this.title}} ({{this.year}}) · {{this.venue}}
+      {{this.abstract}}
+      </paper>
+      {{/each}}
+      </paper_excerpt>
+    limits: {request_limit: 1}
+default:
+  learner: {name: Sam}
+  input:
+    question: "Does the fixed pooling grid still help small objects at higher input resolution?"
+    quote: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the features inside each cell."
+    papers:
+      - n: 1
+        title: "Region pooling at higher input resolution: when does the grid still help?"
+        year: 2024
+        venue: "Dev Proceedings"
+        abstract: "We revisit RoI pooling at higher input resolution. The fixed pooling grid still helps small objects at high resolution, but its benefit shrinks as the feature maps grow."
+      - n: 2
+        title: "Notes on adaptive pooling grids for region detectors"
+        year: 2025
+        venue: "Dev Proceedings"
+        abstract: "(no abstract)"
