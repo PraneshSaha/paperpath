@@ -97,6 +97,21 @@ server with `PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8`). As built:
 - Not yet: removing a host's `kernels/<id>/` after the session (they stay, small); the poll touching
   `.heartbeat` (a pod's dead-man, 2c); RunPod and Modal in the machine choice ("come next").
 
+**Status (2026-12-22)**: an ended SSH session's host folder is cleared. Once its `outputs/` is home (and
+its volumes synced), `kernels/<id>/` on the host is deleted by `_pp_kcli remove`, sent on stdin so an older
+copy on the host doesn't matter. The helper checks the target on the host first: a session id
+(`nbs-` + 12 hex), a real folder named `kernels`, and exactly `<kernels>/<id>`, a real folder, not a link
+out; anything else is refused (exit 3, logged, the folder left). `shutil.rmtree` removes links inside
+(`work/volumes`) without following them, so the volume copies under `runs/<id>/` stay. When `outputs/`
+couldn't be brought home nothing is deleted and the session log says "Files left on <host> at
+<runner folder>/kernels/<id>"; the journal already says outputs/ couldn't be pulled. The session gets
+`host_cleared` in `ref_json`. At PaperPath's start, and when a kernel starts on a host, ended SSH sessions
+not yet cleared are swept the same way (those whose outputs came home, or whose kernel never started);
+folders of sessions PaperPath doesn't know as ended are never touched. RunPod pods are released, folder
+and all; Modal is unchanged. Tests: `tests/backend/unit/test_kcli_remove.py`,
+`tests/backend/integration/test_kernels_host_cleanup.py`, and the SSH kernel tests now check the folder
+goes after Stop, a lost kernel and an idle end.
+
 **Status (2026-12-21)**: M9b-2c built (notebook kernels on RunPod). No migration (`price_per_hr`,
 `cost_estimate`, `cost_actual` and `ref_json` were there). As built, differing from the text below:
 - **Same steps as SSH**: the pod is one `RunpodBackend.acquire` (as a run's), then the shared `_set_up`

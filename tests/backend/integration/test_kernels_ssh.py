@@ -144,6 +144,9 @@ def test_ssh_kernel_runs_pushes_pulls_reattaches_and_stops(app_client, settings,
         s = next(x for x in j if x["kind"] == "session")
         assert s["session"]["end_reason"] == "stopped" and s["session"]["runner"] == "Box"
         assert {"a.txt", "b.txt"} <= set(s["session"]["pulled"])
+        # with outputs/ home, its folder on the host is gone (the volume's copy under runs/ isn't touched)
+        assert wait(lambda: not (remote_dir / "kernels" / sid).exists(), 30)
+        assert (remote_dir / "kernels").is_dir()
 
         # a new kernel (the env is there now) whose supervisor is killed: lost, its outputs stale
         sid2 = start(c2, e, rel, box["id"])
@@ -154,6 +157,7 @@ def test_ssh_kernel_runs_pushes_pulls_reattaches_and_stops(app_client, settings,
             os.kill(pid, signal.SIGKILL)
         k = kernel_is(c2, e, rel, "lost", 60)
         assert k and k["end_reason"] == "lost" and nb(c2, e, rel)["marks"].get(ids[0]) == "stale"
+        assert wait(lambda: not (remote_dir / "kernels" / sid2).exists(), 60)  # lost, but outputs/ came home
 
 
 def test_ssh_kernel_idle_deadline_and_a_refused_start(app_client, settings, host, tmp_path, monkeypatch):
@@ -174,6 +178,7 @@ def test_ssh_kernel_idle_deadline_and_a_refused_start(app_client, settings, host
             db.execute("SELECT end_reason FROM notebook_sessions ORDER BY started_at DESC").fetchone()[0]
             == "idle"
         )
+    assert wait(lambda: not any((remote_dir / "kernels").glob("nbs-*")), 30)  # its folder went with it
 
     # deadline: even with a cell running, it ends at the deadline
     monkeypatch.setattr(kernels, "IDLE_S", 3600)

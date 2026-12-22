@@ -593,6 +593,7 @@ class Kernels:
                 continue
             log.info("following notebook kernel %s again (%s/%s)", s["id"], s["experiment_id"], s["notebook"])
             self._follow(s["id"], s["experiment_id"], s["notebook"])
+        self.sweep_later()  # ended SSH sessions' folders left on hosts
 
     async def shutdown(self) -> None:
         self.closing = True  # a start cut off here is ended `failed` at the next boot (and its pod released)
@@ -903,6 +904,8 @@ class Kernels:
         ref["spawned"] = True
         async with self.rt.db.write() as c:
             c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
+        if s["kind"] == "ssh":  # this host is reachable now: clear earlier sessions' folders
+            self.sweep_later(s["runner_id"])
 
     async def _failed(self, sid: str, eid: str, notebook: str, msg: str, reason: str = "failed") -> None:
         """A session that never got going: ended `failed` with the reason, which the toolbar shows (or
@@ -1489,6 +1492,92 @@ class Kernels:
             await self._vols().final(t, volume_sync.python_for(t, s["env_hash"]), sid)
         except Exception:
             log.warning("notebook kernel %s: bringing volumes home failed", sid, exc_info=True)
+        if s["kind"] != "ssh":  # a pod is released, folder and all
+            return
+        if ref.get("spawned") and got is None:  # never delete what couldn't be brought home
+            self.line(
+                sid,
+                f"Files left on {t.host} at {t.remote_dir.rstrip('/')}/kernels/{sid}: outputs/ couldn't be brought home.",
+            )
+            return
+        await self._clear_host(s["id"], s["env_hash"], t)
+
+    async def _clear_host(self, sid: str, env_hash: str, t: remote.Target) -> bool:
+        """Delete an ended session's `kernels/<id>/` on its SSH host. `_pp_kcli remove` (sent on stdin, so a
+        host's older copy doesn't matter) checks the target there before deleting: a session id, exactly
+        `<runner folder>/kernels/<id>`, no link out. Marks the session `host_cleared`; False when it couldn't."""
+        if not SID.match(sid):
+            raise ValueError("bad session id")
+        py = volume_sync.python_for(t, env_hash)
+        kernels = f"{remote.qbase(t)}/kernels"
+        src = (_SRC / "_pp_kcli.py").read_bytes()
+        try:
+            o = await remote.sh(
+                t, f"if [ -x {py} ]; then P={py}; else P=python3; fi; \"$P\" - remove {kernels} {sid}",
+                input_=src, timeout_s=120,
+            )  # fmt: skip
+        except remote.RemoteError as e:
+            log.info("notebook kernel %s: couldn't clear its folder on %s: %s", sid, t.host, e)
+            return False
+        if o.returncode == kcli.REFUSED:
+            log.warning(
+                "notebook kernel %s: not clearing its folder on %s: %s", sid, t.host, o.stderr.strip()[-300:]
+            )
+            self.line(sid, f"Left its folder on {t.host}: {o.stderr.strip()[-300:]}")
+            return False
+        if o.returncode:
+            log.info(
+                "notebook kernel %s: clearing its folder on %s failed: %s",
+                sid,
+                t.host,
+                o.stderr.strip()[-300:],
+            )
+            return False
+        async with self.rt.db.write() as c:
+            row = c.execute("SELECT ref_json FROM notebook_sessions WHERE id = ?", (sid,)).fetchone()
+            ref = json.loads(row[0]) if row and row[0] else {}
+            ref["host_cleared"] = True
+            c.execute("UPDATE notebook_sessions SET ref_json = ? WHERE id = ?", (json.dumps(ref), sid))
+        self.line(sid, f"Cleared its folder on {t.host}.")
+        return True
+
+    def sweep_later(self, runner_id: str | None = None) -> None:
+        """In the background: `sweep_hosts` for one SSH runner (on attach) or all of them (at boot)."""
+        key = f"sweep:{runner_id or '*'}"
+        if key in self.tasks and not self.tasks[key].done():
+            return
+
+        async def run() -> None:
+            await self.sweep_hosts(runner_id)
+
+        task = asyncio.create_task(run())
+        self.tasks[key] = task
+        task.add_done_callback(
+            lambda done: self.tasks.pop(key, None) if self.tasks.get(key) is done else None
+        )
+
+    async def sweep_hosts(self, runner_id: str | None = None) -> int:
+        """Clear the host folders of ended SSH sessions whose outputs/ came home (or that never started a
+        kernel) and that aren't cleared yet. Folders PaperPath doesn't know as ended are never touched."""
+        with self.rt.db.read() as c:
+            rows = [_row(r) for r in c.execute(
+                f"SELECT {_COLS} FROM notebook_sessions WHERE kind = 'ssh' AND status = 'ended'"
+                + (" AND runner_id = ?" if runner_id else ""), (runner_id,) if runner_id else ())]  # fmt: skip
+        n = 0
+        for s in rows:
+            ref = _ref(s)
+            if ref.get("host_cleared") or (ref.get("spawned") and ref.get("pulled") is None):
+                continue
+            try:
+                t = remote_runs._target(self.home, ref)
+            except (remote.RemoteError, KeyError, TypeError, ValueError):
+                continue
+            try:
+                if await self._clear_host(s["id"], s["env_hash"], t):
+                    n += 1
+            except Exception:
+                log.warning("notebook kernel %s: clearing its host folder failed", s["id"], exc_info=True)
+        return n
 
     async def _record_pulled(self, s: dict[str, Any], ref: dict[str, Any], got: list[str] | None) -> None:
         dst = ex.folder(self.home, s["experiment_id"]) / "sessions" / s["id"] / "outputs"

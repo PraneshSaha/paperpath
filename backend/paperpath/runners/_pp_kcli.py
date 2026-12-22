@@ -2,6 +2,7 @@
 imported by the server on this Mac and copied next to the supervisor on remote machines, where it runs
 as a CLI over ssh/exec (`python _pp_kcli.py put|get|state|poll|ctl <kernel dir> …`, bytes on stdin/stdout).
 `poll` is the one call a follower makes per tick: the state plus every open request's new bytes.
+`remove <kernels dir> <session id>` deletes an ended session's folder on a host, after checking the target.
 
 Layout of a kernel directory:
     state.json                 the supervisor's state (alive, gen, ready, busy, heartbeat, …)
@@ -16,6 +17,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
+import shutil
 import sys
 import time
 from typing import Any
@@ -24,6 +27,8 @@ MAX_REQUEST = 256 * 1024
 POLL_BYTES = 16 * 1024 * 1024  # one poll's output bytes (the first request's always come whole)
 POLL_WANTS = 500
 CTL_OPS = ("interrupt", "restart", "shutdown", "keepalive")
+SID = re.compile(r"nbs-[0-9a-f]{12}")
+REFUSED = 3  # `remove`'s exit code when it won't touch the target
 
 
 def _int(v: object, name: str) -> int:
@@ -111,8 +116,37 @@ def ctl(kdir: str, op: str) -> None:
     atomic_write(os.path.join(d, f"{time.time_ns()}.json"), json.dumps({"op": op}).encode())
 
 
+def remove(kernels: str, sid: str) -> str:
+    """Delete `<kernels>/<sid>` ("removed", or "gone" when it isn't there). Refuses (ValueError) unless the
+    id is a session id, `kernels` is a real folder named `kernels`, and the target resolves to exactly
+    `<kernels>/<sid>`: a real folder there, not a link out of it. shutil.rmtree never follows links inside."""
+    if not SID.fullmatch(sid):
+        raise ValueError(f"not a session id: {sid!r}")
+    if not kernels or os.path.basename(os.path.normpath(kernels)) != "kernels":
+        raise ValueError(f"not a kernels folder: {kernels!r}")
+    root = os.path.realpath(kernels)
+    if os.path.basename(root) != "kernels" or not os.path.isdir(root) or os.path.dirname(root) == root:
+        raise ValueError(f"not a kernels folder: {root!r}")
+    target = os.path.join(root, sid)
+    if not os.path.lexists(target):
+        return "gone"
+    if os.path.islink(target) or not os.path.isdir(target):
+        raise ValueError(f"not a session folder: {target!r}")
+    if os.path.realpath(target) != target or os.path.dirname(os.path.realpath(target)) != root:
+        raise ValueError(f"resolves outside {root!r}: {target!r}")
+    shutil.rmtree(target)
+    return "removed"
+
+
 def main(argv: list[str]) -> int:
     cmd, kdir = argv[0], argv[1]
+    if cmd == "remove":
+        try:
+            sys.stdout.write(remove(kdir, argv[2]))
+        except ValueError as e:
+            sys.stderr.write(f"refused: {e}\n")
+            return REFUSED
+        return 0
     if cmd == "put":  # a JSON list of requests on stdin
         for req in json.loads(sys.stdin.buffer.read()):
             put(kdir, int(argv[2]), req)
