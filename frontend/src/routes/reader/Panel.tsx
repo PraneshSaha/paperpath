@@ -58,7 +58,10 @@ export function Panel({
   if (!panel) return null;
   return (
     <aside aria-label="Reader panel" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-surface max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:z-[20] max-[900px]:shadow-[var(--shadow)]">
-      <nav className="tabs gap-0 px-1 [&>button]:px-[5px] [&>button]:text-[12px]" aria-label="Panel">
+      {/* the tabs scroll sideways when their badges make them too wide; the close button sits outside that
+          scroller so it's always on screen (Focus hides the header buttons that toggle the panel) */}
+      <div className="flex items-stretch border-b border-line">
+      <nav className="tabs min-w-0 flex-1 gap-0 border-b-0 px-1 [&>button]:px-[5px] [&>button]:text-[12px]" aria-label="Panel">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -72,11 +75,11 @@ export function Panel({
             {t.id === "passes" && steps?.primary && <span className={cn("ml-1 rounded-full px-1.5 text-[11px]", steps.passes.next === null ? "bg-good-weak text-good" : "bg-accent-weak text-accent")}>{steps.passes.done}/5</span>}
           </button>
         ))}
-        {/* the panel's own way out: Focus hides the header buttons that toggle it */}
-        <Button variant="ghost" size="sm" className="ml-auto shrink-0 !px-1" aria-label="Close panel" title="Close panel (Esc in focus)" onClick={() => setPanel(null)}>
+      </nav>
+        <Button variant="ghost" size="sm" className="mx-1 shrink-0 self-center !px-1" aria-label="Close panel" title="Close panel (Esc in focus)" onClick={() => setPanel(null)}>
           <X size={15} strokeWidth={1.7} />
         </Button>
-      </nav>
+      </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {panel === "notes" ? (
           <Notes anns={anns.filter((a) => a.kind !== "thread")} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />

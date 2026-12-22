@@ -560,7 +560,6 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
 
   return (
     <div className="absolute inset-0 flex flex-col" data-focus={focus.on || undefined}>
-      {focus.on && <FocusBar page={page} count={pageCount} onExit={focus.exit} />}
       <header className={cn("flex flex-col gap-1.5 border-b border-line bg-surface px-3 py-2", focus.on && "!hidden")}>
         <div className="flex flex-wrap items-center gap-2">
           <BackLink node={node} />
@@ -682,6 +681,8 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
       )}
       <div className="relative flex min-h-0 flex-1">
         <div className="relative min-w-0 flex-1">
+          {/* in the paper's own corner: never over the side panel and its close button */}
+          {focus.on && <FocusBar page={page} count={pageCount} onExit={focus.exit} />}
           <div
             ref={container}
             data-reader-theme={theme}
@@ -889,7 +890,7 @@ async function cropArea(doc: import("pdfjs-dist").PDFDocumentProxy, pageNumber: 
 /** Focus mode's only chrome: where you are, and the way out. Faint until hovered, so it doesn't distract. */
 function FocusBar({ page, count, onExit }: { page: number; count: number; onExit: () => void }) {
   return (
-    <div data-testid="focus-bar" className="absolute right-4 top-3 z-40 flex items-center gap-2 rounded-lg border border-line bg-surface/90 px-2 py-1 text-xs text-muted opacity-40 shadow-[var(--shadow)] transition-opacity hover:opacity-100 focus-within:opacity-100">
+    <div data-testid="focus-bar" className="absolute right-5 top-3 z-[15] flex items-center gap-2 rounded-lg border border-line bg-surface/90 px-2 py-1 text-xs text-muted opacity-40 shadow-[var(--shadow)] transition-opacity hover:opacity-100 focus-within:opacity-100">
       <span className="tabular-nums">
         {page} / {count}
       </span>
