@@ -143,6 +143,24 @@
 /* a passage you asked about: a wash and a solid underline (your highlights keep their colours) */
 .pp-asked { position: absolute; background: color-mix(in srgb, var(--pp-mark) 22%, transparent); border-bottom: 2px solid var(--pp-mark); border-radius: 2px; transition: outline-color 0.3s; }
 .reader-pages[data-reader-theme="dark"] .pp-asked { background: color-mix(in srgb, var(--pp-mark) 30%, transparent); }
+/* M13 question marks: a question violet per page theme (sepia's first reader token), faint so highlight colours
+   show through: a 10% wash (16% on dark) and a dotted underline, no blend mode */
+.reader-pages { --pp-q: #7a4fd0; --pp-q-wash: 10%; --pp-page: #ffffff; }
+.reader-pages[data-reader-theme="sepia"] { --pp-q: #6d47b8; --pp-page: #f4ecdb; }
+.reader-pages[data-reader-theme="dark"] { --pp-q: #b79cf5; --pp-q-wash: 16%; --pp-page: #1b1d21; }
+.pp-q { position: absolute; background: color-mix(in srgb, var(--pp-q) var(--pp-q-wash), transparent); border-bottom: 1.5px dotted var(--pp-q); border-radius: 2px; }
+.pp-qchip { position: absolute; pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; gap: 2px; min-width: 28px; height: 17px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--pp-q) 35%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--pp-q) 14%, var(--pp-page)); color: var(--pp-q); font: 600 10.5px/15px var(--font-sans, system-ui); box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
+.pp-qchip[data-answered] { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); background: color-mix(in srgb, var(--good) 12%, var(--pp-page)); }
+.pp-qchip:hover, .pp-qchip:focus-visible { filter: brightness(1.06); outline: 2px solid color-mix(in srgb, var(--pp-q) 50%, transparent); outline-offset: 1px; }
+/* "Show on page": a short-lived box over the passage, painted even with marks hidden */
+.pp-qflash { position: absolute; pointer-events: none; border-radius: 3px; outline: 2px solid var(--pp-q); background: color-mix(in srgb, var(--pp-q) 18%, transparent); animation: pp-qflash 1.6s ease-out forwards; }
+@keyframes pp-qflash { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pp-qflash { animation: none; } }
+/* the same violet in the app's own theme, for the passage card and the Questions tab */
+:root { --pp-q-ui: #7a4fd0; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --pp-q-ui: #b79cf5; } }
+:root[data-theme="dark"] { --pp-q-ui: #b79cf5; }
+.pp-qitem-flash { box-shadow: 0 0 0 2px var(--pp-q-ui); transition: box-shadow 0.3s; }
 /* selected text: PaperPath's blue, not the system accent at half strength (pale on macOS, grey once a popover has focus) */
 .reader-pages .textLayer:not(.selectionRendering) :not(br)::selection { background: color-mix(in srgb, var(--pp-mark) 38%, transparent); }
 .reader-pages[data-reader-theme="dark"] .textLayer:not(.selectionRendering) :not(br)::selection { background: color-mix(in srgb, var(--pp-mark) 45%, transparent); }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response
@@ -237,6 +238,13 @@ async def list_items(
     }
 
 
+class AnchorIn(BaseModel):
+    """Where a reader question was selected: the 0-based page and the selection rects in PDF user space."""
+
+    page: int = Field(ge=0)
+    rects: list[list[float]] = Field(min_length=1, max_length=200)
+
+
 class ItemIn(BaseModel):
     kind: Literal["question", "experiment"] = "question"
     text: str = Field(max_length=items_svc.MAX_TEXT)
@@ -246,14 +254,69 @@ class ItemIn(BaseModel):
     source_quote: str | None = Field(default=None, max_length=items_svc.MAX_TEXT)
     paper_ids: list[int] = Field(default=[], max_length=20)
     parent_finding_id: str | None = Field(default=None, max_length=40)  # "New question from this finding"
+    # M13: pin it to the passage it was noted from (a new pin), or to a passage that already has questions
+    anchor: AnchorIn | None = None
+    annotation_id: str | None = Field(default=None, max_length=40)
 
 
 @router.post("/research-items", status_code=201)
 async def create_item(body: ItemIn, rt: RT) -> dict[str, Any]:
-    with _Err():
-        async with rt.db.write() as c:
-            iid = items_svc.create(c, **body.model_dump())
+    from pathlib import Path
+
+    from paperpath.ingest.pdf_text import PAGES
+    from paperpath.jobs import queue
+    from paperpath.services import annotations as ann
+    from paperpath.services import library as lib
+
+    fields = body.model_dump(exclude={"anchor", "annotation_id"})
+    if body.anchor is not None and body.annotation_id is not None:
+        raise HTTPException(400, "Send an anchor or an annotation_id, not both.")
+    f: dict[str, Any] | None = None
+    if body.anchor is not None:  # a new pin: the file checks and the page text come before the write
+        if body.source_paper_id is None:
+            raise HTTPException(400, "A question pinned to a passage needs its paper.")
+        with rt.db.read() as c:
+            f = lib.current_file(c, body.source_paper_id)
+        if f is None or not Path(f["path"]).is_file():
+            raise HTTPException(409, "This paper has no PDF to pin the question to.")
+        if f["parse_status"] not in ("parsed", "parsing"):
+            raise HTTPException(409, "Wait until the paper has been processed.")
+        try:
+            await asyncio.to_thread(PAGES.get, Path(f["path"]), body.anchor.page)
+        except (IndexError, OSError) as e:
+            raise HTTPException(
+                422, "page out of range" if isinstance(e, IndexError) else "the PDF can't be read"
+            ) from e
+    try:
+        with _Err():
+            async with rt.db.write() as c:
+                pin: str | None = None
+                if body.anchor is not None and f is not None:
+                    a = ann.create(
+                        c, paper_id=int(f["paper_id"]), file=f, kind="question", page=body.anchor.page,
+                        rects=body.anchor.rects, tag=None, color=None, note_md=None, now=queue.now(),
+                    )  # fmt: skip
+                    pin = a["id"]
+                    fields["source_quote"] = a["quote"]  # the resolved text, not the browser's
+                    fields["source_key"] = f"rd:{body.anchor.page + 1}"
+                elif body.annotation_id is not None:  # "Add another question" on a marked passage
+                    got = ann.get(c, body.annotation_id)
+                    if got is None or got["kind"] != "question" or got["paper_id"] != body.source_paper_id:
+                        raise HTTPException(400, "That passage isn't a question mark on this paper.")
+                    pin = got["id"]
+                    fields["source_quote"] = got["quote"]
+                    fields["source_key"] = f"rd:{(got['page'] or 0) + 1}"
+                iid = items_svc.create(c, **fields, annotation_id=pin)
+    except ann.AnnotationError as e:
+        raise HTTPException(422, str(e)) from e
+    if pin is not None:
+        rt.bus.publish("annotations.changed", paper_id=body.source_paper_id)
     return {"id": iid}
+
+
+def _pinned_paper(rt: Any, item_id: str) -> int | None:
+    with rt.db.read() as c:
+        return items_svc.pin_paper(c, item_id)
 
 
 class ItemPatch(BaseModel):
@@ -278,6 +341,8 @@ async def update_item(item_id: str, body: ItemPatch, rt: RT) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
             items_svc.update(c, item_id, **body.model_dump())
+    if (pid := _pinned_paper(rt, item_id)) is not None:  # its mark's count or tick may change (M13)
+        rt.bus.publish("annotations.changed", paper_id=pid)
     return {"ok": True}
 
 
@@ -286,9 +351,12 @@ async def delete_item(item_id: str, rt: RT) -> dict[str, Any]:
     from paperpath.services import answers
 
     await answers.cancel(rt, item_id)  # its Find answers search stops first
+    pid = _pinned_paper(rt, item_id)
     with _Err():
         async with rt.db.write() as c:
             items_svc.delete(c, item_id)
+    if pid is not None:
+        rt.bus.publish("annotations.changed", paper_id=pid)
     return {"ok": True}
 
 

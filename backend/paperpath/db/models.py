@@ -404,6 +404,8 @@ class ResearchItems(SQLModel, table=True):
     updated_at: str
     child_path_id: str | None = Field(default=None)
     parent_finding_id: str | None = Field(default=None)
+    annotation_id: str | None = Field(default=None)
+    pin_tried_sha: str | None = Field(default=None)
 
 
 class ResearchItemPapers(SQLModel, table=True):

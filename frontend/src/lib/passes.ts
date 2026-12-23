@@ -93,6 +93,11 @@ export interface ResearchItem {
   raised_by: { finding_id: string; verdict: Verdict; item: { id: string; text: string } } | null;
   /** M12: Find answers on this question (null until it's been searched) */
   answers?: AnswerSummary | null;
+  /** M13: the passage it's pinned to (shared by every question noted there), its page, and whether a new
+   * file version lost it */
+  annotation_id: string | null;
+  page0: number | null;
+  pin_orphaned: boolean;
 }
 export interface ItemList {
   items: ResearchItem[];
@@ -112,6 +117,20 @@ export interface NewItem {
   paper_ids?: number[];
   /** M11-3: a question raised by a finding */
   parent_finding_id?: string | null;
+  /** M13: pin it to the selected passage (0-based page, rects in PDF user space)… */
+  anchor?: { page: number; rects: number[][] } | null;
+  /** …or to a passage that already has questions ("Add another question") */
+  annotation_id?: string | null;
+}
+
+/** M13: one question mark on the page: overlapping pins merged, keyed by the oldest pin. */
+export interface QuestionGroup {
+  group_id: string;
+  page0: number;
+  rects: number[][];
+  quote: string | null;
+  answered: boolean;
+  items: { id: string; annotation_id: string; kind: ItemKind; text: string; stage: ItemStage }[];
 }
 
 /** Pass 2's answer key for a dimension (the server's passes.dim_key). */
@@ -150,6 +169,10 @@ export const bank = {
   unlinkPaper: (id: string, paperId: number) => del(`/research-items/${enc(id)}/papers/${paperId}`),
   fromOpenProblem: (problemId: string) => post<{ id: string }>(`/open-problems/${enc(problemId)}/to-bank`),
   get: (id: string) => get<ResearchItem & { discussions: { id: string; title: string; created_at: string }[] }>(`/research-items/${enc(id)}`),
+  /** M13: the paper's question marks */
+  pins: (paperId: number) => get<QuestionGroup[]>(`/papers/${paperId}/question-pins`),
+  /** M13: pin older reader questions whose quote is found once (run when the reader opens) */
+  placePins: (paperId: number) => post<{ placed: number; not_found: number }>(`/papers/${paperId}/question-pins/place`),
 };
 
 export interface NewFinding {

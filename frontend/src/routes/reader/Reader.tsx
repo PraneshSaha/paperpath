@@ -21,15 +21,15 @@ import { useSSE } from "../../lib/sse";
 import { cn } from "../../lib/utils";
 import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
-import { QuestionForm, useQuestionSaved } from "./questions";
+import { PassageCard, QuestionForm, useQuestionSaved } from "./questions";
 import { ReadingFor } from "./ReadingFor";
-import { contains, mergeRects, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
+import { contains, mergeRects, rectsOverlap, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
 import { useReader, type PanelTab } from "./store";
 import { Menu, MenuItem } from "../../components/ui/menu";
 import { PrimaryControl } from "../../components/path/Primary";
-import { passes, usePaperPasses } from "../../lib/passes";
+import { bank, passes, usePaperPasses, type QuestionGroup } from "../../lib/passes";
 import { scrollToPdf, usePdfViewer, type PageInfo } from "./usePdfViewer";
 
 const ICON = { size: 15, strokeWidth: 1.6 } as const;
@@ -211,6 +211,45 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   const threadTitles = useMemo(() => new Map((threadsQ.data ?? []).filter((t) => t.annotation_id).map((t) => [t.annotation_id!, t.title])), [threadsQ.data]);
   const [explain, setExplain] = useState<{ runId: string; anchor: Anchor } | null>(null);
 
+  // ---- question marks (M13) ----
+  const marksOn = settings.data?.question_marks ?? true;
+  const pinsQ = useQuery({ queryKey: ["bank", "pins", paperId], queryFn: () => bank.pins(paperId) });
+  const pinGroups = useMemo(() => pinsQ.data ?? [], [pinsQ.data]);
+  const refreshPins = useCallback(() => void qc.invalidateQueries({ queryKey: ["bank", "pins", paperId] }), [qc, paperId]);
+  useSSE((e) => (e.paper_id === undefined || e.paper_id === paperId) && refreshPins(), ["annotations.changed", "journal.changed"]);
+  const groupsByPage = useMemo(() => {
+    const m = new Map<number, QuestionGroup[]>();
+    for (const g of pinGroups) m.set(g.page0, [...(m.get(g.page0) ?? []), g]);
+    return m;
+  }, [pinGroups]);
+  // older reader questions get a mark where their quote is found once (each file version is searched once)
+  const placed = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${paperId}:${boot.file?.sha256}`;
+    if (boot.file?.parse_status !== "parsed" || placed.current === key) return;
+    placed.current = key;
+    void bank
+      .placePins(paperId)
+      .then((r) => r.placed > 0 && void qc.invalidateQueries({ queryKey: ["bank"] }))
+      .catch(() => undefined);
+  }, [paperId, boot.file?.parse_status, boot.file?.sha256, qc]);
+  const [passage, setPassage] = useState<{ groupId: string; anchor: Anchor; adding?: boolean } | null>(null);
+  const passageGroup = passage ? pinGroups.find((g) => g.group_id === passage.groupId) : undefined;
+  const [qflash, setQflash] = useState<{ page0: number; rects: number[][]; n: number } | null>(null);
+  const showPin = useReader((s) => s.showPin);
+  useEffect(() => {
+    if (!showPin || !pdf) return;
+    const g = pinGroups.find((x) => x.items.some((i) => i.id === showPin.itemId));
+    if (!g) return;
+    scrollToPdf(pdf.viewer, g.page0, g.rects[0]);
+    setQflash({ page0: g.page0, rects: g.rects, n: showPin.n });
+    // on a phone the panel covers the page: get it out of the way
+    if (window.innerWidth <= 900) useReader.getState().setPanel(null);
+    const t = setTimeout(() => setQflash((f) => (f?.n === showPin.n ? null : f)), 1700);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPin]);
+
   const byPage = useMemo(() => {
     const m = new Map<number, Annotation[]>();
     for (const a of anns) if (!a.is_orphaned) m.set(a.page, [...(m.get(a.page) ?? []), a]);
@@ -321,7 +360,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   }, [pages]);
 
   const onPointerUp = (e: React.PointerEvent) => {
-    if (tool !== "select" || (e.target as HTMLElement).closest(".pp-cite,.pp-margin,.pp-thread,.annotationLayer a")) return;
+    if (tool !== "select" || (e.target as HTMLElement).closest(".pp-cite,.pp-margin,.pp-thread,.pp-qchip,.annotationLayer a")) return;
     const x = e.clientX;
     const y = e.clientY;
     setTimeout(() => {
@@ -333,6 +372,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
         }
         setPending(p);
         setOpenAnn(null);
+        setPassage(null);
         return;
       }
       // a plain click: did it land on a highlight?
@@ -576,6 +616,8 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
   });
 
   const openAnnotation = openAnn && anns.find((a) => a.id === openAnn.id);
+  // the selection overlaps a passage that already has questions (same-line rule as the server's grouping)
+  const hereGroup = pending && marksOn ? (groupsByPage.get(pending.page0) ?? []).find((g) => rectsOverlap(g.rects, pending.rects)) : undefined;
   const noteCount = anns.filter((a) => a.kind !== "thread").length;
   // leaving the reader ends focus (the rest of the app needs its sidebar back)
   useEffect(() => () => useFocusMode.getState().exit(), []);
@@ -749,6 +791,13 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           }}
           onArea={(i, b) => void onArea(i, b)}
           threadTitles={threadTitles}
+          qgroups={marksOn ? (groupsByPage.get(info.n - 1) ?? []) : []}
+          onQuestionClick={(g, el) => {
+            setPending(null);
+            window.getSelection()?.removeAllRanges();
+            setPassage({ groupId: g.group_id, anchor: anchorOf(el) });
+          }}
+          qflash={qflash && qflash.page0 === info.n - 1 ? qflash : null}
         />
       ))}
       {pending && (
@@ -772,6 +821,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
                 pathId={node?.path_id ?? null}
                 page={pending.page0 + 1}
                 quote={pending.text}
+                anchor={{ page: pending.page0, rects: pending.rects }}
                 onBack={() => setQuestioning(false)}
                 onSaved={(k) => {
                   setPending(null);
@@ -783,7 +833,27 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           onQuestion={() => setQuestioning(true)}
           onReview={() => highlight(tags.find((x) => x.id === tag) ?? tags[0], false, true)}
           aiReason={aiReason}
+          questionsHere={hereGroup?.items.length ?? 0}
+          onQuestionsHere={() => {
+            if (!hereGroup) return;
+            const at = pending.anchor;
+            setPending(null);
+            window.getSelection()?.removeAllRanges();
+            const chip = document.querySelector<HTMLElement>(`.pp-qchip[data-group="${hereGroup.group_id}"]`);
+            setPassage({ groupId: hereGroup.group_id, anchor: chip ? anchorOf(chip) : at });
+          }}
           onClose={() => setPending(null)}
+        />
+      )}
+      {passage && passageGroup && (
+        <PassageCard
+          key={passage.groupId}
+          anchor={passage.anchor}
+          group={passageGroup}
+          paperId={paperId}
+          pathId={node?.path_id ?? null}
+          startAdding={passage.adding}
+          onClose={() => setPassage(null)}
         />
       )}
       {openAnn && openAnnotation && (
@@ -829,10 +899,10 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
 }
 
 function PageLayers(props: Parameters<typeof AboveLayer>[0] & { flash: string | null }) {
-  const { info, anns, tags, flash } = props;
+  const { info, anns, tags, flash, qgroups } = props;
   return (
     <>
-      {createPortal(<BelowLayer info={info} anns={anns} tags={tags} flash={flash} />, info.below)}
+      {createPortal(<BelowLayer info={info} anns={anns} tags={tags} flash={flash} qgroups={qgroups} />, info.below)}
       {createPortal(<AboveLayer {...props} />, info.above)}
     </>
   );

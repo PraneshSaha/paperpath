@@ -61,7 +61,9 @@ async def reader_bootstrap(paper_id: int, db: DB) -> dict[str, Any]:
         ).fetchone()
         tags = prefs.get_pref(c, "reader_highlight_tags")
         theme = prefs.get_pref(c, "reader_theme")
-        n_ann = c.execute("SELECT count(*) FROM annotations WHERE paper_id = ?", (paper_id,)).fetchone()[0]
+        n_ann = c.execute(
+            f"SELECT count(*) FROM annotations WHERE paper_id = ? AND {ann.NOT_PIN_SQL}", (paper_id,)
+        ).fetchone()[0]
         nodes = [
             {"id": r[0], "path_id": r[1], "path_title": r[2], "status": r[3]}
             for r in c.execute(
@@ -367,7 +369,8 @@ def _owned(db: Any, file_id: int, aid: str) -> tuple[dict[str, Any], dict[str, A
     f = _file(db, file_id)
     with db.read() as c:
         a = ann.get(c, aid)
-    if a is None or a["paper_id"] != f["paper_id"]:
+    # a question pin changes only through its questions (M13 §13.1 1)
+    if a is None or a["paper_id"] != f["paper_id"] or a["kind"] == "question":
         raise HTTPException(404, "no such annotation")
     return f, a
 
@@ -446,7 +449,11 @@ async def export(file_id: int, db: DB, rt: RT) -> dict[str, Any]:
     if not src.is_file():
         raise HTTPException(410, "the PDF isn't at its location any more")
     with db.read() as c:
-        items = [a for a in ann.list_for_paper(c, int(f["paper_id"])) if a["anchor_sha"] == f["sha256"]]
+        items = [  # the learner's own marks: pins (Ask threads, questions) aren't exported as highlights
+            a
+            for a in ann.list_for_paper(c, int(f["paper_id"]))
+            if a["anchor_sha"] == f["sha256"] and not ann.is_pin(a["kind"])
+        ]
         title = c.execute("SELECT title FROM papers WHERE id = ?", (f["paper_id"],)).fetchone()[0]
         tags = prefs.get_pref(c, "reader_highlight_tags")
     dest = lib.paper_dir(rt.settings, int(f["paper_id"])) / f"{slug(title)}.annotated.pdf"
@@ -587,6 +594,7 @@ async def get_reader_settings(db: DB) -> dict[str, Any]:
             "theme": prefs.get_pref(c, "reader_theme"),
             "tags": prefs.get_pref(c, "reader_highlight_tags"),
             "embedding_backend": prefs.get_pref(c, "embedding_backend"),
+            "question_marks": prefs.get_pref(c, "reader_question_marks"),
         }
 
 

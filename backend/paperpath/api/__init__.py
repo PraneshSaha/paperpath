@@ -27,6 +27,7 @@ def register_routers(app: FastAPI) -> None:
     from paperpath.api import onward as onward_api
     from paperpath.api import open_problems as open_problems_api
     from paperpath.api import passes as passes_api
+    from paperpath.api import question_pins as question_pins_api
     from paperpath.api import settings as settings_api
     from paperpath.api import volumes as volumes_api
 
@@ -52,5 +53,6 @@ def register_routers(app: FastAPI) -> None:
         open_problems_api,
         discussions_api,
         answers_api,
+        question_pins_api,
     ):
         app.include_router(module.router, prefix="/api")

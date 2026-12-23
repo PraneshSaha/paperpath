@@ -82,7 +82,7 @@ CREATE TABLE research_items (
   source_paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
   source_key TEXT, source_quote TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-, child_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL, parent_finding_id TEXT REFERENCES findings(id) ON DELETE SET NULL);
+, child_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL, parent_finding_id TEXT REFERENCES findings(id) ON DELETE SET NULL, annotation_id TEXT REFERENCES annotations(id) ON DELETE SET NULL, pin_tried_sha TEXT);
 
 CREATE TABLE thread_turn_refs (
   entry_id TEXT PRIMARY KEY REFERENCES conversation_entries(id) ON DELETE CASCADE,
@@ -110,6 +110,8 @@ CREATE INDEX ix_conversations_scope_updated_at ON conversations(scope, updated_a
 CREATE INDEX ix_conversations_updated_at ON conversations(updated_at);
 
 CREATE INDEX ix_research_item_papers_paper_id ON research_item_papers(paper_id);
+
+CREATE INDEX ix_research_items_annotation_id ON research_items(annotation_id);
 
 CREATE INDEX ix_research_items_child_path_id ON research_items(child_path_id);
 

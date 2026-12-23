@@ -52,6 +52,7 @@ def create(
     source_quote: str | None = None,
     paper_ids: list[int] | None = None,
     parent_finding_id: str | None = None,
+    annotation_id: str | None = None,
 ) -> str:
     if kind not in KINDS:
         raise ItemError("An item is a question or an experiment idea.")
@@ -79,7 +80,7 @@ def create(
     now = _now()
     c.execute(
         "INSERT INTO research_items(id, kind, text, status, path_id, source_paper_id, source_key, source_quote, "
-        "parent_finding_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "parent_finding_id, annotation_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             iid,
             kind,
@@ -90,6 +91,7 @@ def create(
             source_key,
             (source_quote or "").strip()[:MAX_TEXT] or None,
             parent_finding_id,
+            annotation_id,
             now,
             now,
         ),
@@ -141,8 +143,22 @@ def update(
 
 
 def delete(c: sqlite3.Connection, item_id: str) -> None:
+    """Delete an item; a question pin (M13) no other item uses goes with it."""
+    from paperpath.services import question_pins
+
     _item(c, item_id)
+    pin = c.execute("SELECT annotation_id FROM research_items WHERE id = ?", (item_id,)).fetchone()[0]
     c.execute("DELETE FROM research_items WHERE id = ?", (item_id,))
+    question_pins.drop_unused_pin(c, pin)
+
+
+def pin_paper(c: sqlite3.Connection, item_id: str) -> int | None:
+    """The paper an item's question pin is on (M13), or None."""
+    r = c.execute(
+        "SELECT a.paper_id FROM research_items i JOIN annotations a ON a.id = i.annotation_id WHERE i.id = ?",
+        (item_id,),
+    ).fetchone()
+    return int(r[0]) if r else None
 
 
 def link_paper(c: sqlite3.Connection, item_id: str, paper_id: int) -> None:
@@ -198,10 +214,11 @@ def items(
         where.append("i.path_id = ?")
         args.append(path_id)
     if paper_id is not None:
-        where.append(
-            "EXISTS (SELECT 1 FROM research_item_papers x WHERE x.item_id = i.id AND x.paper_id = ?)"
+        where.append(  # linked to the paper, or pinned to a passage of it (M13 §13.1 8)
+            "(EXISTS (SELECT 1 FROM research_item_papers x WHERE x.item_id = i.id AND x.paper_id = ?) "
+            "OR EXISTS (SELECT 1 FROM annotations a WHERE a.id = i.annotation_id AND a.paper_id = ?))"
         )
-        args.append(paper_id)
+        args += [paper_id, paper_id]
     if experiment_id is not None:
         where.append(
             "EXISTS (SELECT 1 FROM experiment_items x WHERE x.item_id = i.id AND x.experiment_id = ?)"
@@ -213,11 +230,13 @@ def items(
         args += item_ids
     rows = c.execute(
         "SELECT i.id, i.kind, i.text, i.status, i.notes, i.path_id, pa.title, i.source_paper_id, sp.title, i.source_key, "
-        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status, i.parent_finding_id, pf.verdict, pi.id, pi.text "
+        "i.source_quote, i.created_at, i.updated_at, ch.id, ch.title, ch.status, i.parent_finding_id, pf.verdict, pi.id, pi.text, "
+        "i.annotation_id, an.page, an.is_orphaned "
         "FROM research_items i "
         "LEFT JOIN paths pa ON pa.id = i.path_id LEFT JOIN papers sp ON sp.id = i.source_paper_id "
         "LEFT JOIN paths ch ON ch.id = i.child_path_id "
-        "LEFT JOIN findings pf ON pf.id = i.parent_finding_id LEFT JOIN research_items pi ON pi.id = pf.item_id"
+        "LEFT JOIN findings pf ON pf.id = i.parent_finding_id LEFT JOIN research_items pi ON pi.id = pf.item_id "
+        "LEFT JOIN annotations an ON an.id = i.annotation_id"
         + (f" WHERE {' AND '.join(where)}" if where else "")
         + f" ORDER BY {order}",
         (*args, experiment_id) if experiment_id is not None else args,
@@ -254,7 +273,15 @@ def items(
                 "stage": st,
                 "notes": r[4] or "",
                 "path": {"id": r[5], "title": r[6]} if r[5] else None,
-                "source": {"paper_id": r[7], "paper_title": r[8], "key": r[9], "label": source_label(r[9])}
+                "source": {
+                    "paper_id": r[7],
+                    "paper_title": r[8],
+                    "key": r[9],
+                    # a pinned question's page follows its pin, so it stays right after a re-anchor
+                    "label": f"Reading, p. {r[21] + 1}"
+                    if r[20] and r[21] is not None
+                    else source_label(r[9]),
+                }
                 if (r[7] or r[9])
                 else None,
                 "quote": r[10],
@@ -268,6 +295,10 @@ def items(
                 "raised_by": {"finding_id": r[16], "verdict": r[17], "item": {"id": r[18], "text": r[19]}}
                 if r[16]
                 else None,
+                # M13: the passage it's pinned to (shared by every question noted there)
+                "annotation_id": r[20],
+                "page0": r[21] if r[20] else None,
+                "pin_orphaned": bool(r[22]) if r[20] else False,
             }
         )
     return [i for i in out if stage is None or i["stage"] == stage]

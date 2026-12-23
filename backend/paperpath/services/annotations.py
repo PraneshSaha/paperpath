@@ -24,13 +24,23 @@ from rapidfuzz import fuzz
 
 from paperpath.ingest.pdf_text import PAGES, Extracted, PageText, chars_in_rects, clean, cleaned_with_map
 
-KINDS = ("highlight", "note", "area", "thread")  # thread: the pin for an Ask thread (M2)
+KINDS = ("highlight", "note", "area", "thread", "question")
+# pins anchor something else to a passage: an Ask thread (M2), reader questions (M13). They aren't the
+# learner's highlights, so exports, counts, review cards and the agents' reader all skip them.
+PINS = ("thread", "question")
 CTX = 32
 FUZZY_MIN = 86
 
 
 class AnnotationError(ValueError):
     pass
+
+
+def is_pin(kind: str | None) -> bool:
+    return kind in PINS
+
+
+NOT_PIN_SQL = "kind NOT IN ('thread', 'question')"  # the same rule, for direct SQL
 
 
 @dataclass
@@ -77,8 +87,10 @@ def _row(r: sqlite3.Row | tuple[Any, ...], cols: list[str]) -> dict[str, Any]:
 
 
 def list_for_paper(c: sqlite3.Connection, paper_id: int) -> list[dict[str, Any]]:
+    """Highlights, notes, crops and thread pins. Question pins (M13) come only from /question-pins."""
     cur = c.execute(
-        "SELECT * FROM annotations WHERE paper_id = ? ORDER BY is_orphaned, page, text_offset, created_at",
+        "SELECT * FROM annotations WHERE paper_id = ? AND kind <> 'question' "
+        "ORDER BY is_orphaned, page, text_offset, created_at",
         (paper_id,),
     )
     cols = [d[0] for d in cur.description]
@@ -147,6 +159,28 @@ def create(
     out = get(c, aid)
     assert out is not None
     return out
+
+
+def create_from_span(
+    c: sqlite3.Connection,
+    *,
+    paper_id: int,
+    file: dict[str, Any],
+    kind: str,
+    page: int,
+    start: int,
+    end: int,
+    now: str,
+) -> dict[str, Any]:
+    """An annotation over page-local chars [start, end) of `page` (placing an old reader question, M13)."""
+    p = PAGES.get(Path(file["path"]), page)
+    rects = p.span_box(start, end)
+    if not rects:
+        raise AnnotationError("no text at that place")
+    return create(
+        c, paper_id=paper_id, file=file, kind=kind, page=page, rects=rects, tag=None, color=None,
+        note_md=None, now=now,
+    )  # fmt: skip
 
 
 def update(c: sqlite3.Connection, aid: str, fields: dict[str, Any], now: str) -> dict[str, Any] | None:

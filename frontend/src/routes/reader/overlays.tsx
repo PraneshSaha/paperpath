@@ -1,7 +1,8 @@
-import { MessageSquare, MessagesSquare } from "lucide-react";
+import { Check, MessageSquare, MessagesSquare } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
 import type { Annotation, CitationHit, HighlightTag } from "../../lib/library";
-import { toCssBox, type Box } from "./geometry";
+import type { QuestionGroup } from "../../lib/passes";
+import { layoutMargin, toCssBox, type Box, type MarginItem } from "./geometry";
 import type { PageInfo } from "./usePdfViewer";
 
 export function tagColor(a: Pick<Annotation, "tag" | "color">, tags: readonly HighlightTag[]): string {
@@ -10,8 +11,9 @@ export function tagColor(a: Pick<Annotation, "tag" | "color">, tags: readonly Hi
 
 const px = (b: Box) => ({ left: b.left, top: b.top, width: b.right - b.left, height: b.bottom - b.top });
 
-/** Highlights and area boxes for one page. Painted under the text layer; never takes pointer events. */
-export function BelowLayer({ info, anns, tags, flash }: { info: PageInfo; anns: Annotation[]; tags: HighlightTag[]; flash: string | null }) {
+/** Highlights and area boxes for one page. Painted under the text layer; never takes pointer events.
+ * Question marks (M13) come last, so their dotted line sits on top of a highlight under them. */
+export function BelowLayer({ info, anns, tags, flash, qgroups = [] }: { info: PageInfo; anns: Annotation[]; tags: HighlightTag[]; flash: string | null; qgroups?: QuestionGroup[] }) {
   return (
     <>
       {anns.map((a) =>
@@ -32,6 +34,9 @@ export function BelowLayer({ info, anns, tags, flash }: { info: PageInfo; anns: 
           );
         }),
       )}
+      {qgroups.map((g) =>
+        g.rects.map((r, i) => <div key={`${g.group_id}-${i}`} data-qmark={g.group_id} className="pp-q" style={px(toCssBox(info.vp, r))} />),
+      )}
     </>
   );
 }
@@ -50,6 +55,9 @@ export function AboveLayer({
   onThreadClick,
   onArea,
   threadTitles,
+  qgroups = [],
+  onQuestionClick,
+  qflash,
 }: {
   info: PageInfo;
   anns: Annotation[];
@@ -64,8 +72,22 @@ export function AboveLayer({
   onArea: (page: PageInfo, box: Box) => void;
   /** annotation id → its thread's title (for the link's label and tooltip) */
   threadTitles?: ReadonlyMap<string, string>;
+  /** M13: this page's question marks (empty when they're hidden) */
+  qgroups?: QuestionGroup[];
+  onQuestionClick?: (g: QuestionGroup, el: HTMLElement) => void;
+  /** M13: "Show on page" — a short-lived box over a passage, painted even when marks are hidden */
+  qflash?: { rects: number[][]; n: number } | null;
 }) {
-  const width = info.vp.width;
+  // the margin's note icons, question chips and thread chips, side by side on their lines (M13 §13.1 6)
+  const narrow = info.vp.width < 520;
+  const notes = anns.filter((a) => a.note_md?.trim());
+  const threads = anns.filter((a) => a.kind === "thread");
+  const items: MarginItem[] = [
+    ...notes.map((a) => ({ key: `n:${a.id}`, column: "note" as const, top: toCssBox(info.vp, a.rects[0]).top - 2 })),
+    ...qgroups.map((g) => ({ key: `q:${g.group_id}`, column: "question" as const, top: toCssBox(info.vp, g.rects[0]).top - 1 })),
+    ...threads.map((a) => ({ key: `t:${a.id}`, column: "thread" as const, top: toCssBox(info.vp, a.rects[a.rects.length - 1]).top - 2 })),
+  ];
+  const at = layoutMargin(items, { narrow });
   return (
     <>
       {!areaMode &&
@@ -86,10 +108,8 @@ export function AboveLayer({
             />
           );
         })}
-      {anns
-        .filter((a) => a.note_md?.trim())
-        .map((a) => {
-          const b = toCssBox(info.vp, a.rects[0]);
+      {notes.map((a) => {
+          const p = at.get(`n:${a.id}`)!;
           return (
             <button
               key={a.id}
@@ -97,18 +117,39 @@ export function AboveLayer({
               className="pp-margin"
               aria-label="Open note"
               title={a.note_md ?? ""}
-              style={{ top: b.top - 2, left: width - 22, color: tagColor(a, tags) }}
+              style={{ top: p.top, right: p.right, color: tagColor(a, tags) }}
               onClick={(e) => onNoteClick(a, e.currentTarget)}
             >
               <MessageSquare size={14} strokeWidth={2} />
             </button>
           );
         })}
-      {anns
-        .filter((a) => a.kind === "thread")
-        .map((a) => {
+      {qgroups.map((g) => {
+        // the passage's questions: a count, or a tick once every one is answered (M13 §13.1 6–7)
+        const p = at.get(`q:${g.group_id}`)!;
+        const n = g.items.length;
+        const label = `${n} question${n === 1 ? "" : "s"} on this passage${g.answered ? ", answered" : ""}`;
+        return (
+          <button
+            key={g.group_id}
+            type="button"
+            className="pp-qchip"
+            data-answered={g.answered || undefined}
+            data-group={g.group_id}
+            aria-label={label}
+            title={g.items[0].text.slice(0, 120) + (n > 1 ? `  +${n - 1} more` : "")}
+            style={{ top: p.top, right: p.right }}
+            onClick={(e) => onQuestionClick?.(g, e.currentTarget)}
+          >
+            {g.answered ? <Check size={11} strokeWidth={2.6} aria-hidden /> : <span aria-hidden>?</span>}
+            {n}
+          </button>
+        );
+      })}
+      {qflash && qflash.rects.map((r, i) => <div key={`${qflash.n}-${i}`} className="pp-qflash" style={px(toCssBox(info.vp, r))} />)}
+      {threads.map((a) => {
           // a small link beside the end of the passage, back to the explanation or conversation about it
-          const end = toCssBox(info.vp, a.rects[a.rects.length - 1]);
+          const p = at.get(`t:${a.id}`)!;
           const title = threadTitles?.get(a.id) ?? (a.quote ? `“${a.quote.slice(0, 80)}”` : "Thread");
           const label = title.startsWith("Explain") ? "explained" : "asked";
           return (
@@ -118,7 +159,7 @@ export function AboveLayer({
               className="pp-thread"
               aria-label="Open thread"
               title={`${title} (open the ${label === "explained" ? "explanation" : "conversation"})`}
-              style={{ top: end.top - 2, left: width - 76 }} // in the margin, level with the passage's last line: never over the text
+              style={{ top: p.top, right: p.right }} // in the margin, level with the passage's last line: never over the text
               onClick={() => onThreadClick(a)}
             >
               <MessagesSquare size={11} strokeWidth={2.2} />

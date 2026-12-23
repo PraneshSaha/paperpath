@@ -77,3 +77,51 @@ export function toCssBox(vp: ViewportLike, rect: readonly number[]): Box {
 export function shouldBeat(s: { visible: boolean; focused: boolean; lastInput: number; now: number }, idleMs = 60_000): boolean {
   return s.visible && s.focused && s.now - s.lastInput < idleMs;
 }
+
+/** Two PDF rects on the same line and touching sideways: x-overlap above 0 and y-overlap of at least half
+ * the shorter one (the server's grouping rule, M13 §13.1 4; raw selection rects reach into the next line). */
+export function sameLineOverlap(a: readonly number[], b: readonly number[]): boolean {
+  const [ax0, ax1] = [Math.min(a[0], a[2]), Math.max(a[0], a[2])];
+  const [ay0, ay1] = [Math.min(a[1], a[3]), Math.max(a[1], a[3])];
+  const [bx0, bx1] = [Math.min(b[0], b[2]), Math.max(b[0], b[2])];
+  const [by0, by1] = [Math.min(b[1], b[3]), Math.max(b[1], b[3])];
+  if (Math.min(ax1, bx1) - Math.max(ax0, bx0) <= 0) return false;
+  const short = Math.min(ay1 - ay0, by1 - by0);
+  return short > 0 && Math.min(ay1, by1) - Math.max(ay0, by0) >= 0.5 * short;
+}
+
+export const rectsOverlap = (a: readonly (readonly number[])[], b: readonly (readonly number[])[]) => a.some((x) => b.some((y) => sameLineOverlap(x, y)));
+
+/** The page margin's three kinds of item, outermost first (M13 §13.1 6). */
+export type MarginColumn = "note" | "question" | "thread";
+export interface MarginItem {
+  key: string;
+  column: MarginColumn;
+  /** css px from the page's top: the line it belongs to */
+  top: number;
+}
+/** Each column's distance from the page's right edge (css px); a narrow page packs them tighter. A thread
+ * chip moves out past the question chip only on a line that has one, so it stays clear of the text. */
+export function marginRights(narrow: boolean): Record<MarginColumn | "threadBeside", number> {
+  return narrow ? { note: 2, question: 20, thread: 20, threadBeside: 52 } : { note: 4, question: 24, thread: 24, threadBeside: 60 };
+}
+
+/** Where each margin item goes: its column's fixed x, side by side with the others on its line. Items of the
+ * same column that would meet are nudged down, in order of their lines (ties by key, so it's stable). */
+export function layoutMargin(items: readonly MarginItem[], opts: { narrow?: boolean; height?: number } = {}): Map<string, { top: number; right: number }> {
+  const h = opts.height ?? 18;
+  const rights = marginRights(Boolean(opts.narrow));
+  const out = new Map<string, { top: number; right: number }>();
+  const byCol = new Map<MarginColumn, MarginItem[]>();
+  for (const it of items) byCol.set(it.column, [...(byCol.get(it.column) ?? []), it]);
+  for (const col of ["note", "question", "thread"] as const) {
+    let last = -Infinity;
+    for (const it of [...(byCol.get(col) ?? [])].sort((a, b) => a.top - b.top || a.key.localeCompare(b.key))) {
+      const top = Math.max(it.top, last + h + 2);
+      const beside = col === "thread" && [...out.entries()].some(([k, v]) => k.startsWith("q:") && Math.abs(v.top - top) < h + 2);
+      out.set(it.key, { top, right: beside ? rights.threadBeside : rights[col] });
+      last = top;
+    }
+  }
+  return out;
+}

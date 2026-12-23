@@ -274,7 +274,7 @@ def get_annotations(ctx: RunContext[Any]) -> str:
 def annotations_text(rt: Any, pid: int) -> str:
     with rt.db.read() as c:
         rows = c.execute(
-            "SELECT page, tag, quote_exact, note_md FROM annotations WHERE paper_id = ? AND kind <> 'thread' "
+            "SELECT page, tag, quote_exact, note_md FROM annotations WHERE paper_id = ? AND kind NOT IN ('thread', 'question') "
             "AND COALESCE(is_orphaned, 0) = 0 ORDER BY page, created_at LIMIT 40",
             (pid,),
         ).fetchall()

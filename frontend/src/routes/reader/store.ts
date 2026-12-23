@@ -23,6 +23,12 @@ export interface ReaderState {
   threadRuns: Record<string, ThreadRun>;
   /** The pass review shown inside the Passes tab (M7 "Discuss this pass"); null = the passes. */
   passThread: string | null;
+  /** M13: a question to bring into view in the Questions tab (flashed there), and a question whose passage
+   * the page should show ("Show on page"); n changes on every request, so the same one can be asked twice */
+  flashItem: { id: string; n: number } | null;
+  showPin: { itemId: string; n: number } | null;
+  showItem: (id: string) => void;
+  showOnPage: (itemId: string) => void;
   setTool: (t: Tool) => void;
   setTag: (t: string) => void;
   setTheme: (t: ReaderTheme) => void;
@@ -42,6 +48,10 @@ export const useReader = create<ReaderState>((set, get) => ({
   thread: null,
   threadRuns: {},
   passThread: null,
+  flashItem: null,
+  showPin: null,
+  showItem: (id) => set((s) => ({ panel: "questions", flashItem: { id, n: (s.flashItem?.n ?? 0) + 1 } })),
+  showOnPage: (itemId) => set((s) => ({ showPin: { itemId, n: (s.showPin?.n ?? 0) + 1 } })),
   setTool: (tool) => set({ tool }),
   setTag: (tag) => set({ tag }),
   setTheme: (theme) => set({ theme }),

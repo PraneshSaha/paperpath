@@ -160,9 +160,9 @@ async def add_card(body: NewCardIn, db: DB, rt: RT) -> dict[str, Any]:
     """ "Add to review" on a highlight: front = the quote + "Explain this"; back = your note or the thread's answer."""
     async with db.write() as c:
         r = c.execute(
-            "SELECT id, paper_id, page, quote_exact, note_md FROM annotations WHERE id = ?",
+            "SELECT id, paper_id, page, quote_exact, note_md FROM annotations WHERE id = ? AND kind NOT IN ('thread', 'question')",
             (body.annotation_id,),
-        ).fetchone()
+        ).fetchone()  # pins (an Ask thread's, a question's) aren't highlights: no card from them
         if r is None:
             raise HTTPException(404, "no such highlight")
         if not (r[3] or "").strip():

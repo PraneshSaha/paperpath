@@ -6,6 +6,7 @@ import { Segmented, TagSwatch } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Card, CardHeader } from "../../components/ui/card";
 import { ErrorText, Field } from "../../components/ui/field";
+import { QuestionMarksToggle } from "../reader/questions";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
@@ -57,6 +58,11 @@ export function ReaderPrefs() {
             { value: "dark", label: "Dark" },
           ]}
         />
+      </Card>
+      <Card role="region" aria-labelledby="qmarks-h">
+        <CardHeader title={<h2 id="qmarks-h">Question marks</h2>} />
+        <p className="text-[13px] text-muted">A passage you noted a question from gets a faint dotted violet mark and a ? chip in the margin. Saved as soon as you change it.</p>
+        <QuestionMarksToggle />
       </Card>
       <Card role="region" aria-labelledby="tags-h">
         <CardHeader

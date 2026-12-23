@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     # M1 library + reader
     "embedding_backend": "fastembed",  # fastembed | ollama | off (embed.BACKENDS)
     "reader_theme": "light",  # light | sepia | dark
+    "reader_question_marks": True,  # M13: paint question marks on the page
     "reader_highlight_tags": [
         {"id": "key", "name": "Key idea", "color": "#f5d547"},
         {"id": "confusing", "name": "Confusing", "color": "#f0857a"},
@@ -76,6 +77,7 @@ TYPES: dict[str, Any] = {
     "reminder_time": Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")],
     "embedding_backend": Literal["fastembed", "ollama", "off"],
     "reader_theme": Literal["light", "sepia", "dark"],
+    "reader_question_marks": StrictBool,
     "reader_highlight_tags": Annotated[list[_Tag], Field(max_length=30)],
     "library_ignored_sha256": list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]],
     "grobid_enabled": StrictBool,

@@ -64,7 +64,7 @@ QUERIES: list[Q] = [
         "reader.annotations",
         "UI",
         20,
-        "SELECT * FROM annotations WHERE paper_id = ? ORDER BY is_orphaned, page, text_offset, created_at",
+        "SELECT * FROM annotations WHERE paper_id = ? AND kind <> 'question' ORDER BY is_orphaned, page, text_offset, created_at",
         (PAPER,),
     ),
     Q(

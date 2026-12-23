@@ -292,6 +292,16 @@ Rules:
     a model that reads images; otherwise its buttons are disabled with the model's name and the reason.
   - A thread's pin is an accent icon in the margin (`.pp-thread`), never a highlight, and isn't counted
     or listed in Notes.
+  - A question noted from a passage (M13) gets a question mark: `.pp-q`, a faint wash of `--pp-q` (10%, 16%
+    on a dark page) with a 1.5 px dotted underline and no blend mode, so highlight colours show through; and
+    `.pp-qchip` in the margin ("? N", a tick when every question there is answered). One mark per passage:
+    overlapping selections merge (the server groups them). The chip opens the passage card (`PassageCard`):
+    every question there as its own row, with Add another question (`q`). Pins are never highlights: not in
+    Notes, exports, review cards or counts. "Show question marks on the page" (`QuestionMarksToggle`, a
+    `CheckboxField` saved at once) hides them; "Show on page" still flashes a passage (`.pp-qflash`).
+  - Margin items go through `layoutMargin` (`reader/geometry.ts`): fixed columns from the page's right edge,
+    note icon outermost, then the question chip, then the thread chip (which moves out only on a line that
+    has a question chip); items of one column nudge down rather than overlap.
 - **Paths:**
   - Nothing is downloaded while a path is a draft: the build log says so, and Finalise is the step that
     queues stage-1 PDFs.
@@ -402,6 +412,9 @@ Rules:
   the five dots; a primary paper opens on the Passes tab (n/5 on the tab), passes go in order (`PassAccordion
   inOrder`), and `StepCards` (Quiz, Implementation, Finish) and `ReopenedNotice` sit in the tab; `BeforeFinish` is a
   `Popover`. The quiz page shows a warn callout when the quiz waits for the passes.
+- **2026-12-23 (M13)**: question marks on the page: `--pp-q` per page theme (sepia gets its first reader token),
+  `--pp-q-ui` for the app-themed passage card and Questions tab, `.pp-q`, `.pp-qchip`, `.pp-qflash`,
+  `PassageCard`, `QuestionMarksToggle`, `layoutMargin`; the selection menu's first row "N questions here".
 - **2026-12-19 (reader fixes)**
   - `Popover` takes `grow` for content that streams in (Explain): the side is chosen for the size it can
     reach, it is pinned to the anchor and grows away from it, and `--pop-room` caps the content, which scrolls.

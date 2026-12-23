@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeRects, shouldBeat, toCssBox, toPdfRect, union } from "./geometry";
+import { mergeRects, shouldBeat, toCssBox, toPdfRect, union, sameLineOverlap, rectsOverlap, layoutMargin } from "./geometry";
 
 const r = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
 
@@ -47,5 +47,42 @@ describe("shouldBeat", () => {
     expect(shouldBeat({ visible: false, focused: true, lastInput: now, now })).toBe(false);
     expect(shouldBeat({ visible: true, focused: false, lastInput: now, now })).toBe(false);
     expect(shouldBeat({ visible: true, focused: true, lastInput: now - 61_000, now })).toBe(false);
+  });
+});
+
+describe("question marks (M13)", () => {
+  it("a selection tail reaching into the next line doesn't count as that line", () => {
+    const line2 = [72, 687, 300, 697];
+    const tallTail = [72, 696, 300, 712];
+    expect(sameLineOverlap(line2, tallTail)).toBe(false);
+    expect(sameLineOverlap([72, 700, 300, 710], tallTail)).toBe(true);
+    expect(rectsOverlap([[72, 700, 300, 710]], [[400, 700, 500, 710]])).toBe(false);
+  });
+
+  it("a one-line passage's note icon, question chip and thread chip sit side by side", () => {
+    const pos = layoutMargin([
+      { key: "t:1", column: "thread", top: 100 },
+      { key: "q:1", column: "question", top: 100 },
+      { key: "n:1", column: "note", top: 100 },
+    ]);
+    const n = pos.get("n:1")!, q = pos.get("q:1")!, t = pos.get("t:1")!;
+    expect([n.top, q.top, t.top]).toEqual([100, 100, 100]);
+    expect(n.right).toBeLessThan(q.right); // the note icon is outermost
+    expect(q.right + 30).toBeLessThanOrEqual(t.right); // a "? 12" chip fits between them
+    // with no question chip on its line, a thread chip stays where it always was
+    expect(layoutMargin([{ key: "t:1", column: "thread", top: 100 }]).get("t:1")!.right).toBeLessThan(t.right);
+  });
+
+  it("chips of one column on adjacent lines stack, in a stable order", () => {
+    const items = [
+      { key: "b", column: "question" as const, top: 104 },
+      { key: "a", column: "question" as const, top: 100 },
+      { key: "c", column: "question" as const, top: 100 },
+    ];
+    const pos = layoutMargin(items);
+    expect(pos.get("a")!.top).toBe(100);
+    expect(pos.get("c")!.top).toBe(120);
+    expect(pos.get("b")!.top).toBe(140);
+    expect(layoutMargin([...items].reverse())).toEqual(pos);
   });
 });

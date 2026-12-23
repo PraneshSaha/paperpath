@@ -207,6 +207,100 @@ N)  # Note a question while reading: from a selection (q) with the quote, and fr
   check N9 "near the bottom of the window the question form is fully on screen" 'const d = q("[data-testid=question-form]")?.closest("[role=dialog]"); const r = d?.getBoundingClientRect(); return [!!r && r.top >= 0 && r.bottom <= innerHeight + 0.5 && d.scrollHeight <= d.clientHeight + 1, r ? Math.round(r.top)+"-"+Math.round(r.bottom)+" of "+innerHeight : "no form"];'
   shot N9-question-form-near-bottom
   $AB press Escape >/dev/null; $AB press Escape >/dev/null
+  # ---- M13: question marks on the page ----
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  qpins() { apiSh GET "/papers/$pid/question-pins"; }
+  heads='The pooled features'
+  selectText '^The pooled features' 0.8
+  menu "Note a question"; sleep 0.4
+  fill 'textarea[aria-label="New question"]' "Why two sibling heads?"
+  $AB press Enter >/dev/null; sleep 1.5
+  gid=$(qpins | python3 -c 'import json,sys; print(next(g["group_id"] for g in json.load(sys.stdin) if (g["quote"] or "").startswith("The pooled features")))' 2>/dev/null)
+  PRELUDE="$PRELUDE
+const chip=()=>q('.pp-qchip[data-group=\"$gid\"]');
+const marks=()=>qa('.pp-q[data-qmark=\"$gid\"]');
+const alpha=(c)=>{const m=c.match(/\\/\\s*([0-9.]+)\\s*\\)/)||c.match(/rgba\\([^,]+,[^,]+,[^,]+,\\s*([0-9.]+)\\)/); return m?Number(m[1]):1;};"
+  check N10 "noting a question from a selection paints a faint mark under the passage and a ? 1 chip" 'const m = marks(); const cs = m[0] && getComputedStyle(m[0]); return [m.length > 0 && !!chip() && /\?\s*1$/.test(norm(chip().innerText)) && cs.mixBlendMode === "normal" && alpha(cs.backgroundColor) <= 0.16 && cs.borderBottomStyle === "dotted", "marks "+m.length+", chip "+norm(chip()?.innerText)+", blend "+cs?.mixBlendMode+", bg "+cs?.backgroundColor+", line "+cs?.borderBottomStyle];'
+  shot N10-question-mark
+  js 'chip().click(); return 1;' >/dev/null; sleep 0.6
+  check N11 "the chip opens the passage card with the question" 'const d = q("[role=dialog][aria-label=\"Questions on this passage\"]"); return [!!d && qa("[data-testid=passage-question]").length === 1 && /Why two sibling heads/.test(d.innerText), d ? norm(d.innerText).slice(0,120) : "no card"];'
+  js 'btnIn(q("[role=dialog][aria-label=\"Questions on this passage\"]"),"Add another question q")?.click() || [...qa("[role=dialog] button")].find(b=>/Add another question/.test(b.innerText))?.click(); return 1;' >/dev/null; sleep 0.4
+  fill '[role=dialog] textarea[aria-label="New question"]' "Would one shared head do as well?"
+  $AB press Enter >/dev/null; sleep 1.5
+  check N11 "…Add another question saves a second, independent entry: the card lists 2 and the chip reads ? 2" 'const rows = qa("[data-testid=passage-question]"); return [rows.length === 2 && /\?\s*2$/.test(norm(chip()?.innerText)) && !!q("[role=dialog][aria-label=\"Questions on this passage\"]"), rows.length+" rows, chip "+norm(chip()?.innerText)];'
+  shot N11-passage-card
+  n2=$(apiSh GET "/research-items?paper_id=$pid" | python3 -c 'import json,sys; d=json.load(sys.stdin)["items"]; print(sum(1 for i in d if (i["quote"] or "").startswith("The pooled features") and i["annotation_id"]))')
+  shcheck N11 "…both are separate items in the bank, sharing the passage" $([ "$n2" = 2 ] && echo 1 || echo 0) "$n2 pinned items on that passage"
+  $AB press Escape >/dev/null; sleep 0.3
+  selectText '^The pooled features' 0.95
+  check N12 "selecting the marked passage again shows \"2 questions here\" first in the menu" 'const first = qa("[role=dialog][aria-label=Selection] [role=menuitem]")[0]; return [/^2 questions here/.test(norm(first?.innerText)), norm(first?.innerText)];'
+  menu "Note a question"; sleep 0.4
+  fill 'textarea[aria-label="New question"]' "Does the regressor need its own features?"
+  $AB press Enter >/dev/null; sleep 1.5
+  check N12 "…a third from a slightly longer selection: still one chip, reading ? 3" 'const cs = qa(".pp-qchip"); const near = cs.filter(c => Math.abs(c.getBoundingClientRect().top - chip().getBoundingClientRect().top) < 4); return [/\?\s*3$/.test(norm(chip()?.innerText)) && near.length === 1, "chip "+norm(chip()?.innerText)+", chips on that line "+near.length];'
+  js 'if (!q("nav[aria-label=Panel] [aria-current=page]")?.innerText.startsWith("Questions")) { document.activeElement?.blur(); } return 1;' >/dev/null
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); document.activeElement?.blur(); return 1;' >/dev/null
+  js 'const t = qa("nav[aria-label=Panel] button").find(b=>/^Questions/.test(b.innerText)); if (t) t.click(); return !!t;' >/dev/null
+  [ "$(js 'return !!q("nav[aria-label=Panel]");')" = True ] || { $AB press Q >/dev/null; sleep 0.5; }
+  js 'const li = qa("[data-testid=reader-question]").find(x=>/Why two sibling heads/.test(x.innerText)); li?.scrollIntoView(); btnIn(li,"Show on page")?.click(); return 1;' >/dev/null; sleep 0.5
+  check N13 "Show on page in the Questions tab scrolls to the mark and flashes it" 'const f = q(".pp-qflash"); const r = f?.getBoundingClientRect(); return [!!f && r.top >= 0 && r.bottom <= innerHeight, f ? "flash at "+Math.round(r.top) : "no flash"];'
+  shot N13-show-on-page
+  sleep 1.8
+  ids=$(apiSh GET "/research-items?paper_id=$pid" | python3 -c 'import json,sys; d=json.load(sys.stdin)["items"]; o=sorted((i for i in d if (i["quote"] or "").startswith("The pooled features") and i["annotation_id"]), key=lambda i: i["created_at"]); print(" ".join(i["id"] for i in o))')
+  set -- ${=ids}
+  apiSh POST /findings "{\"item_ids\": [\"$1\", \"$2\", \"$3\"], \"verdict\": \"supported\", \"body\": \"One head per task is what the paper shows.\", \"answers\": true}" >/dev/null; sleep 1.5
+  check N14 "a finding that answers all three turns the chip into a tick" 'return [chip()?.dataset.answered === "true" && !!chip()?.querySelector("svg"), "answered "+chip()?.dataset.answered+", "+norm(chip()?.innerText)];'
+  shot N14-answered-tick
+  apiSh PATCH "/research-items/$3" '{"status": "dropped"}' >/dev/null; sleep 1.5
+  check N14 "…dropping one makes the chip count 2" 'return [/2$/.test(norm(chip()?.innerText)), norm(chip()?.innerText)];'
+  apiSh DELETE "/research-items/$2" >/dev/null; sleep 1.5
+  js 'chip()?.click(); return 1;' >/dev/null; sleep 0.6
+  check N14 "…deleting one removes it from the card" 'return [qa("[data-testid=passage-question]").length === 1, qa("[data-testid=passage-question]").length+" rows"];'
+  $AB press Escape >/dev/null; sleep 0.3
+  tags0=$(apiSh GET /settings/reader | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["tags"]))')
+  js 'const t = qa("nav[aria-label=Panel] button").find(b=>/^Questions/.test(b.innerText)); t?.click(); return 1;' >/dev/null; sleep 0.4
+  js 'const l = [...qa("aside label")].find(x=>/Show question marks on the page/.test(x.innerText)); l?.querySelector("input")?.click(); return !!l;' >/dev/null; sleep 1
+  check N15 "turning off \"Show question marks on the page\" removes marks and chips" 'return [qa(".pp-q").length === 0 && qa(".pp-qchip").length === 0, qa(".pp-q").length+" marks, "+qa(".pp-qchip").length+" chips"];'
+  js 'const li = qa("[data-testid=reader-question]").find(x=>/Why two sibling heads/.test(x.innerText)); btnIn(li,"Show on page")?.click(); return 1;' >/dev/null; sleep 0.5
+  check N15 "…Show on page still flashes the passage with marks off" 'return [!!q(".pp-qflash"), "flash "+!!q(".pp-qflash")];'
+  sleep 1.8
+  $AB reload >/dev/null 2>&1; sleep 3
+  waitJs 20 "qa('.textLayer span').length>0" >/dev/null
+  qm=$(apiSh GET /settings/reader | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["question_marks"], json.dumps(d["tags"]))')
+  shcheck N15 "…the setting survives a reload and the highlight tags are unchanged" $([ "${qm%% *}" = False ] && [ "${qm#* }" = "$tags0" ] && echo 1 || echo 0) "question_marks ${qm%% *}"
+  apiSh PUT /settings/reader/question-marks '{"on": true}' >/dev/null; $AB reload >/dev/null 2>&1; sleep 3
+  waitJs 20 "qa('.pp-qchip').length>0" >/dev/null
+  check N15 "…turned on again, the marks come back" 'return [qa(".pp-qchip").length > 0 && qa(".pp-q").length > 0, qa(".pp-qchip").length+" chips"];'
+  js 'q("[data-qmark]")?.scrollIntoView({block:"center"}); return 1;' >/dev/null; sleep 0.5
+  for th in sepia dark; do
+    pick 'select[aria-label="Page theme"]' $th; sleep 0.8
+    check N15 "…the mark is visible on the $th page" 'const m = q(".pp-q"); const cs = m && getComputedStyle(m); return [!!m && cs.borderBottomStyle === "dotted" && alpha(cs.backgroundColor) > 0 && alpha(cs.backgroundColor) <= 0.16, cs ? cs.backgroundColor+" "+cs.borderBottomColor : "no mark"];'
+    shot N15-mark-$th
+  done
+  pick 'select[aria-label="Page theme"]' light; sleep 0.5
+  js 'document.activeElement?.blur(); return 1;' >/dev/null
+  $AB press f >/dev/null; sleep 1.2
+  js 'q(".pp-qchip")?.scrollIntoView({block:"center"}); return 1;' >/dev/null; sleep 0.5
+  check N15 "…in focus mode the chip is still there" 'const c = q(".pp-qchip"); const r = c?.getBoundingClientRect(); return [!!q("[data-focus]") && !!c && r.width > 0 && document.elementFromPoint(r.left + r.width/2, r.top + r.height/2)?.closest(".pp-qchip") === c, "focus "+!!q("[data-focus]")+", chip "+!!c];'
+  shot N15-focus
+  $AB press Escape >/dev/null; $AB press Escape >/dev/null; sleep 0.6
+  # the explained passage (section E) and N's first question share a line: two chips side by side
+  check N16 "an explained sentence with a question on it: the two chips sit side by side" 'const t = qa(".pp-thread"); const c = qa(".pp-qchip"); const pair = t.flatMap(a => c.map(b => [a.getBoundingClientRect(), b.getBoundingClientRect()])).find(([a, b]) => Math.abs(a.top - b.top) < 3); return [!!pair && (pair[0].right <= pair[1].left || pair[1].right <= pair[0].left), pair ? "thread "+Math.round(pair[0].left)+"-"+Math.round(pair[0].right)+", chip "+Math.round(pair[1].left)+"-"+Math.round(pair[1].right) : t.length+" thread chips, "+c.length+" question chips, none on one line"];'
+  shot N16-chips-side-by-side
+  selectText 'Region-based detectors' 0.6
+  pos=$(js 'const c = chip() || q(".pp-qchip"); c.scrollIntoView({block:"nearest"}); const r = c.getBoundingClientRect(); return Math.round(r.left + r.width/2)+" "+Math.round(r.top + r.height/2);')
+  set -- ${=pos}
+  $AB mouse move $1 $2 >/dev/null; $AB mouse down >/dev/null; $AB mouse up >/dev/null; sleep 0.7
+  check N16 "…clicking a chip with a live selection elsewhere opens only the passage card" 'return [!!q("[role=dialog][aria-label=\"Questions on this passage\"]") && !q("[role=dialog][aria-label=Selection]"), "card "+!!q("[role=dialog][aria-label=\"Questions on this passage\"]")+", selection menu "+!!q("[role=dialog][aria-label=Selection]")];'
+  $AB press Escape >/dev/null; js 'getSelection().removeAllRanges(); return 1;' >/dev/null
+  $AB set viewport 390 844 >/dev/null; sleep 1
+  js 'const t = qa("nav[aria-label=Panel]"); if (t.length) q("button[aria-label=\"Close panel\"]")?.click(); (chip() || q(".pp-qchip"))?.scrollIntoView({block:"center"}); return 1;' >/dev/null; sleep 0.6
+  check N17 "390 px: the chip sits at the page's right edge, inside the page" 'const c = chip() || q(".pp-qchip"); const r = c.getBoundingClientRect(); const p = c.closest(".page").getBoundingClientRect(); return [r.right <= p.right + 0.5 && r.left >= p.left && p.right - r.right < 30, "chip "+Math.round(r.left)+"-"+Math.round(r.right)+" in page "+Math.round(p.left)+"-"+Math.round(p.right)];'
+  js '(chip() || q(".pp-qchip")).click(); return 1;' >/dev/null; sleep 0.6
+  check N17 "…the card fits on screen and nothing scrolls sideways" 'const d = q("[role=dialog][aria-label=\"Questions on this passage\"]"); const r = d?.getBoundingClientRect(); return [!!r && r.left >= 0 && r.right <= innerWidth + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5 && document.documentElement.scrollWidth <= innerWidth, r ? Math.round(r.left)+"-"+Math.round(r.right)+" × "+Math.round(r.top)+"-"+Math.round(r.bottom)+", page width "+document.documentElement.scrollWidth : "no card"];'
+  shot N17-phone-card
+  $AB press Escape >/dev/null
+  $AB set viewport 1400 900 >/dev/null; sleep 0.5
   ;;
 
 V)  # area asks: vision on (dev model) and off (qwen3:1.7b)

@@ -101,6 +101,8 @@ export interface ReaderSettings {
   theme: ReaderTheme;
   tags: HighlightTag[];
   embedding_backend: "fastembed" | "ollama" | "off";
+  /** M13: paint question marks on the page (written only through setQuestionMarks) */
+  question_marks?: boolean;
 }
 
 export interface ReaderBoot {
@@ -234,6 +236,8 @@ export const reader = {
     put<{ last_page: number; pages_seen: number; active_seconds: number; finished: boolean; next_step?: NextStep | null }>(`/papers/${paperId}/progress`, body),
   settings: () => get<ReaderSettings>("/settings/reader"),
   saveSettings: (s: ReaderSettings) => put<ReaderSettings>("/settings/reader", s),
+  /** M13: this one setting, never the whole object (that PUT rewrites tags and can queue a re-embed) */
+  setQuestionMarks: (on: boolean) => put<{ on: boolean }>("/settings/reader/question-marks", { on }),
 };
 
 async function uploadForm<T>(path: string, fd: FormData): Promise<T> {

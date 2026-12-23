@@ -176,7 +176,9 @@ def notes_markdown(c: Any, paper_id: int, tag_names: dict[str, str] | None = Non
             else:
                 qa([(q["text"], f"{spec['key']}.{q['key']}") for q in spec["questions"]])
     notes = [
-        a for a in ann.list_for_paper(c, paper_id) if a["kind"] != "thread" and (a["quote"] or a["note_md"])
+        a
+        for a in ann.list_for_paper(c, paper_id)
+        if not ann.is_pin(a["kind"]) and (a["quote"] or a["note_md"])
     ]
     if notes:
         out += ["## Highlights and notes", ""]

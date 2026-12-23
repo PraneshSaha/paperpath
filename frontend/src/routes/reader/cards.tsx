@@ -105,6 +105,8 @@ export function SelectionMenu({
   onQuestion,
   onReview,
   aiReason,
+  questionsHere = 0,
+  onQuestionsHere,
   onClose,
 }: {
   anchor: Anchor;
@@ -124,6 +126,9 @@ export function SelectionMenu({
   onQuestion: () => void;
   onReview: () => void;
   aiReason?: string;
+  /** M13: questions already noted from the selected passage (0: none, or marks hidden) */
+  questionsHere?: number;
+  onQuestionsHere?: () => void;
   onClose: () => void;
 }) {
   return (
@@ -136,6 +141,13 @@ export function SelectionMenu({
         <>
       <TagPicker tags={tags} value={tag} onPick={onHighlight} />
       <MenuList label="Selection actions">
+        {questionsHere > 0 && onQuestionsHere && (
+          <MenuItem icon={<HelpCircle {...ICON} className="text-[var(--pp-q-ui)]" />} onSelect={onQuestionsHere}>
+            <span className="font-medium text-[var(--pp-q-ui)]">
+              {questionsHere} question{questionsHere === 1 ? "" : "s"} here
+            </span>
+          </MenuItem>
+        )}
         <MenuItem icon={<TagSwatch color={tags.find((t) => t.id === tag)?.color ?? "#f5d547"} />} onSelect={() => onHighlight(tags.find((t) => t.id === tag) ?? tags[0])} disabled={busy} hint={<Kbd>h</Kbd>}>
           Highlight
         </MenuItem>
