@@ -1,7 +1,7 @@
 /** The five passes of a primary paper (docs/phases/M7.md §7.2–7.3), shared by the reader's Passes tab and the
  * wide view: answer boxes that save themselves, selection → question bank, Discuss / Mark done, pass 2's
  * dimensions. One implementation; the two places differ only in layout. */
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { bank, dimKey, passes, type Dimension, type ItemKind, type PaperPasses, type PassSpec } from "../../lib/passes";
@@ -12,8 +12,12 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Pill } from "../ui/pill";
 import { Popover, type Anchor } from "../ui/popover";
+import { StartExperimentDrawer } from "../journal/StartExperiment";
+import { firstOpenPass, isPassLocked } from "./passOrder";
 
 const DOT_WORD = { done: "done", started: "started", open: "open" } as const;
+/** Answer saves for a paper: Start an experiment waits for them. */
+const answerKey = (paperId: number) => ["pass-answer", paperId];
 
 /** One answer: saves on pause and on blur; selecting text in it offers → Question / → Experiment idea. */
 export function AnswerBox({
@@ -39,6 +43,7 @@ export function AnswerBox({
   const [text, setText] = useState(saved);
   const last = useRef(saved);
   const save = useMutation({
+    mutationKey: answerKey(data.paper_id),
     mutationFn: (v: string) => passes.answer(data.paper_id, k, v),
     onSuccess: (r, v) => {
       last.current = v;
@@ -181,21 +186,21 @@ export function DimsStatusNote({ data }: { data: PaperPasses }) {
   return null;
 }
 
-/** The accordion of passes in the reader's panel. Pass 2 and the critique point to the wide view too.
- * `inOrder` (a primary paper, M10a): a pass opens once the one before it is done. */
-export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPasses; onWide: () => void; inOrder?: boolean }) {
-  const firstOpen = data.strip.findIndex((s) => s !== "done");
+/** The accordion of passes in the reader's panel. Pass 2 and the critique open in the wide view too.
+ * `inOrder` (a primary paper, M10a): a pass opens once the one before it is done (passOrder.ts). */
+export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPasses; onWide: (pass: number) => void; inOrder?: boolean }) {
+  const firstOpen = firstOpenPass(data.strip);
   // the next pass opens as the one before it is marked done
   useEffect(() => {
-    if (firstOpen >= 0) setOpen((s) => (s.has(firstOpen + 1) ? s : new Set(s).add(firstOpen + 1)));
+    if (firstOpen !== null) setOpen((s) => (s.has(firstOpen) ? s : new Set(s).add(firstOpen)));
   }, [firstOpen]);
-  const [openSet, setOpen] = useState<Set<number>>(() => new Set([Math.max(1, data.strip.findIndex((s) => s !== "done") + 1)]));
+  const [openSet, setOpen] = useState<Set<number>>(() => new Set([firstOpenPass(data.strip) ?? 1]));
   return (
     <div className="flex flex-col gap-2" data-testid="passes">
       {data.passes.map((ps, i) => {
         const n = i + 1;
         const st = data.strip[i];
-        if (inOrder && firstOpen !== -1 && i > firstOpen)
+        if (isPassLocked(data.strip, n, inOrder))
           return (
             <div key={ps.key} className="pass-box opacity-60" data-testid={`pass-locked-${n}`}>
               <div className="flex items-center gap-2 px-2.5 py-[9px] text-[13.5px] font-semibold">
@@ -231,22 +236,50 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
               <span className="text-xs text-muted">{ps.hint}</span>
               <PassBody data={data} ps={ps} />
               {ps.dimensions && (
-                <Button size="sm" variant="ghost" className="self-start" onClick={onWide}>
+                <Button size="sm" variant="ghost" className="self-start" onClick={() => onWide(n)}>
                   Edit dimensions in the wide view →
                 </Button>
               )}
               {ps.key === "p5" && (
-                <Button size="sm" variant="ghost" className="self-start" onClick={onWide}>
+                <Button size="sm" variant="ghost" className="self-start" onClick={() => onWide(n)}>
                   Write the critique in the wide view →
                 </Button>
               )}
-              {ps.key === "p4" && <span className="text-xs text-muted">From M9a, “Start an experiment” will set this up as a notebook in your research journal.</span>}
+              {ps.key === "p4" && <StartFromPass4 data={data} />}
               <PassActions data={data} n={n} />
             </div>
           </details>
         );
       })}
     </div>
+  );
+}
+
+/** Pass 4's "Start an experiment": the journal's own Start drawer (M9a), prefilled from the pass 4 answers
+ * (title from the mechanism, hypothesis from the smallest experiment) with this paper attached. */
+export function StartFromPass4({ data }: { data: PaperPasses }) {
+  const [open, setOpen] = useState(false);
+  // an answer still saving would be missing from the prefill (the drawer reads it once): wait for it
+  const saving = useIsMutating({ mutationKey: answerKey(data.paper_id) }) > 0;
+  const mech = (data.answers["p4.mechanism"] ?? "").trim();
+  const plan = (data.answers["p4.plan"] ?? "").trim();
+  const firstLine = (t: string) => t.split(/\n/)[0].replace(/\s+/g, " ").slice(0, 120).replace(/[.?!…]$/, "");
+  return (
+    <>
+      <Button size="sm" variant="ghost" className="self-start" onClick={() => setOpen(true)} disabled={saving} title={saving ? "Saving your answers…" : undefined} data-testid="pass4-experiment">
+        Start an experiment
+      </Button>
+      <StartExperimentDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        prefill={{
+          title: (mech ? `Implement: ${firstLine(mech)}` : `Implement one mechanism of ${firstLine(data.title)}`).slice(0, 200),
+          hypothesis: (plan || mech).slice(0, 4000),
+          papers: [{ id: data.paper_id, title: data.title, year: null }],
+          from: "Pass 4",
+        }}
+      />
+    </>
   );
 }
 
@@ -262,8 +295,9 @@ export function PassBody({ data, ps }: { data: PaperPasses; ps: PassSpec }) {
   );
 }
 
-/** Editing a path's dimensions (wide view): suggestions to keep or skip, the learner's own, add, remove. */
-export function DimensionsEditor({ data }: { data: PaperPasses }) {
+/** Editing a path's dimensions (wide view): suggestions to keep or skip, the learner's own, add, remove.
+ * `answers={false}`: pass 2 is still locked (pass 1 not done), so only the path's dimensions are edited. */
+export function DimensionsEditor({ data, answers = true }: { data: PaperPasses; answers?: boolean }) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const pathId = data.path?.id ?? "";
@@ -319,7 +353,7 @@ export function DimensionsEditor({ data }: { data: PaperPasses }) {
             </div>
             <div className="text-xs text-muted">{d.question}</div>
           </div>
-          <AnswerBox data={data} k={dimKey(d.id)} label={d.name} rows={2} hideLabel />
+          {answers ? <AnswerBox data={data} k={dimKey(d.id)} label={d.name} rows={2} hideLabel /> : <span />}
           <div className="flex gap-1">
             <Button size="sm" variant="ghost" onClick={() => (setAdding(false), setEditing(d))}>
               Edit

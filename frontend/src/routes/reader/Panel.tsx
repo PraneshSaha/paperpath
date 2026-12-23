@@ -190,7 +190,7 @@ function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pa
   if (passThread) return <ThreadView key={passThread} id={passThread} paperId={paperId} onBack={() => openPassThread(null)} onJumpPage={onJumpPage} />;
   const d = q.data;
   const primary = d && (d.path?.state === "primary" || (!pathId && d.primary_on.length > 0));
-  const wide = () => void navigate({ to: "/read/$paperId/passes", params: { paperId: String(paperId) }, search: d?.path ? { path: d.path.id } : {} });
+  const wide = (pass?: number) => void navigate({ to: "/read/$paperId/passes", params: { paperId: String(paperId) }, search: { ...(d?.path ? { path: d.path.id } : {}), ...(pass ? { pass } : {}) } });
   return (
     <QueryState pending={q.isPending} error={q.error}>
       {d && (
@@ -213,8 +213,8 @@ function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pa
           <div data-card="passes">
             <PassAccordion data={d} onWide={wide} inOrder={Boolean(s?.primary)} />
           </div>
-          <Button onClick={wide} className="justify-center">
-            Open the wide view: dimensions and critique
+          <Button onClick={() => wide()} className="justify-center">
+            Open the wide view
           </Button>
           {s && <StepCards s={s} page0={page0} />}
         </div>

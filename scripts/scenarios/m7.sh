@@ -112,12 +112,16 @@ R)  # the reader's Passes tab: answers save, dots move, selection → question, 
   $AB press Escape >/dev/null 2>&1
   ;;
 
-W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep) and the critique
+W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same lock rule as the reader's tab
   PID=$(ANCHOR1)
-  go "/read/$PID/passes?path=$(PATHID)"; sleep 2.5
-  check W1 "the wide view shows the paper, its five dots, pass 2's dimensions with answer boxes, and the critique" '
-    await waitFor(()=>qa("[data-testid=dim-row]").length); return [qa("[data-testid=dim-row]").length>=3 && qa("[data-testid=wide-p5] textarea").length===5 && !!q(".pdots") && txt("[data-testid=passes-title]").length>5, qa("[data-testid=dim-row]").length+" dimensions"];'
-  shot W1-wide
+  apiSh PUT /papers/$PID/passes/1/done '{"done":true}' >/dev/null   # R marks it too; W also runs alone
+  go "/read/$PID/passes?path=$(PATHID)&pass=5"; sleep 2.5
+  check W1 "a locked pass asked for shows the first open one (pass 2 with its dimensions); later passes are aria-disabled with after pass N" '
+    await waitFor(()=>qa("[data-testid=dim-row]").length); const r=qa("[data-testid=pass-rail] button");
+    return [r.length===5 && !!q("[data-testid=wide-p2]") && !q("[data-testid=wide-p5]") && /pass=2/.test(location.search) && r[2].getAttribute("aria-disabled")==="true" && /after pass 2/.test(r[2].getAttribute("aria-label")) && r[1].getAttribute("aria-current")==="page" && r[0].querySelector(".pnum").innerText==="✓" && txt("[data-testid=passes-title]").length>5, r.map(b=>b.getAttribute("aria-label")).join(" | ").slice(0,200)];'
+  shot W1-wide-rail
+  js 'q("[data-testid=rail-4]").click(); return "ok";' >/dev/null; sleep 0.8
+  check W1 "…clicking a locked pass does nothing" 'return [!!q("[data-testid=wide-p2]") && /pass=2/.test(location.search), location.search];'
   n0=$(js 'return qa("[data-testid=dim-row]").length;')
   js 'btnByText("Add").click(); return "ok";' >/dev/null; sleep 0.6
   $AB fill 'input[placeholder="e.g. Action space"]' "Proposal source" >/dev/null 2>&1
@@ -138,13 +142,33 @@ W)  # the wide view: pass 2 dimensions (edit, add, remove, propose more → keep
     const d=(await api("/papers/'"$PID"'/passes?path_id='"$(PATHID)"'")).body; const kept=d.dimensions.length;
     return [!qa("[data-testid=dim-row]").some(x=>/Proposal source/.test(x.innerText)) && kept==='"$n0"'+1 && Object.values(d.answers).some(v=>/Selective search/.test(v)), kept+" dimensions · answer kept"];'
   js 'const t=q("[data-testid=dim-row] textarea"); setVal(t,"Two stages: proposals, then a CNN per box."); t.blur(); return "ok";' >/dev/null; sleep 2
+  click '[data-testid=done-2]'; sleep 1.5
+  check W5 "marking pass 2 done keeps it on screen, ticks it on the rail and opens pass 3" '
+    await waitFor(()=>q("[data-testid=rail-2] .pnum")?.innerText==="✓"); return [!!q("[data-testid=wide-p2]") && q("[data-testid=rail-3]").getAttribute("aria-disabled")!=="true", location.search];'
+  js 'q("[data-testid=rail-3]").click(); return "ok";' >/dev/null; sleep 1
+  js 'const t=q("[data-testid=wide-p3] [data-answer=\"p3.assumptions\"]"); setVal(t,"Assumes proposals cover every object."); t.blur(); return "ok";' >/dev/null; sleep 2
+  click '[data-testid=done-3]'; sleep 1.5
+  js 'q("[data-testid=rail-4]").click(); return "ok";' >/dev/null; sleep 1
+  check W6 "pass 4 has Start an experiment, which opens the journal's Start drawer with this paper attached" '
+    await waitFor(()=>q("[data-testid=wide-p4]")); q("[data-testid=pass4-experiment]").click(); await waitFor(()=>q("[role=dialog]"));
+    const d=q("[role=dialog]"); const ok=/Start an experiment/.test(d.innerText) && /From Pass 4/.test(d.innerText) && /Implement one mechanism of/.test([...d.querySelectorAll("input")].map(i=>i.value).join(" "));
+    return [ok, norm(d.innerText).slice(0,140)];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.6
+  click '[data-testid=done-4]'; sleep 1.5
+  js 'q("[data-testid=rail-5]").click(); return "ok";' >/dev/null; sleep 1
   js 'setVal(qa("[data-testid=wide-p5] textarea")[4],"Swap the proposals for a learned head and compare speed."); qa("[data-testid=wide-p5] textarea")[4].blur(); return "ok";' >/dev/null; sleep 2
-  check W5 "the critique saves, and Export Markdown saves the notes file (the shared download, M9a-2)" '
+  check W7 "the critique saves, and Export Markdown saves the notes file (the shared download, M9a-2)" '
     const d=(await api("/papers/'"$PID"'/passes")).body; q("[data-testid=notes-export]").click();
     const saved=await waitFor(()=>/Saved .*\.notes\.md/.test(norm(qa("[role=status]").map(e=>e.innerText).join(" "))), 8000);
-    return [/learned head/.test(d.answers["p5.next"]||"") && !!saved && d.strip[4]==="started", d.strip.join(",")];'
+    return [qa("[data-testid=wide-p5] textarea").length===5 && /learned head/.test(d.answers["p5.next"]||"") && !!saved && d.strip[4]==="started" && d.done.join()==="1,2,3,4", d.strip.join(",")];'
+  shot W7-critique
+  js 'btnByText("Back to the paper").click(); return "ok";' >/dev/null; sleep 2.5
+  js 'if(!q("[data-testid=passes]")) q("[data-testid=passes-button]")?.click(); return "ok";' >/dev/null; sleep 1.5
+  check W8 "the answer typed in the wide view is in the reader's Passes tab (same answers, no reload)" '
+    await waitFor(()=>q("[data-testid=passes]")); const t=q("[data-answer=\"p3.assumptions\"]");
+    return [!!t && /cover every object/.test(t.value), t ? t.value : "pass 3 box not shown"];'
   go "/paths/$(PATHID)"; sleep 2; js 'btnByText("Dimensions").click(); return "ok";' >/dev/null; sleep 2
-  check W6 "the path's comparison now shows the learner's answers in their cells" '
+  check W9 "the path's comparison now shows the learner's answers in their cells" '
     await waitFor(()=>q("[data-testid=comparison] tbody")); const b=txt("[data-testid=comparison] tbody");
     return [/Two stages: proposals/.test(b) && !/Selective search/.test(b), qa("[data-testid=comparison] tbody td:not(.empty)").length+" filled cells (titles included)"];'
   ;;
@@ -181,7 +205,7 @@ A)  # alignment: every M7 screen at desktop and phone width, no horizontal scrol
   PID=$(ANCHOR1)
   for w in 1280 390; do
     $AB set viewport $w 860 >/dev/null 2>&1; sleep 0.6
-    for u in "/paths/$(PATHID)" "/read/$PID/passes?path=$(PATHID)" "/research"; do
+    for u in "/paths/$(PATHID)" "/read/$PID/passes?path=$(PATHID)" "/read/$PID/passes?path=$(PATHID)&pass=2" "/research"; do
       go "$u"; sleep 2
       check A-$w-${u//[^a-z]/} "no horizontal page scroll at ${w}px on $u" '
         return [document.documentElement.scrollWidth<=innerWidth+1, document.documentElement.scrollWidth+" ≤ "+innerWidth];'

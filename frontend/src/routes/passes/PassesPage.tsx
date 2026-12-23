@@ -1,9 +1,12 @@
-/** A primary paper's passes, wide (docs/phases/M7.md §7.2): pass 2's dimensions (editable, per path) and the
- * one-page critique side by side. The same parts as the reader's Passes tab. */
+/** A primary paper's five passes, wide (docs/phases/M7.md §7.2, §7.8): a rail of the five passes and the chosen
+ * one beside it. The same parts as the reader's Passes tab, so the answers are the same answers; the same
+ * lock rule (passOrder.ts): on a primary paper a pass opens once the one before it is done. */
 import { useMutation } from "@tanstack/react-query";
-import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download } from "lucide-react";
-import { DimensionsEditor, PassActions, PassBody } from "../../components/path/Passes";
+import { DimensionsEditor, PassActions, PassBody, StartFromPass4 } from "../../components/path/Passes";
+import { isPassLocked, shownPass } from "../../components/path/passOrder";
 import { PassDots, PrimaryControl } from "../../components/path/Primary";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -11,21 +14,36 @@ import { Callout } from "../../components/ui/callout";
 import { Card, CardHeader } from "../../components/ui/card";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
-import { passes, usePaperPasses } from "../../lib/passes";
+import { passes, usePaperPasses, type PaperPasses } from "../../lib/passes";
+import { useSteps } from "../../lib/steps";
+import { cn } from "../../lib/utils";
+
+const STATE_WORD = { done: "done", started: "started", open: "open" } as const;
 
 export function PassesPage() {
   const { paperId } = useParams({ from: "/read/$paperId/passes" });
-  const { path } = useSearch({ from: "/read/$paperId/passes" });
+  const { path, pass } = useSearch({ from: "/read/$paperId/passes" });
+  const navigate = useNavigate({ from: "/read/$paperId/passes" });
   const id = Number(paperId);
-  const toast = useToast((s) => s.show);
-  const notes = useMutation({ mutationFn: () => passes.saveNotes(id), onSuccess: (name) => toast(`Saved ${name}`), onError: (e) => toast(e.message) });
   const q = usePaperPasses(id, path ?? null);
+  const steps = useSteps(id, path ?? null);
   const d = q.data;
-  const p2 = d?.passes.find((p) => p.dimensions);
-  const p5 = d?.passes.find((p) => p.key === "p5");
+  // the lock rule needs to know whether the paper is primary: wait for it rather than show a pass that locks
+  const inOrder = Boolean(steps.data?.primary);
+  // pass 2 asked for while still locked (the path's Comparison: "edit dimensions"): the path's dimensions can be
+  // set before pass 1 is done, so show the editor without pass 2's answers
+  const dimsOnly = Boolean(d?.path && pass === 2 && isPassLocked(d.strip, 2, inOrder));
+  const shown = d ? (dimsOnly ? 2 : shownPass(d.strip, inOrder, pass)) : 1;
+  const ready = Boolean(d) && !steps.isPending;
+  // the shown pass goes into the URL, so marking it done keeps it on screen (the rail replaces, so Back leaves
+  // the page rather than stepping through passes)
+  useEffect(() => {
+    if (ready && pass !== shown) void navigate({ search: (s) => ({ ...s, pass: shown }), replace: true });
+  }, [ready, pass, shown]);
+  const pick = (n: number) => void navigate({ search: (s) => ({ ...s, pass: n }), replace: true });
   return (
     <div className="wrap">
-      <QueryState pending={q.isPending} error={q.error}>
+      <QueryState pending={q.isPending || steps.isPending} error={q.error}>
         {d && (
           <>
             <header className="flex flex-wrap items-start justify-between gap-3">
@@ -47,33 +65,91 @@ export function PassesPage() {
               </div>
               {d.path && <PrimaryControl pathId={d.path.id} paperId={id} state={d.path.state} />}
             </header>
-            {!d.path && <Callout>This paper isn't on a path you've marked it primary on, so Pass 2 has no dimensions yet. The critique works anyway.</Callout>}
-            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-              {p2 && (
-                <Card className="flex min-w-0 flex-col gap-3" data-testid="wide-p2">
-                  <CardHeader title={<h2>Pass 2 · Mechanism</h2>} actions={d.path && <Pill>{d.path.title}</Pill>} />
-                  <span className="text-xs text-muted">{p2.hint}</span>
-                  {d.path && <DimensionsEditor data={d} />}
-                  <PassActions data={d} n={2} />
-                </Card>
-              )}
-              {p5 && (
-                <Card className="flex min-w-0 flex-col gap-3" data-testid="wide-p5">
-                  <CardHeader title={<h2>Pass 5 · One-page critique</h2>} actions={<Pill tone={d.done.includes(5) ? "good" : "neutral"}>{d.done.includes(5) ? "done" : d.strip[4]}</Pill>} />
-                  <span className="text-xs text-muted">This feeds your question bank: select a line and send it there.</span>
-                  <PassBody data={d} ps={p5} />
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <PassActions data={d} n={5} discussLabel="Discuss the critique" />
-                    <Button size="sm" onClick={() => notes.mutate()} disabled={notes.isPending} data-testid="notes-export">
-                      <Download size={14} strokeWidth={1.6} /> Export Markdown
-                    </Button>
-                  </div>
-                </Card>
-              )}
+            {!d.path && <Callout>This paper isn't on a path you've marked it primary on, so Pass 2 has no dimensions yet. The other passes work anyway.</Callout>}
+            <div className="grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]">
+              <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
+              <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} />
             </div>
           </>
         )}
       </QueryState>
     </div>
+  );
+}
+
+/** The five passes: number or ✓, title, state; locked ones disabled with "After pass N". Narrow: a row of
+ * numbered chips (the title stays as each chip's accessible name). */
+function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: number; inOrder: boolean; onPick: (n: number) => void }) {
+  return (
+    <nav
+      aria-label="Passes"
+      data-testid="pass-rail"
+      className="flex flex-col gap-1 rounded-[var(--radius-card)] border border-line bg-surface p-2 min-[761px]:sticky min-[761px]:top-3 max-[760px]:flex-row max-[760px]:overflow-x-auto"
+    >
+      {data.passes.map((ps, i) => {
+        const n = i + 1;
+        const st = data.strip[i];
+        const locked = isPassLocked(data.strip, n, inOrder);
+        return (
+          <button
+            key={ps.key}
+            type="button"
+            aria-disabled={locked || undefined}
+            aria-current={n === shown ? "page" : undefined}
+            aria-label={`Pass ${n}: ${ps.title}, ${locked ? `after pass ${n - 1}` : STATE_WORD[st]}`}
+            title={locked ? `After pass ${n - 1}` : ps.title}
+            data-testid={`rail-${n}`}
+            onClick={() => !locked && onPick(n)}
+            className={cn(
+              "flex shrink-0 items-center gap-2 rounded-[var(--radius-control)] px-2 py-[7px] text-left text-[13px] hover:bg-surface-2",
+              locked && "cursor-default opacity-55 hover:bg-transparent",
+              n === shown && "bg-accent-weak font-semibold text-accent hover:bg-accent-weak",
+            )}
+          >
+            <span className="pnum" data-done={st === "done"}>
+              {st === "done" ? "✓" : n}
+            </span>
+            <span className="min-w-0 flex-1 max-[760px]:hidden">{ps.title}</span>
+            {locked && <span className="text-[11.5px] text-muted max-[760px]:hidden">After pass {n - 1}</span>}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** One pass: the same parts as the reader's accordion. Pass 2 edits the path's dimensions; pass 5 exports. */
+function PassCard({ data, n, dimsOnly }: { data: PaperPasses; n: number; dimsOnly: boolean }) {
+  const toast = useToast((s) => s.show);
+  const notes = useMutation({ mutationFn: () => passes.saveNotes(data.paper_id), onSuccess: (name) => toast(`Saved ${name}`), onError: (e) => toast(e.message) });
+  const ps = data.passes[n - 1];
+  const st = data.strip[n - 1];
+  if (!ps) return null;
+  const critique = ps.key === "p5";
+  return (
+    <Card className="flex min-w-0 flex-col gap-3" data-testid={`wide-p${n}`}>
+      <CardHeader
+        title={<h2>{`Pass ${n} · ${ps.title}`}</h2>}
+        actions={
+          <span className="flex flex-wrap items-center gap-1.5">
+            {ps.dimensions && data.path && <Pill>{data.path.title}</Pill>}
+            <Pill tone={st === "done" ? "good" : st === "started" ? "acc" : "neutral"}>{STATE_WORD[st]}</Pill>
+          </span>
+        }
+      />
+      <span className="text-xs text-muted">{ps.hint}</span>
+      {critique && <span className="text-xs text-muted">Select a line in an answer to send it to your question bank.</span>}
+      {dimsOnly && <Callout>Pass 2 opens once pass 1 is done. You can set this path's dimensions now; the answers come with pass 2.</Callout>}
+      {ps.dimensions && data.path ? <DimensionsEditor data={data} answers={!dimsOnly} /> : <PassBody data={data} ps={ps} />}
+      {!dimsOnly && <div className="flex flex-wrap items-start justify-between gap-2">
+        <PassActions data={data} n={n} discussLabel={critique ? "Discuss the critique" : undefined} />
+        {ps.key === "p4" && <StartFromPass4 data={data} />}
+        {critique && (
+          <Button size="sm" onClick={() => notes.mutate()} disabled={notes.isPending} data-testid="notes-export">
+            <Download size={14} strokeWidth={1.6} /> Export Markdown
+          </Button>
+        )}
+      </div>}
+    </Card>
   );
 }

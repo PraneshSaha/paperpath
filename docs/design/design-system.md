@@ -192,8 +192,13 @@ Rules:
 - **Passes** (M7): the reader's panel tabs are Notes, Outline, Threads, Passes (no disabled tabs). The
   Passes tab opens with a `Callout` (primary, or why not with the control), the accordion, then "Open
   the wide view". "Discuss this pass" shows its thread inside the tab with ← back to the passes. The wide
-  view (`/read/:id/passes?path=`) is a header (back, serif title, dots, control) and two cards: Pass 2's
-  dimensions (wider) and the critique; they stack below 1024px.
+  view (`/read/:id/passes?path=&pass=`, M7 §7.8) is a header (back, serif title, dots, control), then a
+  **pass rail** (230px card: `.pnum` or ✓, title, "After pass N" on a locked one; the chosen one
+  `bg-accent-weak text-accent`, `aria-current`; locked ones `aria-disabled`, still focusable) beside one
+  pass card (title and state pill in its header). At ≤760px the rail is a row of numbered chips above the
+  card (titles hidden, kept in each chip's `aria-label`). Locks come from `passOrder.ts`, shared with the
+  accordion. Pass 2 edits the dimensions (`DimensionsEditor`; `answers={false}` while it's still locked),
+  pass 4 has `StartFromPass4` (the journal's Start drawer, prefilled), pass 5 has Export Markdown.
 - **Path page, primary** (M7): "Accept all suggestions (n)" leads the header toolbar while there are
   suggestions; the meta line counts primary and suggested; the List view has a Primary column; the
   view switch gains Dimensions (primary papers × dimensions; "not yet" in muted italics for gaps).
@@ -376,6 +381,9 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-23 (M7 §7.8)**: the wide passes view shows all five passes: the pass rail, one pass at a time,
+  `?pass=` in the URL; `passOrder.ts` (lock rule shared with `PassAccordion`); `StartFromPass4`;
+  `DimensionsEditor` gains `answers`.
 - **2026-12-22 (M12)**: Find answers. `AnswersLine`, the Possible answers drawer, `CandidateCard`, the pinned
   Reading for your question box; `FindingForm` gains the Paper field (`paper`, `answers`, `onSaved`) and is
   exported for inline use; the reader's no-PDF state offers Upload PDF and the DOI page; `Callout` passes

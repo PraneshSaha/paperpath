@@ -28,7 +28,7 @@ export function ComparisonView({ p }: { p: Path }) {
         title={<h2>Compare by dimension</h2>}
         actions={
           <Button size="sm" asChild>
-            <Link to="/read/$paperId/passes" params={{ paperId: String(first.paper_id) }} search={{ path: p.id }}>
+            <Link to="/read/$paperId/passes" params={{ paperId: String(first.paper_id) }} search={{ path: p.id, pass: 2 }}>
               Edit dimensions
             </Link>
           </Button>
@@ -62,7 +62,7 @@ export function ComparisonView({ p }: { p: Path }) {
                     {q.data.rows.map((r) => (
                       <tr key={r.paper_id}>
                         <td className="w-44">
-                          <Link to="/read/$paperId/passes" params={{ paperId: String(r.paper_id) }} search={{ path: p.id }} className="font-paper hover:underline">
+                          <Link to="/read/$paperId/passes" params={{ paperId: String(r.paper_id) }} search={{ path: p.id, pass: 2 }} className="font-paper hover:underline">
                             {r.title.split(":")[0]}
                           </Link>{" "}
                           <span className="text-xs text-muted">{r.year ?? ""}</span>

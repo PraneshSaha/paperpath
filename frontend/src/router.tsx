@@ -63,12 +63,15 @@ const read = createRoute({
     ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
   }),
 });
-// A primary paper's five passes, wide (M7): pass 2's dimensions and the critique. path: whose dimensions.
+// A primary paper's five passes, wide (M7 §7.8): one pass at a time. path: whose dimensions; pass: which one (1–5).
 const passesPage = createRoute({
   getParentRoute: () => root,
   path: "/read/$paperId/passes",
   component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
-  validateSearch: (s: Record<string, unknown>): { path?: string } => (typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
+  validateSearch: (s: Record<string, unknown>): { path?: string; pass?: number } => ({
+    ...(typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
+    ...([1, 2, 3, 4, 5].includes(Number(s.pass)) ? { pass: Number(s.pass) } : {}),
+  }),
 });
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
 // Research (M11): the Board of questions, the journal and discussions, in one place.
