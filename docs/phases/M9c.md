@@ -264,6 +264,42 @@ outputs through the sync and datasets as volumes (M9c-3 or dropped).
 (volumes, versions, Local + SSH) → commit; RunPod fixes + sync → commit; Modal (after the spike) →
 commit; UI → commit. 4. M9c-2. 5. Decide M9c-3.
 
+## c.12 Add files to a volume; Show in Finder (M9c-2a, 2026-12-25)
+The user couldn't put files into a volume except through a run. Mock 5AnGaNpb67HRqJaTnNLczj approved, plus:
+the same **Add files…** on each attached volume in the experiment's Volumes card (one shared drawer).
+- **Picking on this Mac.** `POST /system/pick {kind: "files"|"folder"}` runs the Mac's own picker
+  (`osascript` `choose file … with multiple selections allowed` / `choose folder`; a user cancel → empty).
+  It returns `{token, items:[{name, path_display, files, bytes, zip?:{files, bytes}}]}`; the real paths stay
+  on the server under the token (short-lived, in memory). **Add accepts tokens, never raw paths**, so no
+  page or caller can make PaperPath read an arbitrary path. Not macOS → the picker buttons are hidden and
+  drop is the only way.
+- **Dropping.** `POST /volumes/{vid}/uploads` (multipart, streamed to `volumes/.staging/up-<hex>/`, size
+  checked against the disk and the caps as it streams) → a token for the same add.
+- **Add.** `POST /volumes/{vid}/add {tokens, into, unzip}` starts one background add per volume:
+  1. refuse while the volume has a live writer; take a writer lease for the add so no run or kernel attaches
+     read-write meanwhile (the existing one-writer rule);
+  2. `_room_for` the added bytes; quota warns, never refuses (as at attach);
+  3. stage: `clone_tree` the latest version, then copy each source in under `into` (`cp -c` where clones
+     work); `into` checked like a file path (relative, no `..`, `_PART` names, ≤ 3 deep);
+  4. unzip (when asked) with `zipfile`, member by member: refuse absolute names, `..`, symlinks; cap total
+     uncompressed bytes and file count by the existing caps and the disk check (zip bombs);
+  5. `manifest(tree, prev)`; `commit_version` as v(n+1), note "Added from this Mac"; `set_read_only`; prune
+     as usual; release the lease; publish `volumes.changed` with progress `{vid, done, total}` while copying.
+  **Stop** (`POST /volumes/{vid}/add/stop`) cancels between files, `discard_staging`, releases the lease;
+  the volume is unchanged. A restart mid-add: the stale lease and staging are cleaned like any other.
+- **Show in Finder.** `POST /volumes/{vid}/reveal` → `open <version_dir(latest)>` (macOS only; else hidden).
+  Versions are already read-only (`set_read_only`).
+- **Screen** (as the mock): Add files… and Show in Finder on the volume detail; Add files… per attached
+  volume on the experiment page; drawer: Choose files / Choose a folder / drop; picked list with ✕; "Put
+  them in"; "Unzip .zip files" only when a zip is picked; the summary (vN+1 = vN + k files, size, quota,
+  name clashes replace in the new version); Save as vN+1 → progress, Close keeps it going, Stop. Add
+  disabled with a line while a writer is live. New SSE names in lib/sse.ts.
+- **Tests.** Unit: tokens only (a raw path refused), `into` checks, unzip safety (zip-slip, symlink member,
+  bomb cap), name clashes replace, the previous version byte-identical, Stop leaves no version and no
+  staging, writer refusal, lease blocks a read-write attach meanwhile. Integration: pick (osascript faked),
+  upload, add, reveal (faked `open`). Headed in `m9c.sh`: add from a faked pick with unzip, from a drop, from
+  the experiment page; the new version and files show; Stop; writer-live disabled; 390 and 1280 px.
+
 ## §R Review log
 Fable, 2026-12-19, read-only. 27 findings; all accepted.
 1–4. RunPod: the dead-man kills the final sync and long uploads; no reserve; a failed sync swallowed then
@@ -289,3 +325,37 @@ Fable, 2026-12-19, read-only. 27 findings; all accepted.
 23–25. Linked paths, untrusted pulls, names and deletions → c.8.
 26. Split → M9c-1 / 2 / 3.
 27. Missing tests → c.10.
+
+Fable, 2026-12-25, §c.12 (add files, Show in Finder), read-only. 13 findings; all taken:
+1. Versions aren't read-only today, and `cp -p` clones would inherit read-only modes → `commit_version`
+   makes every version read-only after the rename (one place); `clone_tree` restores u+w on the clone;
+   `rsync_push` gets `--chmod=u+w`; a test runs a read-write run after an add.
+2. A "writer lease" doesn't fit `volume_attachments` (run xor session) → no row: `rt.parts["volume_adds"]`
+   `{vid: task}` registered inside the `db.write()` that checks for a writer; `attach()` and `remove()`
+   refuse while an add runs; re-checked at commit; covers two adds.
+3. Nothing cleans staging at boot; `up-<hex>` fails `discard_staging`'s name check → `_staging()` names
+   only; a boot sweep of `.staging` through `discard_staging`; abandoned uploads dropped when the drawer
+   closes.
+4. A remote read-write run's final pull drops names `safe_rel` rejects → every added, uploaded and zip
+   member path passes the same check (and a top-level `.pp-partial` is refused); a refused name is listed
+   in the summary, never silently dropped.
+5. `UploadFile` spools the whole body first → one raw-body `PUT /volumes/{vid}/uploads/{upload}?path=…`
+   per file, read with `request.stream()` into staging with the caps checked as it streams, then
+   `os.replace` into the tree; folder drops via `webkitGetAsEntry`.
+6. Stale hashes (`cp -p` keeps mtimes) and symlinks → added paths dropped from `prev` before `manifest`;
+   `scrub` before `manifest`; picked symlinks resolved at pick; sources inside `~/.paperpath` refused.
+7. osascript → `asyncio.create_subprocess_exec`, one picker at a time (409), killed on client disconnect;
+   JXA emitting POSIX paths as JSON; cancel (-128) → empty, other errors a sentence; the app activated so
+   the dialog comes to the front (checked live by the user); the pick summary walks in a thread with the
+   100 000-file cap; EPERM (macOS privacy) → a sentence naming the folder.
+8. Progress on `volumes.changed` would refetch everything → a throttled `volumes.add` event; the add's
+   state in `view` so a reopened drawer shows it.
+9. Stop can't interrupt one big `cp -R` → copy file by file (`cp -c` per file), check Stop between files;
+   hashing counted in the progress.
+10. Unzip counts bytes written, not header sizes; skips `__MACOSX/` and `.DS_Store`; an encrypted zip is a
+    sentence; never `extractall`.
+11. Tokens are overbuilt: `LocalhostGuard` already stops other origins → `add` takes validated paths (as
+    `POST /library/import/paths` does); no token store.
+12. Reveal reuses `experiments.open_folder` (moved to one shared helper); 409 when there's no version.
+13. Each add is a version and counts toward `keep_versions` → the summary says which version the add will
+    prune (pinned and held ones never are).
