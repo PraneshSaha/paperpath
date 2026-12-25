@@ -63,14 +63,17 @@ const read = createRoute({
     ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
   }),
 });
-// A primary paper's five passes, wide (M7 §7.8): one pass at a time. path: whose dimensions; pass: which one (1–5).
+// A primary paper's five passes, wide (M7 §7.8): one pass at a time. path: whose dimensions; pass: which one (1–5);
+// thread + about: a pass review open beside it (§7.9) and the pass it reviews.
 const passesPage = createRoute({
   getParentRoute: () => root,
   path: "/read/$paperId/passes",
   component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
-  validateSearch: (s: Record<string, unknown>): { path?: string; pass?: number } => ({
+  validateSearch: (s: Record<string, unknown>): { path?: string; pass?: number; thread?: string; about?: number } => ({
     ...(typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
     ...([1, 2, 3, 4, 5].includes(Number(s.pass)) ? { pass: Number(s.pass) } : {}),
+    ...(typeof s.thread === "string" && s.thread ? { thread: s.thread.slice(0, 64) } : {}),
+    ...([1, 2, 3, 4, 5].includes(Number(s.about)) ? { about: Number(s.about) } : {}),
   }),
 });
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.

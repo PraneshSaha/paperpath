@@ -117,15 +117,19 @@ function ToBank({ data, k, text, anchor, onClose }: { data: PaperPasses; k: stri
   );
 }
 
-/** Discuss this pass: a new review thread, shown in the reader's Passes tab. */
-export function useDiscuss(data: PaperPasses) {
+/** Where a pass review opens: the reader's Passes tab (default), or the host's own place (the wide view, §7.9). */
+export type OpenReview = (threadId: string, runId: string, pass: number) => void;
+
+/** Discuss this pass: a new review thread, shown in the reader's Passes tab unless `onOpen` takes it. */
+export function useDiscuss(data: PaperPasses, onOpen?: OpenReview) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (passNo: number) => startAsk({ paper_id: data.paper_id, mode: "thread", pass_review: passNo, path_id: data.path?.id }),
-    onSuccess: (r) => {
+    onSuccess: (r, passNo) => {
       void qc.invalidateQueries({ queryKey: ["threads", data.paper_id] });
       if (!r.thread_id) return;
+      if (onOpen) return onOpen(r.thread_id, r.run_id, passNo);
       useReader.getState().openPassThread(r.thread_id, { runId: r.run_id });
       if (!location.pathname.match(/^\/read\/\d+$/)) void navigate({ to: "/read/$paperId", params: { paperId: String(data.paper_id) } });
     },
@@ -146,8 +150,8 @@ export function useDone(data: PaperPasses) {
 }
 
 /** Discuss / Mark done for one pass. */
-export function PassActions({ data, n, discussLabel = "Discuss this pass" }: { data: PaperPasses; n: number; discussLabel?: string }) {
-  const discuss = useDiscuss(data);
+export function PassActions({ data, n, discussLabel = "Discuss this pass", onDiscuss }: { data: PaperPasses; n: number; discussLabel?: string; onDiscuss?: OpenReview }) {
+  const discuss = useDiscuss(data, onDiscuss);
   const done = useDone(data);
   const isDone = data.done.includes(n);
   return (

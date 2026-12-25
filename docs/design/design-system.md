@@ -199,6 +199,11 @@ Rules:
   card (titles hidden, kept in each chip's `aria-label`). Locks come from `passOrder.ts`, shared with the
   accordion. Pass 2 edits the dimensions (`DimensionsEditor`; `answers={false}` while it's still locked),
   pass 4 has `StartFromPass4` (the journal's Start drawer, prefilled), pass 5 has Export Markdown.
+  Discuss in the wide view (§7.9) opens the pass review **beside the pass**: a third column (rail | pass |
+  thread, `minmax(320px,400px)`, sticky card with "Discussing pass N · title", Open in the reader, ✕) at
+  ≥1100px (`useMediaQuery`), the shared `Drawer` below that. The thread is the reader's `ThreadView` with
+  `hideBack` and `onRun` (tracked via the store's `trackRun`, leaving the reader's panel alone); `?thread=&about=`
+  in the URL (replace).
 - **Path page, primary** (M7): "Accept all suggestions (n)" leads the header toolbar while there are
   suggestions; the meta line counts primary and suggested; the List view has a Primary column; the
   view switch gains Dimensions (primary papers × dimensions; "not yet" in muted italics for gaps).
@@ -381,6 +386,8 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-25 (M7 §7.9)**: Discuss in the wide view opens beside the pass (column ≥1100px, `Drawer` below);
+  `ThreadView` gains `onRun` / `hideBack`; `useMediaQuery`; the reader store's `trackRun`.
 - **2026-12-23 (M7 §7.8)**: the wide passes view shows all five passes: the pass rail, one pass at a time,
   `?pass=` in the URL; `passOrder.ts` (lock rule shared with `PassAccordion`); `StartFromPass4`;
   `DimensionsEditor` gains `answers`.

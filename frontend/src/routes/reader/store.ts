@@ -38,6 +38,9 @@ export interface ReaderState {
   endRun: (threadId: string) => void;
   /** Show a pass review in the Passes tab, with the run answering in it. */
   openPassThread: (id: string | null, run?: ThreadRun) => void;
+  /** Track a run answering in a thread shown outside the reader's panel (the wide passes view), leaving the
+   * panel as it is. */
+  trackRun: (id: string, run: ThreadRun) => void;
 }
 
 export const useReader = create<ReaderState>((set, get) => ({
@@ -69,6 +72,7 @@ export const useReader = create<ReaderState>((set, get) => ({
       passThread: id,
       threadRuns: id && run ? { ...s.threadRuns, [id]: run } : s.threadRuns,
     })),
+  trackRun: (id, run) => set((s) => ({ threadRuns: { ...s.threadRuns, [id]: run } })),
   endRun: (threadId) =>
     set((s) => {
       const next = { ...s.threadRuns };

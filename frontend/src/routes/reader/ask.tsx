@@ -17,7 +17,7 @@ import { Toolbar } from "../../components/ui/toolbar";
 import { lib } from "../../lib/library";
 import { qa, useRun, watchRuns, type Availability, type AskBody, type Ref, type Thread, type Turn } from "../../lib/qa";
 import { SetupAI } from "./cards";
-import { useReader } from "./store";
+import { useReader, type ThreadRun } from "./store";
 
 /** Can Explain/Ask run, with which model, and can it read images? */
 export function useAvailability() {
@@ -215,7 +215,23 @@ function ThreadList({ paperId }: { paperId: number }) {
   );
 }
 
-export function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; paperId: number; onBack: () => void; onJumpPage: (page0: number) => void }) {
+/** One thread: its turns, the answer streaming in, and the composer. Off the reader's panel (the wide passes
+ * view) `onRun` says where a new run is tracked and `hideBack` drops "All threads" (the host closes it). */
+export function ThreadView({
+  id,
+  paperId,
+  onBack,
+  onJumpPage,
+  onRun,
+  hideBack = false,
+}: {
+  id: string;
+  paperId: number;
+  onBack: () => void;
+  onJumpPage: (page0: number) => void;
+  onRun?: (id: string, run: ThreadRun) => void;
+  hideBack?: boolean;
+}) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["thread", id], queryFn: () => qa.thread(id) });
   const active = useReader((s) => s.threadRuns[id]);
@@ -242,13 +258,18 @@ export function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; pa
 
   const send = useMutation({
     mutationFn: (question: string) => startAsk({ paper_id: paperId, mode: "thread", thread_id: id, question }),
-    onSuccess: (r, question) => (useReader.getState().panel === "passes" ? useReader.getState().openPassThread(id, { runId: r.run_id, question }) : openThread(id, { runId: r.run_id, question })),
+    onSuccess: (r, question) => {
+      const run = { runId: r.run_id, question };
+      if (onRun) onRun(id, run);
+      else if (useReader.getState().panel === "passes") useReader.getState().openPassThread(id, run);
+      else openThread(id, run);
+    },
   });
   const t = q.data;
   const showPending = Boolean(active && run && (run.status === "streaming" || !t?.turns.some((x) => x.role === "assistant" && x.text === run.text)));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <ThreadHeader thread={t} id={id} paperId={paperId} onBack={onBack} onJumpPage={onJumpPage} />
+      <ThreadHeader thread={t} id={id} paperId={paperId} onBack={onBack} onJumpPage={onJumpPage} hideBack={hideBack} />
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto" aria-label="Conversation">
         {q.isPending && <span className="text-xs text-muted">Loading…</span>}
         <ErrorText error={q.error} />
@@ -272,7 +293,7 @@ export function ThreadView({ id, paperId, onBack, onJumpPage }: { id: string; pa
   );
 }
 
-function ThreadHeader({ thread, id, paperId, onBack, onJumpPage }: { thread?: Thread; id: string; paperId: number; onBack: () => void; onJumpPage: (p: number) => void }) {
+function ThreadHeader({ thread, id, paperId, onBack, onJumpPage, hideBack }: { thread?: Thread; id: string; paperId: number; onBack: () => void; onJumpPage: (p: number) => void; hideBack: boolean }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
@@ -296,9 +317,11 @@ function ThreadHeader({ thread, id, paperId, onBack, onJumpPage }: { thread?: Th
   return (
     <div className="flex flex-col gap-1.5 border-b border-line pb-2">
       <div className="flex items-center gap-1">
-        <Button size="sm" variant="ghost" aria-label="All threads" onClick={onBack}>
-          <ArrowLeft size={15} strokeWidth={1.6} />
-        </Button>
+        {!hideBack && (
+          <Button size="sm" variant="ghost" aria-label="All threads" onClick={onBack}>
+            <ArrowLeft size={15} strokeWidth={1.6} />
+          </Button>
+        )}
         {editing ? (
           <form
             className="flex min-w-0 flex-1 gap-1"
