@@ -4,7 +4,7 @@
  * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b), a RunPod pod (M9b-2c) or a Modal sandbox
  * (M9b-3; the paid ones confirmed in the paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
  * works on a copy of the folder: Push files / Pull outputs. */
-import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -16,10 +16,12 @@ import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText } from "../../components/ui/field";
+import { NameInput, RenameButton } from "../../components/ui/inline-name";
 import { QueryState } from "../../components/ui/state";
 import type { PaidConfirm } from "../../lib/impl";
 import { journal } from "../../lib/journal";
 import {
+  KERNEL_LIVE,
   moveTarget,
   nbKey,
   newCellId,
@@ -39,7 +41,6 @@ import { cn } from "../../lib/utils";
 
 const CodeEditor = lazy(() => import("../../components/impl/CodeEditor"));
 const SAVE_MS = 600;
-const LIVE = new Set(["starting", "idle", "busy", "unreachable"]);
 const KPILL: Record<string, string> = {
   none: "No kernel",
   starting: "Starting…",
@@ -158,7 +159,7 @@ export function NotebookPage() {
   const ids = cells.map((c) => c.id);
   const kernel = nb.data?.kernel ?? null;
   const marks = nb.data?.marks ?? {};
-  const live = !!kernel && LIVE.has(kernel.status);
+  const live = !!kernel && KERNEL_LIVE.has(kernel.status);
 
   /** Send operations in order (one at a time), then show what the server now has. */
   const send = useCallback(
@@ -269,7 +270,7 @@ export function NotebookPage() {
   useEffect(() => {
     const s = kernel?.status ?? null;
     if (prev.current === "starting" && s === "idle") toast("Kernel ready");
-    if (prev.current && LIVE.has(prev.current) && s === "lost") toast("The kernel was lost");
+    if (prev.current && KERNEL_LIVE.has(prev.current) && s === "lost") toast("The kernel was lost");
     if (prev.current === "starting" && s === "failed") toast("The kernel didn't start");
     prev.current = s;
   }, [kernel?.status, toast]);
@@ -279,8 +280,56 @@ export function NotebookPage() {
   }, [ids, sel]);
   useEffect(() => () => Object.values(timers.current).forEach((t) => window.clearTimeout(t)), []);
 
+  // ---- renaming (docs/phases/M9b.md §9b.11) ----
+  const navigate = useNavigate();
+  const [renaming, setRenaming] = useState(false);
+  const renamingHere = useRef(false);
+  /** Show the notebook under its new name: the view moves to the new key, the URL is replaced. */
+  const moveTo = (to: string) => {
+    const v = qc.getQueryData<NotebookView>(nbKey(expId, path));
+    if (v) qc.setQueryData<NotebookView>(nbKey(expId, to), { ...v, path: to });
+    qc.removeQueries({ queryKey: nbKey(expId, path), exact: true });
+    void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
+    void navigate({ to: "/journal/$expId/nb", params: { expId }, search: { path: to }, replace: true });
+  };
+  const rename = async (name: string) => {
+    renamingHere.current = true;
+    try {
+      // what's typed is saved first, and the rename waits its turn behind every save
+      const p = send(flush()).then(() => journal.renameFile(expId, path, name));
+      chain.current = p.catch(() => undefined);
+      const r = await p;
+      setRenaming(false);
+      if (r.path !== path) {
+        moveTo(r.path);
+        toast(`Renamed to ${r.path}`);
+      }
+    } finally {
+      renamingHere.current = false;
+    }
+  };
+  // renamed in another tab (or from the Files list): follow it, and send what was typed here to the new name
+  useSSE(
+    (ev) => {
+      const r = ev as { experiment_id?: string; path?: string; to?: string };
+      if (r.experiment_id !== expId || r.path !== path || !r.to || renamingHere.current) return;
+      const to = r.to;
+      const ops = flush();
+      setRenaming(false);
+      moveTo(to);
+      if (ops.length)
+        chain.current = chain.current
+          .then(() => notebooks.apply(expId, to, ops))
+          .then((v) => qc.setQueryData<NotebookView>(nbKey(expId, to), v))
+          .catch(() => setStatus("error"));
+      toast(`This notebook was renamed to ${to}`);
+    },
+    ["notebook.renamed"],
+  );
+
   const idleLeft = useIdleLeft(kernel);
   const title = exp.data?.title ?? "Experiment";
+  const renamable = exp.data?.files.find((f) => f.path === path)?.renamable ?? false;
   const env = exp.data?.nb_env.state ?? null;
   // where a kernel can run: this Mac, SSH hosts, RunPod and Modal (once their key or token is saved)
   const machines = usableRunners(rs.data?.runners).filter((r) => KINDS.has(r.kind));
@@ -303,14 +352,26 @@ export function NotebookPage() {
           / notebook
         </nav>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="font-mono text-[22px]">{path}</h1>
+          <div className="flex min-w-0 items-center gap-2.5">
+            {renaming ? (
+              <NameInput value={path.split("/").pop()} label="New name for this notebook" verb="rename" note=".ipynb is added" onSave={rename} onCancel={() => setRenaming(false)} className="w-[min(420px,70vw)]" />
+            ) : (
+              <span className="flex min-w-0 items-center gap-1">
+                <h1 className="min-w-0 truncate font-mono text-[22px]">{path}</h1>
+                {renamable && <RenameButton always label="Rename notebook" onClick={() => setRenaming(true)} disabled={live} reason="Stop the kernel first" />}
+              </span>
+            )}
             <span className={cn("text-[12.5px]", status === "error" ? "text-bad" : "text-muted")} data-testid="nb-status">
               {status === "saving" ? "saving…" : status === "error" ? "not saved: retrying on the next edit" : "saved"}
             </span>
           </div>
           <span className="text-[12.5px] text-muted">Shift+Enter runs a cell · a real .ipynb: it opens in Jupyter too</span>
         </div>
+        {renamable && live && !renaming && (
+          <span className="text-[12.5px] text-muted" data-testid="nb-rename-locked">
+            Can't rename while the kernel is running: stop it first.
+          </span>
+        )}
       </div>
       <QueryState pending={nb.isPending} error={nb.error}>
         <KernelBar
@@ -506,7 +567,7 @@ function KernelBar({
   onPull: () => void;
 }) {
   const s = k?.status ?? "none";
-  const live = LIVE.has(s);
+  const live = KERNEL_LIVE.has(s);
   const gone = s === "unreachable"; // nothing reaches it but Stop (which says if it can't)
   return (
     <div className="nbbar" role="toolbar" aria-label="Kernel" data-testid="nb-kernelbar">
@@ -562,7 +623,7 @@ function KernelBar({
 /** Where the kernel runs, and for a paid one what it costs: "RunPod · RTX A4000 · $0.29 so far · 3h 20m left ·
  * stops after 30 min idle" (counted here from the rate, between server updates). */
 function MachineLine({ k }: { k: KernelView }) {
-  const live = LIVE.has(k.status);
+  const live = KERNEL_LIVE.has(k.status);
   const now = useNow(live && !!k.paid);
   const step = k.status === "starting" && k.step ? ` · ${k.step}` : "";
   if (!k.paid) return <span className="costline" data-testid="nb-machine">{`${k.runner} · free${step}`}</span>;

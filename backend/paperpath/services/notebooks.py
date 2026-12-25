@@ -64,17 +64,19 @@ def path(home: Path, eid: str, rel: str) -> Path:
     """The notebook's file, checked on every use: relative, ≤ 3 folders deep, inside the experiment
     folder, not a symlink (nor under one)."""
     root = ex.folder(home, eid)
-    rel = ex.safe_rel(rel, suffixes=(".ipynb",))
-    p = root / rel
-    real_root = root.resolve()
-    cur = p
-    while cur != root:
-        if cur.is_symlink():
-            raise NotebookError("That notebook is a link to somewhere else, so it isn't opened here.")
-        cur = cur.parent
-    if not p.resolve().is_relative_to(real_root):
-        raise NotebookError("That path leaves the experiment folder.")
+    p = root / ex.safe_rel(rel, suffixes=(".ipynb",))
+    ex.check_inside(root, p, NotebookError)
     return p
+
+
+def moved(home: Path, eid: str, old: str, new: str) -> None:
+    """After a rename: what this server last wrote follows the file (so it isn't "changed outside
+    PaperPath"), and the old name's locks go (a new file there gets its own)."""
+    a, b = str(path(home, eid, old)), str(path(home, eid, new))
+    if a in _written:
+        _written[b] = _written.pop(a)
+    for key in [k for k in _locks if k[0] == a and not _locks[k].locked()]:
+        del _locks[key]
 
 
 def _sha(b: bytes) -> str:

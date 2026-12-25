@@ -9,6 +9,7 @@ entry per finished run, whose facts (status, runner, time, cost, log) are read l
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -29,6 +30,7 @@ MAX_FILE = 1_000_000
 MAX_SNAPSHOT = 50 * 1024 * 1024
 MAX_OUTPUTS = 200 * 1024 * 1024
 SKIP_DIRS = ("runs", "outputs", "sessions", "volumes", "__pycache__")
+FIXED = ("requirements.txt", "main.py")  # read by name (the env, the default command): never renamed
 MAX_SNAPSHOT_NOTEBOOK = (
     5 * 1024 * 1024
 )  # bigger notebooks stay out of run snapshots (runs never execute them)
@@ -373,8 +375,82 @@ def files(home: Path, eid: str) -> list[dict[str, Any]]:
         size = p.stat().st_size
         editable = p.name.endswith(EDITABLE) and size <= MAX_FILE and len(p.relative_to(root).parts) <= 3
         nb = p.suffix == ".ipynb" and len(p.relative_to(root).parts) <= 3  # opens on its own page (M9b)
-        out.append({"path": rel, "size": size, "editable": editable, "notebook": nb})
+        out.append(
+            {"path": rel, "size": size, "editable": editable, "notebook": nb, "renamable": _renamable(rel)}
+        )
     return out
+
+
+def check_inside(root: Path, p: Path, err: type[ExperimentError] | None = None) -> None:
+    """`p` is inside the experiment folder and isn't a link, nor under one (checked on every use)."""
+    e = err or ExperimentError
+    cur = p
+    while cur != root:
+        if cur.is_symlink():
+            raise e("That file is a link to somewhere else, so it isn't opened here.")
+        cur = cur.parent
+    if not p.resolve().is_relative_to(root.resolve()):
+        raise e("That path leaves the experiment folder.")
+
+
+def _keeps(rel: str) -> tuple[str, ...]:
+    """The suffixes a file may be renamed to: a notebook stays one; an editable file may become another
+    editable one; anything else keeps its own suffix."""
+    name = PurePosixPath(rel).name
+    if name.endswith(".ipynb"):
+        return (".ipynb",)
+    if name.endswith(EDITABLE):
+        return EDITABLE
+    return (PurePosixPath(rel).suffix or name,)  # no suffix: the name must stay as it is
+
+
+def _renamable(rel: str) -> bool:
+    if rel in FIXED:
+        return False
+    try:
+        safe_rel(rel, _keeps(rel))
+    except ExperimentError:
+        return False
+    return True
+
+
+def plan_rename(home: Path, eid: str, rel: str, name: str) -> tuple[Path, Path, str]:
+    """Where `rel` goes when it's renamed to `name` in the same folder: (from, to, the new path). Nothing
+    moves here; the caller renames last, after any other change it makes in the same transaction. The new
+    path equals `rel` when nothing changes (a case-only rename doesn't count as nothing)."""
+    root = folder(home, eid)
+    listed = {p.relative_to(root).as_posix(): p for p in _walk(root)}
+    if rel not in listed:
+        raise ExperimentError("That file doesn't exist.", 404)
+    if rel in FIXED:
+        raise ExperimentError(f"PaperPath uses {rel} by name, so it keeps it.", 409)
+    if not _renamable(rel):
+        raise ExperimentError("That file can't be renamed here.", 409)
+    name = name.strip()
+    if not name or "/" in name or "\\" in name:
+        raise ExperimentError("Give a new name (renaming doesn't move a file to another folder).")
+    keeps = _keeps(rel)
+    if keeps == (".ipynb",) and not name.endswith(".ipynb"):
+        name += ".ipynb"
+    parent = PurePosixPath(rel).parent
+    new = safe_rel(str(parent / name) if str(parent) != "." else name, keeps)
+    if len(keeps) == 1 and keeps[0] != ".ipynb" and PurePosixPath(new).suffix != PurePosixPath(rel).suffix:
+        raise ExperimentError(f"“{PurePosixPath(rel).name}” keeps its {keeps[0]} ending.")
+    if new in FIXED:
+        raise ExperimentError(f"PaperPath uses {new} by name: pick another.", 409)
+    src, dst = listed[rel], root / new
+    check_inside(root, src)
+    check_inside(root, dst)
+    if new == rel:
+        return src, dst, rel
+    if dst.exists() and not dst.samefile(src):  # samefile: a case-only rename on macOS
+        raise ExperimentError(f"“{new}” already exists.", 409)
+    return src, dst, new
+
+
+def apply_rename(src: Path, dst: Path) -> None:
+    """The rename itself (one `os.rename`, never copy then delete)."""
+    os.rename(src, dst)
 
 
 def read_file(home: Path, eid: str, rel: str) -> str:

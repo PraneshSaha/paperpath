@@ -27,6 +27,10 @@ export interface ExpFile {
   editable: boolean;
   /** an .ipynb: opens on its own page (docs/phases/M9b.md) */
   notebook: boolean;
+  /** can be renamed here (not requirements.txt or main.py, not too deep or oddly named) — §9b.11 */
+  renamable: boolean;
+  /** a notebook whose kernel hasn't ended: stop it before renaming */
+  kernel_live: boolean;
 }
 export interface ExpRun {
   id: string;
@@ -167,6 +171,8 @@ export const journal = {
   readFile: (id: string, path: string) => get<{ path: string; text: string }>(`/experiments/${enc(id)}/file${qs({ path })}`),
   writeFile: (id: string, path: string, text: string) => put<{ ok: boolean }>(`/experiments/${enc(id)}/file`, { path, text }),
   deleteFile: (id: string, path: string) => del(`/experiments/${enc(id)}/file${qs({ path })}`),
+  /** a new name in the same folder (a notebook keeps .ipynb); the new path back */
+  renameFile: (id: string, path: string, name: string) => post<{ path: string }>(`/experiments/${enc(id)}/file/rename`, { path, name }),
   /** the Run card's Change: this provider's machine for the next runs (null: Compute's defaults again) */
   setMachine: (id: string, provider: import("./runners").Provider, machine: import("./runners").Machine | null) =>
     put<{ machines: Experiment["machines"] }>(`/experiments/${enc(id)}/machine`, { provider, machine }),

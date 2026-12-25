@@ -98,6 +98,9 @@ export const notebooks = {
 
 export const nbKey = (eid: string, path: string) => ["notebook", eid, path] as const;
 
+/** A kernel in one of these states hasn't ended: its notebook can't be renamed or deleted. */
+export const KERNEL_LIVE = new Set(["starting", "idle", "busy", "unreachable"]);
+
 /** The notebook, refreshed when another tab (or, later, a kernel) changes it. */
 export function useNotebook(eid: string, path: string) {
   const qc = useQueryClient();

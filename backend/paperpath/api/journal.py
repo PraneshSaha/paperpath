@@ -115,6 +115,10 @@ async def get(eid: str, rt: RT) -> dict[str, Any]:
     async with rt.db.write() as c:
         e["nb_env"] = kernels.session_env(c, _home(rt), eid)  # the notebook kernel's own env (M9b-1b)
     e["files"] = svc.files(_home(rt), eid)
+    with rt.db.read() as c:
+        busy = kernels.live_notebooks(c, eid)
+    for f in e["files"]:
+        f["kernel_live"] = f["path"] in busy  # its kernel must stop before it's renamed
     return e
 
 
@@ -219,6 +223,32 @@ async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
         svc.get(c, _home(rt), eid)
         svc.write_file(_home(rt), eid, body.path, body.text)
     return {"ok": True}
+
+
+class RenameIn(BaseModel):
+    path: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/experiments/{eid}/file/rename")
+async def rename_file(eid: str, body: RenameIn, rt: RT) -> dict[str, Any]:
+    """Rename a file or a notebook in its folder (docs/phases/M9b.md §9b.11). A notebook: under its lock
+    (no cell write can race it) and in one write with its sessions (no kernel start can either)."""
+    home = _home(rt)
+    with _Err(), rt.db.read() as c:
+        svc.get(c, home, eid)
+    with _Err():
+        if body.path.endswith(".ipynb"):
+            async with nbs.lock(home, eid, body.path), rt.db.write() as c:
+                new = kernels.rename_notebook(c, home, eid, body.path, body.name)
+            if new != body.path:
+                rt.bus.publish("notebook.renamed", experiment_id=eid, path=body.path, to=new)
+        else:
+            src, dst, new = svc.plan_rename(home, eid, body.path, body.name)
+            if new != body.path:
+                svc.apply_rename(src, dst)
+    _changed(rt, eid)
+    return {"path": new}
 
 
 @router.delete("/experiments/{eid}/file")
@@ -342,11 +372,11 @@ async def kernel_op(eid: str, path: str, op: str, rt: RT) -> dict[str, Any]:
 async def delete_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
-    with rt.db.read() as c:
-        if kernels.live(c, eid, path):
-            raise HTTPException(409, "A kernel is running for this notebook: stop it first.")
     with _Err():
-        async with nbs.lock(_home(rt), eid, path):
+        # the check and the delete in one write: no kernel start in between
+        async with nbs.lock(_home(rt), eid, path), rt.db.write() as c:
+            if kernels.live(c, eid, path):
+                raise HTTPException(409, "A kernel is running for this notebook: stop it first.")
             nbs.delete(_home(rt), eid, path)
     _changed(rt, eid)
     return {"ok": True}

@@ -508,6 +508,32 @@ def live(c: sqlite3.Connection, eid: str, notebook: str) -> dict[str, Any] | Non
     return _row(r) if r else None
 
 
+def live_notebooks(c: sqlite3.Connection, eid: str) -> set[str]:
+    """The experiment's notebooks with a session that hasn't ended (they can't be renamed or deleted)."""
+    rows = c.execute(
+        "SELECT notebook FROM notebook_sessions WHERE experiment_id = ? AND status != 'ended'", (eid,)
+    )
+    return {r[0] for r in rows}
+
+
+def rename_notebook(c: sqlite3.Connection, home: Path, eid: str, old: str, name: str) -> str:
+    """Rename a notebook inside the caller's write transaction (docs/phases/M9b.md §9b.11): refused while a
+    session on it hasn't ended; its sessions follow it; the file moves last, so a failure rolls the rows
+    back. A kernel start checks the file inside its own write, so the two can't interleave."""
+    if live(c, eid, old):
+        raise KernelError("A kernel is running for this notebook: stop it first.", 409)
+    src, dst, new = ex.plan_rename(home, eid, old, name)
+    if new == old:
+        return old
+    nbs.path(home, eid, new)  # the notebook rules (suffix, links) on the new name too
+    c.execute(
+        "UPDATE notebook_sessions SET notebook = ? WHERE experiment_id = ? AND notebook = ?", (new, eid, old)
+    )
+    ex.apply_rename(src, dst)
+    nbs.moved(home, eid, old, new)
+    return new
+
+
 def latest(c: sqlite3.Connection, eid: str, notebook: str) -> dict[str, Any] | None:
     r = c.execute(
         f"SELECT {_COLS} FROM notebook_sessions WHERE experiment_id = ? AND notebook = ? "
@@ -661,10 +687,10 @@ class Kernels:
         deadline_minutes}), held against the monthly cap in the insert, as a paid run's is."""
         home = self.home
         nbs.path(home, eid, notebook)  # inside the folder, not a link
-        if not (ex.folder(home, eid) / notebook).is_file():
-            raise KernelError("That notebook doesn't exist.", 404)
         async with self.rt.db.write() as c:
             ex.get(c, home, eid)
+            if not (ex.folder(home, eid) / notebook).is_file():  # inside the write: a rename can't interleave
+                raise KernelError("That notebook doesn't exist.", 404)
             runner = remote_runs.runner_row(c, runner_id)
             kind = runner["kind"]
             if runner["is_archived"]:
@@ -1257,7 +1283,12 @@ class Kernels:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("notebook kernel %s: follower failed", sid)
+            with self.rt.db.read() as c:
+                s_now = session(c, sid)
+            if s_now is None or s_now["status"] == "ended":  # e.g. its notebook was renamed after the stop
+                log.info("notebook kernel %s: follower stopped after the session ended", sid, exc_info=True)
+            else:
+                log.exception("notebook kernel %s: follower failed", sid)
 
     async def _nap(self, sid: str, delay: float) -> None:
         """The follower's wait between polls, cut short when cells are sent (`_poke`)."""

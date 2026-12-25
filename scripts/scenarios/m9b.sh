@@ -10,7 +10,9 @@
 # M9b-3 (section Q): a kernel in a Modal sandbox against FakeModal (the real bridge and supervisor; output only
 # through commits of its sessions Volume): the paid drawer's session mode with the output-lag line, start, run,
 # Pull outputs, Stop, the journal.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W H P Q
+# Section N (§9b.11): name a notebook on create, rename from the Files list and from its page, the history
+# follows, another client's rename is followed, a live kernel blocks it. Runs after J and W.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W N H P Q
 # The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
 # started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
 # PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}; Q with
@@ -54,9 +56,13 @@ S)
   shcheck S1 "setup: an experiment" $([ -n "$E" ] && echo 1 || echo 0) "E=$E"
   ;;
 
-F)  # + Notebook in the Files card opens the new notebook on its own page
+F)  # + Notebook in the Files card asks for a name, then opens the new notebook on its own page
   E=$(EXP); go /journal/$E; sleep 2
-  click '[data-testid=new-notebook]'; sleep 2
+  click '[data-testid=new-notebook]'; sleep 0.8
+  check F0 "+ Notebook opens a name box (focused, says .ipynb is added)" '
+    const i=await waitFor(()=>q("[data-testid=experiment-files] [data-testid=name-input]")); const hint=norm(i?.parentElement?.innerText);
+    return [!!i && document.activeElement===i && /ipynb is added/.test(hint), hint];'
+  fill '[data-testid=name-input]' "untitled"; $AB press Enter >/dev/null 2>&1; sleep 2
   check F1 "+ Notebook makes untitled.ipynb and opens its page with one code cell" '
     await waitFor(()=>cells().length);
     return [/\/journal\/exp-[0-9a-f]+\/nb\?path=untitled\.ipynb/.test(location.pathname+location.search) && types()==="code" && /untitled\.ipynb/.test(txt("h1")), location.pathname+location.search+" · "+types()];'
@@ -470,6 +476,75 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
   shot Q-drawer-390
   $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
   shcheck Q10 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
+  ;;
+
+N)  # §9b.11: rename notebooks and files
+  E=$(EXP); go /journal/$E; sleep 2
+  check N1 "every listed file but main.py and requirements.txt has a rename pencil" '
+    const has=(p)=>!!q(`[aria-label="Rename ${p}"]`);
+    return [has("run.ipynb") && has("untitled.ipynb") && !has("main.py") && !has("requirements.txt"), qa("[data-testid=rename]").map(b=>b.getAttribute("aria-label")).join(", ")];'
+  $AB hover '[data-testid=experiment-files] li:has([aria-label="Rename run.ipynb"])' >/dev/null 2>&1
+  click '[aria-label="Rename run.ipynb"]'; sleep 0.6
+  check N2 "the pencil opens a box with the name before .ipynb selected" '
+    const i=await waitFor(()=>q("[data-testid=experiment-files] [data-testid=name-input]"));
+    return [!!i && i.value==="run.ipynb" && i.selectionStart===0 && i.selectionEnd===3, (i?.value)+" sel "+i?.selectionStart+"-"+i?.selectionEnd];'
+  fill '[data-testid=name-input]' "trial"; $AB press Enter >/dev/null 2>&1; sleep 1.5
+  check N3 "Enter renames it: the list shows trial.ipynb and a toast says its history moved" '
+    await waitFor(()=>q("[aria-label=\"Rename trial.ipynb\"]")); const names=qa("[data-testid=nb-link]").map(a=>norm(a.innerText));
+    return [names.some(n=>/^trial\.ipynb/.test(n)) && !names.some(n=>/^run\.ipynb/.test(n)) && /moved with it/.test(toastTxt()), names.join(", ")+" · "+toastTxt().slice(0,80)];'
+  shcheck N4 "on disk: trial.ipynb, no run.ipynb" $([ -f "$HOMEDIR/experiments/$E/trial.ipynb" ] && [ ! -e "$HOMEDIR/experiments/$E/run.ipynb" ] && echo 1 || echo 0) "files"
+  go /journal/$E; sleep 2
+  check N5 "the journal's notebook sessions (from J) now link to trial.ipynb" '
+    await waitFor(()=>qa("[data-testid=entry-session]").length>=2);
+    const hs=qa("[data-testid=entry-session] a").map(a=>a.getAttribute("href")||"").filter(h=>/nb\?path=/.test(h));
+    return [hs.length>=2 && hs.every(h=>/path=trial\.ipynb/.test(h)), hs.join(" ")];'
+  $AB hover '[data-testid=experiment-files] li:has([aria-label="Rename trial.ipynb"])' >/dev/null 2>&1
+  click '[aria-label="Rename trial.ipynb"]'; sleep 0.5
+  fill '[data-testid=name-input]' "untitled"; $AB press Enter >/dev/null 2>&1; sleep 1.2
+  check N6 "a name that exists is refused under the box, which stays open; nothing moves" '
+    const a=await waitFor(()=>q("[data-testid=experiment-files] [role=alert]"));
+    return [/already exists/.test(norm(a?.innerText)) && !!q("[data-testid=experiment-files] [data-testid=name-input]"), norm(a?.innerText)];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.6
+  check N7 "Esc closes the box and keeps the old name" '
+    return [!q("[data-testid=experiment-files] [data-testid=name-input]") && !!q("[aria-label=\"Rename trial.ipynb\"]"), "closed"];'
+  shot N-files-1280
+  go "/journal/$E/nb?path=untitled.ipynb"; sleep 2.5
+  click '[aria-label="Rename notebook"]'; sleep 0.5
+  fill '[data-testid=name-input]' "explore"; $AB press Enter >/dev/null 2>&1; sleep 1.5
+  check N8 "on the notebook page, the title pencil renames it: the URL and title follow, the cells stay" '
+    await waitFor(()=>/path=explore\.ipynb/.test(location.search));
+    return [/path=explore\.ipynb/.test(location.search) && txt("h1")==="explore.ipynb" && cells().length>=1 && status()==="saved", location.search+" · "+txt("h1")+" · "+cells().length];'
+  apiSh POST /experiments/$E/file/rename '{"path":"explore.ipynb","name":"explore-2"}' >/dev/null; sleep 2
+  check N9 "renamed elsewhere (another tab, by the API) while open: the page follows and says so" '
+    await waitFor(()=>/path=explore-2\.ipynb/.test(location.search));
+    return [/path=explore-2\.ipynb/.test(location.search) && txt("h1")==="explore-2.ipynb" && /renamed to explore-2/.test(toastTxt()), location.search+" · "+toastTxt().slice(0,60)];'
+  click '[data-testid=nb-add-code]'; sleep 1.2
+  js 'return typeIn("# typed after the rename\n");' >/dev/null; sleep 2
+  check N10 "typing after the rename saves to the new name" '
+    await saved(); return [status()==="saved", status()];'
+  shcheck N11 "the edit is in explore-2.ipynb on disk; explore.ipynb is gone" \
+    $( [ ! -e "$HOMEDIR/experiments/$E/explore.ipynb" ] && nbjson "$HOMEDIR/experiments/$E/explore-2.ipynb" "1 if 'typed after the rename' in ''.join(''.join(c['source']) for c in nb['cells']) else 0" || echo 0) "disk"
+  apiSh POST "/experiments/$E/notebook/kernel?path=trial.ipynb" '{"runner_id":"local"}' >/dev/null
+  go "/journal/$E/nb?path=trial.ipynb"; sleep 1
+  waitJs 60 'q("[data-testid=kernel]")?.dataset.status==="idle"'
+  check N12 "a live kernel: the title pencil is off with the reason, and a line says to stop it first" '
+    const b=q("[aria-label=\"Rename notebook\"]");
+    return [!!b && b.disabled && /Stop the kernel first/.test(b.title) && !!q("[data-testid=nb-rename-locked]"), kst()+" disabled="+b?.disabled];'
+  go /journal/$E; sleep 2
+  check N13 "and in the Files list its pencil is off too" '
+    const b=await waitFor(()=>q("[aria-label=\"Rename trial.ipynb\"]")); return [!!b && b.disabled && /Stop its kernel/.test(b.title), "disabled="+b?.disabled];'
+  R=$(apiSh POST /experiments/$E/file/rename '{"path":"trial.ipynb","name":"other"}')
+  shcheck N14 "the server refuses it as well (409, stop it first)" $(echo "$R" | grep -q "stop it first" && echo 1 || echo 0) "$R"
+  apiSh POST "/experiments/$E/notebook/kernel/stop?path=trial.ipynb" '{}' >/dev/null; sleep 3
+  check N15 "once stopped, the pencil is back" '
+    const b=await waitFor(()=>{const x=q("[aria-label=\"Rename trial.ipynb\"]"); return x&&!x.disabled?x:null;},15000); return [!!b, "enabled="+!!b];'
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  check N16 "390 px: the Files list with its pencils fits, no sideways scroll (touch screens show them always: hover:none)" '
+    const b=q("[aria-label=\"Rename trial.ipynb\"]"); const op=b?getComputedStyle(b).opacity:"none";
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!b, "opacity "+op+" · "+document.documentElement.scrollWidth];'
+  shot N-files-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  shcheck N17 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   ;;
 
 W)  # layout with the toolbar at 390 px

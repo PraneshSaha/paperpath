@@ -46,6 +46,7 @@ export const EVENT_TYPES = [
   "discussion.error",
   "notebook.changed",
   "notebook.kernel",
+  "notebook.renamed",
   "volumes.changed",
   "overflow",
 ] as const;

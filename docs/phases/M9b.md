@@ -610,6 +610,18 @@ experiment file. Mock X9HJn8dNbnyET8Urtgoo2p approved.
   refusal, SKIP_DIRS, suffix rules. Scenario in `m9b.sh` (or `m9a.sh`): create a named notebook, rename it
   from the list and from its page, the history still shows, a live kernel blocks it.
 
+**Status (2026-12-25): built.** `POST /experiments/{eid}/file/rename {path, name}` (the folder stays fixed,
+so `name` is the new last part; the review's simplification). `experiments.plan_rename` validates (listed,
+not `FIXED` = requirements.txt / main.py, `safe_rel` on the new name, suffix rule, `check_inside` shared with
+`notebooks.path`, collision unless `samefile` for a case-only rename) and `apply_rename` moves last; a
+notebook goes through `kernels.rename_notebook` under its lock in one `db.write()` (live check, session
+rows, move, `nbs.moved`). Kernel start and notebook delete check inside their write. SSE
+`notebook.renamed {path, to}`; the listing adds `renamable` and `kernel_live`. Screen: `NameInput` /
+`RenameButton` (components/ui/inline-name.tsx) in the Files list, the notebook title and both + boxes.
+Tests: unit `test_rename_files.py`, integration `test_rename_api.py`, vitest `inline-name.test.tsx`,
+m9b.sh F0 and section N (58/58 with S F E M O X L K R I A D J W N). The "another tab" check (N9) renames
+through the API while the page is open, which is the same SSE path a second tab uses.
+
 ## §R Review log
 Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags

@@ -16,12 +16,13 @@ import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Card } from "../../components/ui/card";
 import { ErrorText, Field } from "../../components/ui/field";
+import { NameInput, RenameButton } from "../../components/ui/inline-name";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
-import { notebooks } from "../../lib/notebooks";
-import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type ContinueFrom, type Experiment, type ExperimentStatus } from "../../lib/journal";
+import { KERNEL_LIVE, notebooks } from "../../lib/notebooks";
+import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type ContinueFrom, type ExpFile, type Experiment, type ExperimentStatus } from "../../lib/journal";
 import { ExperimentVolumes, RunVolumes } from "../../components/volumes/ExperimentVolumes";
 import { shortTitle } from "../../lib/onward";
 import { isPaid, machineSummary, money, PROVIDER_NAME, runnerLabel, useRunners, type Machine, type Provider, type RunnerKind } from "../../lib/runners";
@@ -188,15 +189,35 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
 
 function Files({ e }: { e: Experiment }) {
   const qc = useQueryClient();
+  const toast = useToast((s) => s.show);
+  const navigate = useNavigate();
   const editable = e.files.filter((f) => f.editable);
-  const [file, setFile] = useState(editable.find((f) => f.path === "main.py")?.path ?? editable[0]?.path ?? "");
-  const [adding, setAdding] = useState(false);
-  const [name, setName] = useState("");
+  const firstFile = () => editable.find((f) => f.path === "main.py")?.path ?? editable[0]?.path ?? "";
+  const [file, setFile] = useState(firstFile);
+  const [adding, setAdding] = useState<null | "file" | "notebook">(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const body = useQuery({ queryKey: ["journal", "file", e.id, file], queryFn: () => journal.readFile(e.id, file), enabled: Boolean(file), staleTime: Infinity });
   const [text, setText] = useState<string | null>(null);
   const [saved, setSaved] = useState<"saved" | "saving" | "error" | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const pending = useRef<{ path: string; text: string } | null>(null); // typed, its save not sent yet
+  const inflight = useRef<Promise<unknown>>(Promise.resolve()); // saves go one at a time, in order
   useEffect(() => setText(null), [file]);
+  // a file that left the folder (renamed here or in another tab, removed) isn't kept open
+  const paths = editable.map((f) => f.path).join("\n");
+  useEffect(() => {
+    if (file && !paths.split("\n").includes(file)) setFile(firstFile());
+  }, [paths]);
+  // which notebooks have a live kernel: the listing, then kernel events as they come
+  const [liveNow, setLiveNow] = useState<Record<string, boolean>>({});
+  useEffect(() => setLiveNow({}), [e.files]);
+  useSSE(
+    (ev) => {
+      const k = ev as { experiment_id?: string; path?: string; kernel?: { status?: string } | null };
+      if (k.experiment_id === e.id && k.path) setLiveNow((m) => ({ ...m, [k.path as string]: KERNEL_LIVE.has(k.kernel?.status ?? "") }));
+    },
+    ["notebook.kernel"],
+  );
   const write = useMutation({
     mutationFn: (v: { path: string; text: string }) => journal.writeFile(e.id, v.path, v.text),
     onMutate: () => setSaved("saving"),
@@ -207,32 +228,64 @@ function Files({ e }: { e: Experiment }) {
     },
     onError: () => setSaved("error"),
   });
-  const create = useMutation({
-    mutationFn: (path: string) => journal.writeFile(e.id, path, ""),
-    onSuccess: (_r, path) => {
-      setAdding(false);
-      setName("");
-      setFile(path);
-      void qc.invalidateQueries({ queryKey: ["journal", "experiment", e.id] });
-    },
-  });
+  const send = (v: { path: string; text: string }) => (inflight.current = inflight.current.then(() => write.mutateAsync(v)).catch(() => undefined));
+  /** Send what's typed now and wait for every save: before a rename, so nothing lands on the old name. */
+  const settle = () => {
+    window.clearTimeout(timer.current);
+    const p = pending.current;
+    pending.current = null;
+    if (p) void send(p);
+    return inflight.current;
+  };
   const onChange = (v: string) => {
     setText(v);
+    pending.current = { path: file, text: v };
     window.clearTimeout(timer.current);
-    const path = file;
-    timer.current = window.setTimeout(() => write.mutate({ path, text: v }), 600);
+    timer.current = window.setTimeout(() => void settle(), 600);
+  };
+  const refresh = () => qc.invalidateQueries({ queryKey: ["journal", "experiment", e.id] });
+  const exists = (path: string) => {
+    if (e.files.some((f) => f.path === path)) throw new Error(`“${path}” already exists.`);
+  };
+  const createFile = async (name: string) => {
+    exists(name);
+    await journal.writeFile(e.id, name, "");
+    await refresh();
+    setAdding(null);
+    setFile(name);
+  };
+  const createNotebook = async (name: string) => {
+    const r = await notebooks.create(e.id, name);
+    void refresh();
+    void navigate({ to: "/journal/$expId/nb", params: { expId: e.id }, search: { path: r.path } });
+  };
+  const rename = async (from: string, name: string) => {
+    await settle();
+    const r = await journal.renameFile(e.id, from, name);
+    if (from === file) {
+      const cached = qc.getQueryData<{ path: string; text: string }>(["journal", "file", e.id, from]);
+      if (cached) qc.setQueryData(["journal", "file", e.id, r.path], { ...cached, path: r.path });
+      setFile(r.path);
+    }
+    qc.removeQueries({ queryKey: ["journal", "file", e.id, from], exact: true });
+    await refresh();
+    setRenaming(null);
+    toast(r.path.endsWith(".ipynb") ? `Renamed to ${r.path}. Its past sessions and journal entries moved with it.` : `Renamed to ${r.path}`);
   };
   const shown = text ?? body.data?.text ?? "";
   const notebooksList = e.files.filter((f) => f.notebook);
   const others = e.files.filter((f) => !f.editable && !f.notebook);
-  const navigate = useNavigate();
-  const newNb = useMutation({
-    mutationFn: () => notebooks.create(e.id),
-    onSuccess: (r) => {
-      void qc.invalidateQueries({ queryKey: ["journal", "experiment", e.id] });
-      void navigate({ to: "/journal/$expId/nb", params: { expId: e.id }, search: { path: r.path } });
-    },
-  });
+  const row = "group flex min-h-[32px] items-center gap-1 border-b border-line font-mono text-[12.5px] last:border-b-0";
+  const renameBox = (f: ExpFile) => (
+    <li key={f.path} className="border-b border-line bg-surface p-1 last:border-b-0">
+      <NameInput value={f.path.split("/").pop()} label={`New name for ${f.path}`} verb="rename" note={f.notebook ? ".ipynb is added" : undefined} onSave={(n) => rename(f.path, n)} onCancel={() => setRenaming(null)} />
+    </li>
+  );
+  const pencil = (f: ExpFile) => {
+    if (!f.renamable) return null;
+    const live = liveNow[f.path] ?? f.kernel_live;
+    return <RenameButton label={`Rename ${f.path}`} onClick={() => (setAdding(null), setRenaming(f.path))} disabled={live} reason="Stop its kernel first" />;
+  };
   return (
     <Card className="min-w-0" data-testid="experiment-files">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -241,51 +294,62 @@ function Files({ e }: { e: Experiment }) {
           {e.folder.replace(/^.*\/\.paperpath\//, "~/.paperpath/")}/
         </span>
       </div>
-      <div className="grid gap-2.5 sm:grid-cols-[180px_minmax(0,1fr)]">
+      <div className="grid gap-2.5 sm:grid-cols-[220px_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-1.5">
           <ul aria-label="Files" className="m-0 flex list-none flex-col overflow-hidden rounded-[var(--radius-control)] border border-line p-0">
-            {editable.map((f) => (
-              <li key={f.path}>
-                <button
-                  type="button"
-                  className={cn("block w-full truncate border-b border-line px-2.5 py-1.5 text-left font-mono text-[12.5px] last:border-b-0", f.path === file ? "bg-accent-weak text-accent" : "bg-surface hover:bg-surface-2")}
-                  onClick={() => setFile(f.path)}
-                  aria-current={f.path === file ? "true" : undefined}
-                >
-                  {f.path}
-                </button>
-              </li>
-            ))}
-            {notebooksList.map((f) => (
-              <li key={f.path}>
-                <Link
-                  to="/journal/$expId/nb"
-                  params={{ expId: e.id }}
-                  search={{ path: f.path }}
-                  className="block truncate border-b border-line bg-surface px-2.5 py-1.5 font-mono text-[12.5px] hover:bg-surface-2 last:border-b-0"
-                  data-testid="nb-link"
-                >
-                  {f.path} <span className="font-sans text-[11px] text-muted">notebook ↗</span>
-                </Link>
-              </li>
-            ))}
-            {others.map((f) => (
-              <li key={f.path} className="truncate border-b border-line px-2.5 py-1.5 font-mono text-[12.5px] text-muted last:border-b-0" title="Not opened here (binary, large or not a text type)">
-                {f.path}
-              </li>
-            ))}
+            {editable.map((f) =>
+              renaming === f.path ? (
+                renameBox(f)
+              ) : (
+                <li key={f.path} className={cn(row, f.path === file ? "bg-accent-weak text-accent" : "bg-surface hover:bg-surface-2")}>
+                  <button type="button" className="min-w-0 flex-1 truncate py-1.5 pl-2.5 text-left" onClick={() => setFile(f.path)} aria-current={f.path === file ? "true" : undefined}>
+                    {f.path}
+                  </button>
+                  {pencil(f)}
+                </li>
+              ),
+            )}
+            {notebooksList.map((f) =>
+              renaming === f.path ? (
+                renameBox(f)
+              ) : (
+                <li key={f.path} className={cn(row, "bg-surface hover:bg-surface-2")}>
+                  <Link to="/journal/$expId/nb" params={{ expId: e.id }} search={{ path: f.path }} className="min-w-0 flex-1 truncate py-1.5 pl-2.5" data-testid="nb-link">
+                    {f.path} <span className="font-sans text-[11px] text-muted">notebook ↗</span>
+                  </Link>
+                  {pencil(f)}
+                </li>
+              ),
+            )}
+            {others.map((f) =>
+              renaming === f.path ? (
+                renameBox(f)
+              ) : (
+                <li key={f.path} className={cn(row, "text-muted")}>
+                  <span className="min-w-0 flex-1 truncate py-1.5 pl-2.5" title="Not opened here (binary, large or not a text type)">
+                    {f.path}
+                  </span>
+                  {pencil(f)}
+                </li>
+              ),
+            )}
           </ul>
           {adding ? (
-            <form className="flex flex-col gap-1" onSubmit={(x) => (x.preventDefault(), name.trim() && create.mutate(name.trim()))}>
-              <input aria-label="New file name" value={name} onChange={(x) => setName(x.target.value)} placeholder="utils.py" autoFocus />
-              <ErrorText error={create.error} />
-            </form>
+            <NameInput
+              key={adding}
+              label={adding === "notebook" ? "New notebook name" : "New file name"}
+              verb="create"
+              placeholder={adding === "notebook" ? "explore-data" : "utils.py"}
+              note={adding === "notebook" ? ".ipynb is added" : undefined}
+              onSave={adding === "notebook" ? createNotebook : createFile}
+              onCancel={() => setAdding(null)}
+            />
           ) : (
             <div className="flex flex-wrap gap-1">
-              <Button size="sm" variant="ghost" onClick={() => setAdding(true)}>
+              <Button size="sm" variant="ghost" onClick={() => (setRenaming(null), setAdding("file"))} data-testid="new-file">
                 + New file
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => newNb.mutate()} disabled={newNb.isPending} data-testid="new-notebook">
+              <Button size="sm" variant="ghost" onClick={() => (setRenaming(null), setAdding("notebook"))} data-testid="new-notebook">
                 + Notebook
               </Button>
             </div>
