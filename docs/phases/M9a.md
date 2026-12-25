@@ -423,6 +423,47 @@ multi-GPU Modal runs.
     - Fake RunPod requires exactly one of gpu/cpu, a power-of-two vCPU count, and gains `/catalog/cpus`.
     - Test: experiments whose runner is the default RunPod still demand confirmation.
 
+## 9.11 The experiment workspace: every file full screen, a Colab-style file pane (2026-12-25)
+The user: notebooks open full screen but other files open in the experiment page's small editor; make it
+one full-screen view for every file, with a side pane listing all files, including attached volumes and
+sub-folders, collapsed, with copy-path. Mock NeR4RsjE4TbDsWehSpvJH3 approved.
+- **One route** `/journal/$expId/files?path=` (`path` = an experiment-relative path, or `vol:<name>/<rel>`
+  for a volume file). It replaces `/journal/$expId/nb` outright (no redirect); every link to a notebook
+  (Experiment.tsx, Entry.tsx, Runs.tsx, router) moves to it. The notebook editor's body becomes a component
+  rendered inside the workspace; its kernel bar, cells, rename and `notebook.renamed` handling stay as built.
+- **Layout.** Top bar: pane toggle (also ⌘B / Ctrl+B), "← experiment title", the open file's name, its
+  save state; the experiment's Run button where it is today. Pane (280 px; at ≤ 760 px a drawer that closes
+  on pick), then the file. The pane's open/closed state and which folders are open are kept per experiment
+  in localStorage (a convenience; the page works without it).
+- **The tree API.** `GET /experiments/{eid}/tree?dir=` lists one folder (lazy, on expand): entries
+  `{name, kind: dir|text|notebook|image|other, size, editable, read_only, renamable}`, folders first, at most
+  200 entries plus `more: n`. Unlike the editable list it includes `runs/`, `outputs/`, `sessions/`
+  (read-only), still skips dot-files, `__pycache__` and symlinks. `GET /volumes/{vid}/tree?dir=` lists the
+  latest version from its manifest (no disk walk), same shape, all read-only. Both return the folder's full
+  path on this Mac for "Copy full path".
+- **Opening.** Text (any UTF-8 file ≤ the editor cap): editable files in the editor as today; run-written
+  and volume files read-only (`GET /experiments/{eid}/file` widened to read any listed text file; new
+  `GET /volumes/{vid}/file?path=` for a version's text file, checked against the manifest). Images (png,
+  jpg, gif, webp): a preview served with the right type and `nosniff` (SVG shown as text, never as an
+  image). Anything else: a card with size, "In code" and "On this Mac" paths, Copy, Show in Finder.
+  A banner on read-only files says why (written by runs / a saved version of a volume).
+- **The pane.** Sections Experiment (marked as the working folder) and Volumes (each attached volume with
+  rw/ro and its latest version; + Attach a volume… opens the existing attach control). + File and
+  + Notebook at the top. Each row: click opens a file or toggles a folder; ⋯ (and right-click) menu: Copy
+  path for code, Copy full path on this Mac, Open, Rename (the M9b §9b.11 rules), Add files… (volume rows;
+  the M9c §c.12 drawer), Show in Finder (the shared `desktop` helper). "Copy path for code": an
+  experiment-relative path (the kernel's and run's working folder on every machine), or
+  `os.environ["PP_VOL_<NAME>"] + "/<rel>"` for volume files. The tree refreshes on `journal.changed`,
+  `volumes.changed`, `notebook.renamed`.
+- **The experiment page.** The Files card keeps its list (top level) with "Open files"; clicking any row
+  opens the workspace. The embedded editor leaves the page; its autosave, rename and new-file code move
+  into the workspace (one copy of each).
+- **Tests.** Unit: the tree listing (caps, kinds, read-only/renamable flags, skips, symlink and `..`
+  refusal, volume tree from the manifest), the widened file read, the volume file read, image serving
+  headers. Frontend: copy-path strings, tree expand state. Headed (m9a.sh or m9b.sh): open a script, a
+  notebook, a run log, a volume CSV, an image, a binary; copy paths; rename from the pane; pane at 390 and
+  1280 px; the old `/nb` links gone.
+
 ## §R Review log
 **2026-12-18, Fable** (read-only, against the code). 39 findings; all taken:
 - Blockers: Modal files vanish when the main process exits → run dir on a Volume (1); push can't follow a
@@ -445,3 +486,33 @@ multi-GPU Modal runs.
 - Scope: split into M9a-1/2/3 (34); cut `spend_caps`, multi-GPU on Modal, whole-journal export, the pass-4
   entry, RunPod for experiments (35).
 - Nits: line numbers (36); env hash (37); redaction test (38); stale comments and copy (39).
+
+Fable, 2026-12-25, §9.11 (workspace), read-only. 13 findings; 1–12 taken, 13 partly:
+1. Only a local kernel's cwd is the live experiment folder; SSH/RunPod/Modal kernels run in `work/` (a
+   `_walk` snapshot) and runs in `~/.paperpath/runs/<rid>` → "Copy path for code" gives the relative path
+   only for files in the snapshot (what `_walk` sends); for `runs/`, `outputs/`, `sessions/`, dot-files and
+   oversize notebooks it gives the full path labelled "this Mac only".
+2. Modal kernels get no volumes; a kernel sees the version attached at its start → `env_name` comes from
+   the server row, never rebuilt in the frontend; the pane says which version it shows ("latest vN; a
+   running kernel keeps the version it started with"); the volume copy-path notes Modal isn't attached.
+3. `<img src>` can't send the launch-token header → images are fetched with the header into a blob URL
+   (as `download()` does); no query-token route; an image size cap.
+4. `read_file` follows symlinks → one validator for tree, read and image: no `..`, no dot parts, no
+   `__pycache__` in any part, `check_inside`, a regular file by `lstat`; `safe_rel` stays for writes only.
+5. Binary decoded as text → strict UTF-8 plus a NUL check; failure → 415 → the "other" card; tree `kind`
+   by suffix.
+6. Switching files inside one route loses notebook/editor state → `key={path}` on the bodies and a flush
+   on unmount (notebook and text editor); the text editor refetches instead of `staleTime: Infinity`.
+7. Run doesn't wait for saves → the workspace keeps RunCard's Run (command, machine, cost, Continue from)
+   on the experiment page; the workspace bar's "Run…" goes there after `settle()`.
+8. Volume tree cost → a per-folder index cached by `(vid, n)`; reads carry `n`; the experiment tree uses
+   `os.scandir` on one folder.
+9. `more: n` gets an `offset` ("Show more").
+10. Route: `{path}` or `{vol: <id>, path}`, the 200-char cap raised for paths; no path → main.py (as
+    `firstFile`).
+11. Everything tied to `/nb` and the embedded editor moves: the links (router, Entry, Runs, Experiment,
+    Notebook `moveTo`), scenario scripts m5/m9a/m9b and `frontend/e2e/zzz-impl.spec.ts`, the dropped-reqs
+    callout, the requirements invalidate, the rename cache move, `kernel_live` (added to the tree rows).
+12. "A run log" isn't in the experiment folder → the headed test opens a run output file.
+13. Overbuilt: stored folder-open state dropped. Kept, as the approved mock shows them: right-click, ⌘B,
+    "+ Attach a volume…" (it opens the existing attach control, one shared component).
