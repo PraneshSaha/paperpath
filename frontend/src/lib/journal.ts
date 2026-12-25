@@ -25,7 +25,7 @@ export interface ExpFile {
   path: string;
   size: number;
   editable: boolean;
-  /** an .ipynb: opens on its own page (docs/phases/M9b.md) */
+  /** an .ipynb: opens in the notebook editor (docs/phases/M9b.md, the workspace M9a §9.11) */
   notebook: boolean;
   /** can be renamed here (not requirements.txt or main.py, not too deep or oddly named) — §9b.11 */
   renamable: boolean;

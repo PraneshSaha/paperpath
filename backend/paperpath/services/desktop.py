@@ -51,16 +51,17 @@ def available() -> bool:
 
 
 def open_in_finder(path: Path) -> None:
-    """Show a folder in Finder."""
-    if not path.is_dir():
-        raise DesktopError("The folder is missing.", 404)
+    """Show a folder in Finder, or a file selected in its folder. Callers check the path first (no links)."""
+    is_dir = path.is_dir() and not path.is_symlink()
+    if not is_dir and not (path.is_file() and not path.is_symlink()):
+        raise DesktopError("That isn't there any more.", 404)
     if fake := _fake("PAPERPATH_FAKE_OPEN"):
         with open(fake, "a") as f:
             f.write(f"{path}\n")
         return
     if sys.platform != "darwin":
         raise DesktopError(f"Open it yourself: {path}", 409)
-    subprocess.Popen(["open", str(path)])
+    subprocess.Popen(["open", str(path)] if is_dir else ["open", "-R", "--", str(path)])
 
 
 async def pick(kind: str, gone: Callable[[], Awaitable[bool]]) -> list[str]:

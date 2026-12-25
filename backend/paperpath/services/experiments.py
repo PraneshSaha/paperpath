@@ -15,6 +15,7 @@ import shlex
 import shutil
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -379,7 +380,7 @@ def files(home: Path, eid: str) -> list[dict[str, Any]]:
     return out
 
 
-def check_inside(root: Path, p: Path, err: type[ExperimentError] | None = None) -> None:
+def check_inside(root: Path, p: Path, err: Callable[..., Exception] | None = None) -> None:
     """`p` is inside the experiment folder and isn't a link, nor under one (checked on every use)."""
     e = err or ExperimentError
     cur = p
@@ -449,15 +450,6 @@ def plan_rename(home: Path, eid: str, rel: str, name: str) -> tuple[Path, Path, 
 def apply_rename(src: Path, dst: Path) -> None:
     """The rename itself (one `os.rename`, never copy then delete)."""
     os.rename(src, dst)
-
-
-def read_file(home: Path, eid: str, rel: str) -> str:
-    p = folder(home, eid) / safe_rel(rel)
-    if not p.is_file():
-        raise ExperimentError("That file doesn't exist.", 404)
-    if p.stat().st_size > MAX_FILE:
-        raise ExperimentError("Files over 1 MB aren't opened here.", 413)
-    return p.read_text(encoding="utf-8", errors="replace")
 
 
 def write_file(home: Path, eid: str, rel: str, text: str) -> None:

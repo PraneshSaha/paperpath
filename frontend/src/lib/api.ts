@@ -95,20 +95,23 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
   return body as T;
 }
 
+/** The error a non-JSON-expecting request failed with (the server's message when it sent one). */
+async function failure(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  let body: unknown = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* plain text */
+  }
+  return new ApiError(res.status, messageFrom(res.status, body), body);
+}
+
 /** Save a file the server sends (a plain <a href download> can't carry the token, so it would get a 403).
  * The name comes from the server's Content-Disposition, else `fallback`. */
 export async function download(path: string, fallback: string): Promise<string> {
   const res = await request(path);
-  if (!res.ok) {
-    const text = await res.text();
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      /* plain text */
-    }
-    throw new ApiError(res.status, messageFrom(res.status, body), body);
-  }
+  if (!res.ok) throw await failure(res);
   const name = fileName(res.headers.get("content-disposition")) ?? fallback;
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
@@ -119,6 +122,13 @@ export async function download(path: string, fallback: string): Promise<string> 
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   return name;
+}
+
+/** Bytes the server sends, as a Blob (an <img src> can't carry the token header: show it from a blob URL). */
+export async function blob(path: string): Promise<Blob> {
+  const res = await request(path);
+  if (!res.ok) throw await failure(res);
+  return res.blob();
 }
 
 export function fileName(disposition: string | null): string | null {

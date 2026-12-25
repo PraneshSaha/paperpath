@@ -97,11 +97,15 @@ const experimentPage = createRoute({
   component: lazyRouteComponent(() => import("./routes/journal/Experiment"), "ExperimentPage"),
 });
 
-const notebookPage = createRoute({
+// The experiment workspace (M9a §9.11): any file full screen; `vol` = a volume's id when the file is in one
+const workspacePage = createRoute({
   getParentRoute: () => root,
-  path: "/journal/$expId/nb",
-  validateSearch: (s: Record<string, unknown>): { path?: string } => (typeof s.path === "string" && s.path ? { path: s.path.slice(0, 200) } : {}),
-  component: lazyRouteComponent(() => import("./routes/journal/Notebook"), "NotebookPage"),
+  path: "/journal/$expId/files",
+  validateSearch: (s: Record<string, unknown>): { path?: string; vol?: string } => ({
+    ...(typeof s.path === "string" && s.path ? { path: s.path.slice(0, 1000) } : {}),
+    ...(typeof s.vol === "string" && /^vol-[0-9a-f]{12}$/.test(s.vol) ? { vol: s.vol } : {}),
+  }),
+  component: lazyRouteComponent(() => import("./routes/journal/Workspace"), "WorkspacePage"),
 });
 
 const quizPage = createRoute({
@@ -175,7 +179,7 @@ export const routeTree = root.addChildren([
   researchPage,
   discussionPage,
   experimentPage,
-  notebookPage,
+  workspacePage,
   quizPage,
   implementPage,
   openProblemsPage,

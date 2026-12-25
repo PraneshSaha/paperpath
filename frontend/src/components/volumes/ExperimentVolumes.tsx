@@ -23,50 +23,63 @@ const MODES = [
   { value: "rw" as const, label: MODE_LABEL.rw },
 ];
 
-export function ExperimentVolumes({ e }: { e: Experiment }) {
+/** Which volumes an experiment attaches, saved (one place for the card and the workspace pane's + Attach). */
+export function useExperimentVolumes(e: Experiment, onWarning?: (w: string | null) => void) {
   const qc = useQueryClient();
-  const all = useQuery({ queryKey: ["volumes"], queryFn: volumes.list });
-  const [warning, setWarning] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (vols: { volume_id: string; mode: VolumeMode }[]) => volumes.setExperiment(e.id, vols),
     onSuccess: (r) => {
-      setWarning(r.warning);
+      onWarning?.(r.warning);
       void qc.invalidateQueries({ queryKey: ["journal", "experiment", e.id] });
     },
   });
   const cur = e.volumes.map((v) => ({ volume_id: v.volume_id, mode: v.mode }));
+  return { save, cur };
+}
+
+/** "+ Attach…": the volumes not attached yet, each attached read-only when picked. */
+export function AttachVolumeMenu({ e, trigger, onWarning, testId = "volume-attach" }: { e: Experiment; trigger: string; onWarning?: (w: string | null) => void; testId?: string }) {
+  const all = useQuery({ queryKey: ["volumes"], queryFn: volumes.list });
+  const { save, cur } = useExperimentVolumes(e, onWarning);
   const free = (all.data?.volumes ?? []).filter((v) => !e.volumes.some((x) => x.volume_id === v.id));
   return (
+    <>
+      <Menu label="Attach a volume" width={280} trigger={trigger} buttonProps={{ size: "sm", variant: "ghost", disabled: save.isPending, "data-testid": testId } as never}>
+        {(close) => (
+          <>
+            {free.map((v) => (
+              <MenuItem
+                key={v.id}
+                hint={bytes(v.bytes)}
+                onSelect={() => {
+                  close();
+                  save.mutate([...cur, { volume_id: v.id, mode: "ro" }]);
+                }}
+              >
+                {v.name}
+              </MenuItem>
+            ))}
+            {free.length === 0 && <span className="px-2.5 py-1.5 text-[12.5px] text-muted">{all.data?.volumes.length ? "All your volumes are attached." : "No volumes yet."}</span>}
+            <div className="mt-1 border-t border-line pt-1.5 text-[12px] text-muted">
+              <Link to="/runs/volumes" className="text-accent hover:underline">
+                Manage volumes
+              </Link>
+            </div>
+          </>
+        )}
+      </Menu>
+      <ErrorText error={save.error} />
+    </>
+  );
+}
+
+export function ExperimentVolumes({ e }: { e: Experiment }) {
+  const all = useQuery({ queryKey: ["volumes"], queryFn: volumes.list });
+  const [warning, setWarning] = useState<string | null>(null);
+  const { save, cur } = useExperimentVolumes(e, setWarning);
+  return (
     <Card className="min-w-0 gap-2" data-testid="experiment-volumes">
-      <CardHeader
-        title={<h2>Volumes</h2>}
-        actions={
-          <Menu label="Attach a volume" width={280} trigger="+ Attach…" buttonProps={{ size: "sm", variant: "ghost", disabled: save.isPending, "data-testid": "volume-attach" } as never}>
-            {(close) => (
-              <>
-                {free.map((v) => (
-                  <MenuItem
-                    key={v.id}
-                    hint={bytes(v.bytes)}
-                    onSelect={() => {
-                      close();
-                      save.mutate([...cur, { volume_id: v.id, mode: "ro" }]);
-                    }}
-                  >
-                    {v.name}
-                  </MenuItem>
-                ))}
-                {free.length === 0 && <span className="px-2.5 py-1.5 text-[12.5px] text-muted">{all.data?.volumes.length ? "All your volumes are attached." : "No volumes yet."}</span>}
-                <div className="mt-1 border-t border-line pt-1.5 text-[12px] text-muted">
-                  <Link to="/runs/volumes" className="text-accent hover:underline">
-                    Manage volumes
-                  </Link>
-                </div>
-              </>
-            )}
-          </Menu>
-        }
-      />
+      <CardHeader title={<h2>Volumes</h2>} actions={<AttachVolumeMenu e={e} trigger="+ Attach…" onWarning={setWarning} />} />
       {e.volumes.length === 0 ? (
         <p className="m-0 text-[13px] text-muted">None. Attach a volume to give runs data, weights or checkpoints that outlive a run.</p>
       ) : (

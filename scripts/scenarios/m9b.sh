@@ -1,6 +1,6 @@
 #!/bin/zsh
-# M9b-1a acceptance (docs/phases/M9b.md §9b.1, §9b.5, §9b.6): notebooks as real .ipynb files on their own
-# page, edited by cell operations, outputs shown safely, an edit made outside PaperPath kept, and the layout
+# M9b-1a acceptance (docs/phases/M9b.md §9b.1, §9b.5, §9b.6): notebooks as real .ipynb files opened full
+# screen in the experiment workspace (M9a §9.11), edited by cell operations, outputs shown safely, an edit made outside PaperPath kept, and the layout
 # at 390 and 1280 px; then (M9b-1b) a kernel on this Mac: install, start, run, run all, interrupt, Keep alive,
 # a lost kernel and Restart and run all, Stop and the journal entry. Driven through a real, headed browser.
 # M9b-2b (section H): a kernel on an SSH host (the user-space sshd in $WORK/sshd): pick it in Start kernel,
@@ -10,8 +10,9 @@
 # M9b-3 (section Q): a kernel in a Modal sandbox against FakeModal (the real bridge and supervisor; output only
 # through commits of its sessions Volume): the paid drawer's session mode with the output-lag line, start, run,
 # Pull outputs, Stop, the journal.
-# Section N (§9b.11): name a notebook on create, rename from the Files list and from its page, the history
-# follows, another client's rename is followed, a live kernel blocks it. Runs after J and W.
+# Section N (§9b.11): name a notebook on create, rename from the workspace pane's menu and from the title
+# pencil (M9a §9.11), the history follows, another client's rename is followed, a live kernel blocks it.
+# Runs after J and W.
 # Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W N H P Q
 # The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
 # started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
@@ -56,16 +57,16 @@ S)
   shcheck S1 "setup: an experiment" $([ -n "$E" ] && echo 1 || echo 0) "E=$E"
   ;;
 
-F)  # + Notebook in the Files card asks for a name, then opens the new notebook on its own page
-  E=$(EXP); go /journal/$E; sleep 2
+F)  # + Notebook in the workspace's file pane asks for a name, then opens the new notebook full screen
+  E=$(EXP); go /journal/$E/files; sleep 2.5
   click '[data-testid=new-notebook]'; sleep 0.8
   check F0 "+ Notebook opens a name box (focused, says .ipynb is added)" '
-    const i=await waitFor(()=>q("[data-testid=experiment-files] [data-testid=name-input]")); const hint=norm(i?.parentElement?.innerText);
+    const i=await waitFor(()=>q("[data-testid=file-pane] [data-testid=name-input]")); const hint=norm(i?.parentElement?.innerText);
     return [!!i && document.activeElement===i && /ipynb is added/.test(hint), hint];'
   fill '[data-testid=name-input]' "untitled"; $AB press Enter >/dev/null 2>&1; sleep 2
-  check F1 "+ Notebook makes untitled.ipynb and opens its page with one code cell" '
+  check F1 "+ Notebook makes untitled.ipynb and opens it with one code cell" '
     await waitFor(()=>cells().length);
-    return [/\/journal\/exp-[0-9a-f]+\/nb\?path=untitled\.ipynb/.test(location.pathname+location.search) && types()==="code" && /untitled\.ipynb/.test(txt("h1")), location.pathname+location.search+" · "+types()];'
+    return [/\/journal\/exp-[0-9a-f]+\/files\?path=untitled\.ipynb/.test(location.pathname+location.search) && types()==="code" && /untitled\.ipynb/.test(txt("h1")), location.pathname+location.search+" · "+types()];'
   shcheck F2 "the file on disk is a valid nbformat 4.5 notebook" \
     $(cd $ROOT && uv run python -c "import nbformat,sys; nb=nbformat.read(sys.argv[1],as_version=4); nbformat.validate(nb); print(1 if nb.nbformat_minor>=5 and nb.cells[0].get('id') else 0)" "$HOMEDIR/experiments/$E/untitled.ipynb" 2>/dev/null || echo 0) "validated"
   go /journal/$E; sleep 1.5
@@ -74,7 +75,7 @@ F)  # + Notebook in the Files card asks for a name, then opens the new notebook 
   ;;
 
 E)  # type in the cell, add a Markdown cell, render it, Shift+Enter makes a new cell
-  E=$(EXP); go "/journal/$E/nb?path=untitled.ipynb"; sleep 2
+  E=$(EXP); go "/journal/$E/files?path=untitled.ipynb"; sleep 2
   js 'q(".nb-ro-btn")?.click(); return typeIn("import math\nprint(math.pi)");' >/dev/null; sleep 1.5
   check E1 "typing saves to the file (status goes back to saved)" '
     await saved(); return [status()==="saved", status()];'
@@ -93,7 +94,7 @@ E)  # type in the cell, add a Markdown cell, render it, Shift+Enter makes a new 
   ;;
 
 M)  # reorder, change type, delete from the cell toolbar
-  E=$(EXP); go "/journal/$E/nb?path=untitled.ipynb"; sleep 2
+  E=$(EXP); go "/journal/$E/files?path=untitled.ipynb"; sleep 2
   js 'qa(".nb-cell")[1].dispatchEvent(new MouseEvent("mousedown",{bubbles:true})); return "ok";' >/dev/null; sleep 0.6
   js 'qa(".nb-cell")[1].querySelector("[aria-label=\"Move up\"]").click(); return "ok";' >/dev/null; sleep 1.5
   check M1 "Move up puts the Markdown cell first" '
@@ -113,7 +114,7 @@ M)  # reorder, change type, delete from the cell toolbar
 O)  # a notebook written by Jupyter, with one of each output kind
   E=$(EXP)
   (cd $ROOT && uv run python scripts/scenarios/m9b_fixture.py "$HOMEDIR/experiments/$E/results.ipynb")
-  go "/journal/$E/nb?path=results.ipynb"; sleep 3
+  go "/journal/$E/files?path=results.ipynb"; sleep 3
   check O1 "stream text shows without ANSI codes; the error shows its traceback" '
     await waitFor(()=>q(".nb-out-err")); const t=txt(".nb-out-text"), e=txt(".nb-out-err");
     return [/epoch 3 loss 0\.31/.test(t) && !/\x1b|\[32m/.test(t) && /KeyError/.test(e) && !/\[0;31m/.test(e), t+" · "+e];'
@@ -135,7 +136,7 @@ O)  # a notebook written by Jupyter, with one of each output kind
 
 X)  # an edit made in Jupyter while the page is open is kept when you next save
   E=$(EXP); F=$HOMEDIR/experiments/$E/results.ipynb
-  go "/journal/$E/nb?path=results.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=results.ipynb"; sleep 2.5
   (cd $ROOT && uv run python -c "import nbformat,sys; nb=nbformat.read(sys.argv[1],as_version=4); nb.cells.append(nbformat.v4.new_markdown_cell('Added in Jupyter')); nbformat.write(nb,sys.argv[1])" "$F")
   js 'qa(".nb-cell")[1].querySelector(".nb-ro-btn")?.click(); return "ok";' >/dev/null; sleep 1
   js 'return typeIn("# checked\n");' >/dev/null; sleep 2
@@ -148,12 +149,12 @@ X)  # an edit made in Jupyter while the page is open is kept when you next save
 L)  # layout: no sideways scroll at 390 or 1280; outputs stay inside the page
   E=$(EXP)
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=results.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=results.ipynb"; sleep 2.5
   check L1 "390 px: no horizontal page scroll" '
     return [document.documentElement.scrollWidth<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
   shot L-390
   $AB set viewport 1280 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=results.ipynb"; sleep 2
+  go "/journal/$E/files?path=results.ipynb"; sleep 2
   check L2 "1280 px: no horizontal page scroll; no page errors" '
     return [document.documentElement.scrollWidth<=window.innerWidth+1, document.documentElement.scrollWidth+" vs "+window.innerWidth];'
   shcheck L3 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
@@ -173,7 +174,7 @@ for i,t in enumerate(src):
     ops.append({"op":"insert","after":prev,"type":"code","id":"k%d"%(i+1),"source":t}); prev="k%d"%(i+1)
 print(json.dumps({"ops":ops}))')
   apiSh PATCH "/experiments/$E/notebook?path=run.ipynb" "$OPS" >/dev/null
-  go "/journal/$E/nb?path=run.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=run.ipynb"; sleep 2.5
   check K1 "no kernel yet: the toolbar says so and offers Start kernel…" '
     return [kst()==="none" && !!q("[data-testid=nb-pick]") && cells().length===5, kst()+" · "+cells().length];'
   click '[data-testid=nb-pick]'; sleep 1.5
@@ -260,7 +261,7 @@ J)  # Stop, and the journal keeps one entry per session
   check J2 "the experiment journal shows the notebook sessions (lost and stopped) with cells run and a link to the notebook" '
     await waitFor(()=>qa("[data-testid=entry-session]").length>=2);
     const xs=qa("[data-testid=entry-session]").map(x=>norm(x.innerText)); const a=q("[data-testid=entry-session] a");
-    return [xs.length>=2 && xs.some(x=>/kernel lost/.test(x)) && xs.some(x=>/stopped/.test(x)) && xs.every(x=>/ran \d+ cell/.test(x)) && /nb\?path=run\.ipynb/.test(a?.getAttribute("href")||""), xs.join(" | ").slice(0,200)];'
+    return [xs.length>=2 && xs.some(x=>/kernel lost/.test(x)) && xs.some(x=>/stopped/.test(x)) && xs.every(x=>/ran \d+ cell/.test(x)) && /files\?path=run\.ipynb/.test(a?.getAttribute("href")||""), xs.join(" | ").slice(0,200)];'
   shot J-journal-1280
   ;;
 
@@ -279,7 +280,7 @@ c0=os.environ["C0"]
 print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, helper\nimportlib.reload(helper)\nprint(\"helper\", helper.X)"},
  {"op":"insert","after":c0,"type":"code","id":"h1","source":"import pathlib\npathlib.Path(\"outputs/plot.txt\").write_text(\"ok\")\nprint(\"wrote outputs/plot.txt\")"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=remote.ipynb" "$OPS" >/dev/null
-  go "/journal/$E/nb?path=remote.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=remote.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   click '[data-testid=nb-machine-ssh]'; sleep 0.8
   check H1 "Start kernel lists This Mac and Box (SSH); picking Box says it's free, copied there, 12 h at most, and Start is on" '
@@ -333,7 +334,7 @@ print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, 
     return [!!x && /Box/.test(x) && /stopped/.test(x) && /outputs\/ pulled: plot\.txt/.test(x), (x||"none").slice(0,160)];'
   shot H-journal-1280
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=remote.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=remote.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   check H12 "390 px: the machine choice fits, no horizontal page scroll" '
     await waitFor(()=>q("[data-testid=nb-machines]")); const r=q("[data-testid=nb-machines]").getBoundingClientRect();
@@ -359,7 +360,7 @@ import json,os
 print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/pod.txt\").write_text(\"ok\")\nprint(\"on the pod\", 6*7)"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=pod.ipynb" "$OPS" >/dev/null
   shcheck P0 "setup: the test sshd, the fake RunPod on 7992 and its key saved" $(curl -s http://127.0.0.1:7992/__calls >/dev/null && [ -f $WORK/sshd/port ] && echo 1 || echo 0) "port=$(cat $WORK/sshd/port 2>/dev/null)"
-  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=pod.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   click '[data-testid=nb-machine-runpod]'; sleep 0.5
   check P1 "picking RunPod turns Start kernel into the cost confirmation: idle 30 min, at the latest 4 h, bills while on, at most rate × deadline, this month with sessions" '
@@ -387,7 +388,7 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
     const r=await waitFor(()=>qa("[data-testid=run-row]").find(x=>/pod\.ipynb/.test(x.innerText)),15000); const t=norm(r?.innerText);
     return [!!r && /notebook/.test(t) && /Notebook/.test(t) && /RunPod · RTX A4000/.test(t) && /running/.test(t) && !!r.querySelector("[data-testid=runs-stop-kernel]"), t.slice(0,180)];'
   shot P-runs-live-1280
-  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=pod.ipynb"; sleep 2.5
   click '[data-testid=nb-stop]'
   check P7 "Stop ends the kernel (outputs/ pulled, the pod terminated)" '
     const t=await waitFor(()=>/Kernel stopped/.test(toastTxt()) && toastTxt(),10000);
@@ -406,7 +407,7 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
     return [!!x && /RunPod · RTX A4000/.test(x) && /(\$0\.\d\d|<\$0\.01)/.test(x) && /stopped/.test(x) && /pod\.txt/.test(x), (x||"none").slice(0,180)];'
   shot P-journal-1280
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=pod.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=pod.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   click '[data-testid=nb-machine-runpod]'; sleep 2
   check P11 "390 px: the session confirmation fits, no horizontal page scroll" '
@@ -431,7 +432,7 @@ import json,os
 print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/sb.txt\").write_text(\"ok\")\nprint(\"in the sandbox\", 6*7)"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=sandbox.ipynb" "$OPS" >/dev/null
   shcheck Q0 "setup: the fake Modal token saved" $(apiSh GET /runners | python3 -c 'import json,sys; print(1 if json.load(sys.stdin)["modal"]["has_token"] else 0)') ""
-  go "/journal/$E/nb?path=sandbox.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=sandbox.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   click '[data-testid=nb-machine-modal]'; sleep 0.5
   check Q1 "picking Modal turns Start kernel into the cost confirmation, saying output comes in steps of several seconds and what fits better" '
@@ -467,7 +468,7 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
     return [!!x && /Modal/.test(x) && /(\$0\.\d\d|<\$0\.01)/.test(x) && /stopped/.test(x) && /sb\.txt/.test(x), (x||"none").slice(0,180)];'
   shot Q-journal-1280
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=sandbox.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=sandbox.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
   click '[data-testid=nb-machine-modal]'; sleep 2
   check Q9 "390 px: the Modal session confirmation and its lag line fit, no horizontal page scroll" '
@@ -478,37 +479,40 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
   shcheck Q10 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
   ;;
 
-N)  # §9b.11: rename notebooks and files
-  E=$(EXP); go /journal/$E; sleep 2
-  check N1 "every listed file but main.py and requirements.txt has a rename pencil" '
-    const has=(p)=>!!q(`[aria-label="Rename ${p}"]`);
-    return [has("run.ipynb") && has("untitled.ipynb") && !has("main.py") && !has("requirements.txt"), qa("[data-testid=rename]").map(b=>b.getAttribute("aria-label")).join(", ")];'
-  $AB hover '[data-testid=experiment-files] li:has([aria-label="Rename run.ipynb"])' >/dev/null 2>&1
-  click '[aria-label="Rename run.ipynb"]'; sleep 0.6
-  check N2 "the pencil opens a box with the name before .ipynb selected" '
-    const i=await waitFor(()=>q("[data-testid=experiment-files] [data-testid=name-input]"));
+N)  # §9b.11, §9.11: rename notebooks and files (the workspace pane's ⋯ menu, and the title pencil)
+  E=$(EXP); go "/journal/$E/files?path=main.py"; sleep 2.5
+  check N1 "the pane's menu offers Rename on every file but main.py and requirements.txt" '
+    const can=async(p)=>{await openMenu(p); const r=!!menuItem("Rename"); await closeMenu(); return r;};
+    const r={run:await can("run.ipynb"), untitled:await can("untitled.ipynb"), main:await can("main.py"), req:await can("requirements.txt")};
+    return [r.run && r.untitled && !r.main && !r.req, JSON.stringify(r)];'
+  check N2 "Rename opens a box in the pane with the name before .ipynb selected" '
+    await openMenu("run.ipynb"); menuItem("Rename").click();
+    const i=await waitFor(()=>q("[data-testid=file-pane] [data-testid=name-input]"));
     return [!!i && i.value==="run.ipynb" && i.selectionStart===0 && i.selectionEnd===3, (i?.value)+" sel "+i?.selectionStart+"-"+i?.selectionEnd];'
-  fill '[data-testid=name-input]' "trial"; $AB press Enter >/dev/null 2>&1; sleep 1.5
-  check N3 "Enter renames it: the list shows trial.ipynb and a toast says its history moved" '
-    await waitFor(()=>q("[aria-label=\"Rename trial.ipynb\"]")); const names=qa("[data-testid=nb-link]").map(a=>norm(a.innerText));
-    return [names.some(n=>/^trial\.ipynb/.test(n)) && !names.some(n=>/^run\.ipynb/.test(n)) && /moved with it/.test(toastTxt()), names.join(", ")+" · "+toastTxt().slice(0,80)];'
+  fill '[data-testid=file-pane] [data-testid=name-input]' "trial"; $AB press Enter >/dev/null 2>&1; sleep 1.5
+  check N3 "Enter renames it: the pane shows trial.ipynb and a toast says its history moved" '
+    await waitFor(()=>row("trial.ipynb"));
+    return [!!row("trial.ipynb") && !row("run.ipynb") && /moved with it/.test(toastTxt()), qa("[data-testid=file-row]").map(r=>r.dataset.path).join(", ")+" · "+toastTxt().slice(0,80)];'
   shcheck N4 "on disk: trial.ipynb, no run.ipynb" $([ -f "$HOMEDIR/experiments/$E/trial.ipynb" ] && [ ! -e "$HOMEDIR/experiments/$E/run.ipynb" ] && echo 1 || echo 0) "files"
   go /journal/$E; sleep 2
   check N5 "the journal's notebook sessions (from J) now link to trial.ipynb" '
     await waitFor(()=>qa("[data-testid=entry-session]").length>=2);
-    const hs=qa("[data-testid=entry-session] a").map(a=>a.getAttribute("href")||"").filter(h=>/nb\?path=/.test(h));
+    const hs=qa("[data-testid=entry-session] a").map(a=>a.getAttribute("href")||"").filter(h=>/files\?path=/.test(h));
     return [hs.length>=2 && hs.every(h=>/path=trial\.ipynb/.test(h)), hs.join(" ")];'
-  $AB hover '[data-testid=experiment-files] li:has([aria-label="Rename trial.ipynb"])' >/dev/null 2>&1
-  click '[aria-label="Rename trial.ipynb"]'; sleep 0.5
-  fill '[data-testid=name-input]' "untitled"; $AB press Enter >/dev/null 2>&1; sleep 1.2
+  check N5b "the Files card lists trial.ipynb as a notebook opening in the workspace" '
+    const a=await waitFor(()=>qa("[data-testid=nb-link]").find(x=>/trial\.ipynb/.test(x.innerText)));
+    return [!!a && /\/files\?path=trial\.ipynb/.test(a.getAttribute("href")||""), a?.getAttribute("href")];'
+  go "/journal/$E/files?path=main.py"; sleep 2.5
+  js 'await openMenu("trial.ipynb"); menuItem("Rename").click(); return "ok";' >/dev/null; sleep 0.5
+  fill '[data-testid=file-pane] [data-testid=name-input]' "untitled"; $AB press Enter >/dev/null 2>&1; sleep 1.2
   check N6 "a name that exists is refused under the box, which stays open; nothing moves" '
-    const a=await waitFor(()=>q("[data-testid=experiment-files] [role=alert]"));
-    return [/already exists/.test(norm(a?.innerText)) && !!q("[data-testid=experiment-files] [data-testid=name-input]"), norm(a?.innerText)];'
+    const a=await waitFor(()=>q("[data-testid=file-pane] [role=alert]"));
+    return [/already exists/.test(norm(a?.innerText)) && !!q("[data-testid=file-pane] [data-testid=name-input]"), norm(a?.innerText)];'
   $AB press Escape >/dev/null 2>&1; sleep 0.6
   check N7 "Esc closes the box and keeps the old name" '
-    return [!q("[data-testid=experiment-files] [data-testid=name-input]") && !!q("[aria-label=\"Rename trial.ipynb\"]"), "closed"];'
+    return [!q("[data-testid=file-pane] [data-testid=name-input]") && !!row("trial.ipynb"), "closed"];'
   shot N-files-1280
-  go "/journal/$E/nb?path=untitled.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=untitled.ipynb"; sleep 2.5
   click '[aria-label="Rename notebook"]'; sleep 0.5
   fill '[data-testid=name-input]' "explore"; $AB press Enter >/dev/null 2>&1; sleep 1.5
   check N8 "on the notebook page, the title pencil renames it: the URL and title follow, the cells stay" '
@@ -525,23 +529,25 @@ N)  # §9b.11: rename notebooks and files
   shcheck N11 "the edit is in explore-2.ipynb on disk; explore.ipynb is gone" \
     $( [ ! -e "$HOMEDIR/experiments/$E/explore.ipynb" ] && nbjson "$HOMEDIR/experiments/$E/explore-2.ipynb" "1 if 'typed after the rename' in ''.join(''.join(c['source']) for c in nb['cells']) else 0" || echo 0) "disk"
   apiSh POST "/experiments/$E/notebook/kernel?path=trial.ipynb" '{"runner_id":"local"}' >/dev/null
-  go "/journal/$E/nb?path=trial.ipynb"; sleep 1
+  go "/journal/$E/files?path=trial.ipynb"; sleep 1
   waitJs 60 'q("[data-testid=kernel]")?.dataset.status==="idle"'
   check N12 "a live kernel: the title pencil is off with the reason, and a line says to stop it first" '
-    const b=q("[aria-label=\"Rename notebook\"]");
+    const b=await waitFor(()=>{const x=q("[aria-label=\"Rename notebook\"]"); return x&&x.disabled?x:null;},8000);
     return [!!b && b.disabled && /Stop the kernel first/.test(b.title) && !!q("[data-testid=nb-rename-locked]"), kst()+" disabled="+b?.disabled];'
-  go /journal/$E; sleep 2
-  check N13 "and in the Files list its pencil is off too" '
-    const b=await waitFor(()=>q("[aria-label=\"Rename trial.ipynb\"]")); return [!!b && b.disabled && /Stop its kernel/.test(b.title), "disabled="+b?.disabled];'
+  check N13 "and in the pane its menu's Rename is off too, saying why" '
+    await openMenu("trial.ipynb"); const b=menuItem("Rename"); const r=[!!b && b.disabled && /Stop its kernel/.test(b.title), "disabled="+b?.disabled]; await closeMenu(); return r;'
   R=$(apiSh POST /experiments/$E/file/rename '{"path":"trial.ipynb","name":"other"}')
   shcheck N14 "the server refuses it as well (409, stop it first)" $(echo "$R" | grep -q "stop it first" && echo 1 || echo 0) "$R"
   apiSh POST "/experiments/$E/notebook/kernel/stop?path=trial.ipynb" '{}' >/dev/null; sleep 3
-  check N15 "once stopped, the pencil is back" '
-    const b=await waitFor(()=>{const x=q("[aria-label=\"Rename trial.ipynb\"]"); return x&&!x.disabled?x:null;},15000); return [!!b, "enabled="+!!b];'
+  check N15 "once stopped, Rename is back (pencil and menu)" '
+    const t=await waitFor(()=>{const x=q("[aria-label=\"Rename notebook\"]"); return x&&!x.disabled?x:null;},15000);
+    await openMenu("trial.ipynb"); const b=menuItem("Rename"); const ok=!!b && !b.disabled; await closeMenu(); return [!!t && ok, "pencil="+!!t+" menu="+ok];'
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  check N16 "390 px: the Files list with its pencils fits, no sideways scroll (touch screens show them always: hover:none)" '
-    const b=q("[aria-label=\"Rename trial.ipynb\"]"); const op=b?getComputedStyle(b).opacity:"none";
-    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!b, "opacity "+op+" · "+document.documentElement.scrollWidth];'
+  go "/journal/$E/files?path=trial.ipynb"; sleep 2.5
+  check N16 "390 px: the notebook fills the width, the pane opens as a drawer with its ⋯ menus; no sideways scroll (touch screens show ⋯ always: hover:none)" '
+    const closed=!q("[data-testid=file-pane]"); q("[data-testid=pane-toggle]").click(); const pane=await waitFor(()=>q("[data-testid=file-pane]"));
+    const m=row("trial.ipynb")?.querySelector("[data-testid=row-more]"); const op=m?getComputedStyle(m).opacity:"none";
+    return [closed && !!pane && !!m && document.documentElement.scrollWidth<=window.innerWidth+1, "closed="+closed+" opacity "+op+" · "+document.documentElement.scrollWidth];'
   shot N-files-390
   $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
   shcheck N17 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
@@ -550,7 +556,7 @@ N)  # §9b.11: rename notebooks and files
 W)  # layout with the toolbar at 390 px
   E=$(EXP)
   $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
-  go "/journal/$E/nb?path=run.ipynb"; sleep 2.5
+  go "/journal/$E/files?path=run.ipynb"; sleep 2.5
   check W1 "390 px: the kernel toolbar wraps, no horizontal page scroll" '
     return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!q("[data-testid=nb-kernelbar]"), document.documentElement.scrollWidth+" vs "+window.innerWidth];'
   shot W-390

@@ -62,6 +62,7 @@ export default function CodeEditor({
   path,
   value,
   readOnly,
+  readOnlyMessage = "The tests come with the exercise and can't be edited.",
   onChange,
   label,
   autoHeight,
@@ -72,6 +73,8 @@ export default function CodeEditor({
   path: string;
   value: string;
   readOnly?: boolean;
+  /** what Monaco says when you type into a read-only file */
+  readOnlyMessage?: string;
   onChange?: (v: string) => void;
   label: string;
   /** grow with the text instead of filling the parent (a notebook cell); capped at 640 px */
@@ -113,7 +116,7 @@ export default function CodeEditor({
       loading={<div className="p-3 text-[13px] text-muted">Loading the editor…</div>}
       options={{
         readOnly,
-        readOnlyMessage: { value: "The tests come with the exercise and can't be edited." },
+        readOnlyMessage: { value: readOnlyMessage },
         minimap: { enabled: false },
         fontSize: 13,
         lineHeight: 21,

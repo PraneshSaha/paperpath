@@ -69,7 +69,7 @@ export function RunsPage() {
                     <td className="min-w-[220px]">
                       {r.kind === "notebook" && r.experiment ? (
                         <>
-                          <Link to="/journal/$expId/nb" params={{ expId: r.experiment.id }} search={{ path: r.notebook ?? "" }} className="font-mono text-accent hover:underline">
+                          <Link to="/journal/$expId/files" params={{ expId: r.experiment.id }} search={r.notebook ? { path: r.notebook } : {}} className="font-mono text-accent hover:underline">
                             {r.notebook}
                           </Link>{" "}
                           <Pill tone="acc">notebook</Pill>

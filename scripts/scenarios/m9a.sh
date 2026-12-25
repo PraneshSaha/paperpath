@@ -1,7 +1,7 @@
 #!/bin/zsh
 # M9a-2/3 acceptance scenarios (docs/phases/M9a.md §9.2, §9.3), driven through a real, headed browser.
 # Usage: m9a.sh <section>   S Q X J R D N M G A
-#   S setup · Q Questions → Start experiment · X the experiment page (files, env, run, entry, outputs)
+#   S setup · Q Questions → Start experiment · X the experiment page (files in the workspace, env, run, entry, outputs)
 #   M Modal on FakeModal (PAPERPATH_MODAL_FAKE): Compute card, spending, the cost drawer, a run, the cap, the sweep
 #   G M9a-4 machines on FakeModal: Compute's default machine, Where it runs, the Run card's Change, the confirmation
 #   J the Journal page · R the Runs page · D removing an experiment · N the M7 notes export (token fix)
@@ -86,20 +86,24 @@ Q)  # the Research board → Test in an experiment → the experiment page; the 
     return [/RoIAlign/.test(c.innerText) && /Tested in/.test(c.innerText) && r.status==="open" && !q("[data-testid=bank-item] [data-testid=item-start]").disabled, norm(q("[data-testid=item-experiment]").innerText)];'
   ;;
 
-X)  # the experiment page: files, the editor saving to disk, dropped requirement lines, env install, a run, its entry
+X)  # the experiment page's files, the workspace editor saving to disk (M9a §9.11), dropped requirement lines, env install, a run, its entry
   E=$(EXP); go "/journal/$E"; sleep 3
-  check X1 "files list main.py and requirements.txt; main.py is open in the editor; the folder path is shown" '
-    await waitFor(()=>window.__ppEditor && q("[data-testid=code-editor]")); const f=qa("[aria-label=Files] button").map(b=>norm(b.innerText));
-    return [f.includes("main.py") && f.includes("requirements.txt") && /experiments\/exp-/.test(txt("[data-testid=experiment-files]")) && /hello from the experiment/.test(window.__ppEditor.getValue()), f.join(", ")];'
+  check X1 "the Files card lists main.py and requirements.txt and the folder path; Open files shows main.py full screen" '
+    await waitFor(()=>q("[data-testid=file-link]")); const f=qa("[data-testid=experiment-files] li a").map(a=>norm(a.innerText));
+    const card=f.some(x=>/^main\.py/.test(x)) && f.some(x=>/^requirements\.txt/.test(x)) && /experiments\/exp-/.test(txt("[data-testid=experiment-files]"));
+    q("[data-testid=open-files]").click();
+    await waitFor(()=>window.__ppEditor && q("[data-testid=code-editor]") && /hello from the experiment/.test(window.__ppEditor.getValue()));
+    return [card && /\/files$/.test(location.pathname) && txt("h1")==="main.py" && /hello from the experiment/.test(window.__ppEditor.getValue()), f.join(", ")+" · "+txt("h1")];'
   MAINJS=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$MAIN")
   js "window.__ppEditor.setValue($MAINJS); return 'ok';" >/dev/null; sleep 2
   ondisk=$(grep -c "binned256" "$HOMEDIR/experiments/$E/main.py" 2>/dev/null)
   shcheck X2 "typing in the editor saves main.py into the experiment's folder" $([ "${ondisk:-0}" -ge 1 ] && echo 1 || echo 0) "$HOMEDIR/experiments/$E/main.py"
-  js 'btnByText("requirements.txt", q("[aria-label=Files]")).click(); return "ok";' >/dev/null; sleep 2
+  js 'await openRow("requirements.txt"); await waitFor(()=>txt("h1")==="requirements.txt" && window.__ppEditor && !/binned256/.test(window.__ppEditor.getValue())); return "ok";' >/dev/null; sleep 1
   js 'window.__ppEditor.setValue("numpy\n--extra-index-url https://download.pytorch.org/whl/cu124\n"); return "ok";' >/dev/null; sleep 2.5
   check X3 "a --extra-index-url line is reported as not used, not silently dropped" '
     await waitFor(()=>q("[data-testid=dropped-reqs]")); return [/extra-index-url/.test(txt("[data-testid=dropped-reqs]")), txt("[data-testid=dropped-reqs]").slice(0,100)];'
   shot X3-requirements
+  click '[data-testid=ws-run]'; sleep 2
   check X4 "Run waits for the environment: the review lists numpy and pytest, with Install" '
     await waitFor(()=>q("[data-testid=env-confirm]")); const p=qa("[data-testid=pkg]").map(x=>norm(x.innerText));
     return [p.some(x=>/^numpy/.test(x)) && p.some(x=>/^pytest/.test(x)) && /environment for this experiment/i.test(txt("[data-testid=env-confirm]")) && !q("[data-testid=exp-run]"), p.join(" | ")];'

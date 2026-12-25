@@ -9,14 +9,20 @@
 : ${BASE:=http://127.0.0.1:7911}
 : ${PAUSE:=0.6}   # seconds between steps, so a person watching can follow
 
-# JS prelude available to every check: q, txt, card, sleep, waitFor
+# JS prelude available to every check: q, txt, card, sleep, waitFor; the experiment workspace's pane (M9a §9.11):
+# row, openRow (click a file or folder), openMenu (its ⋯ menu), menuItem, closeMenu
 PRELUDE='const q=(s)=>document.querySelector(s); const qa=(s)=>[...document.querySelectorAll(s)];
 const norm=(t)=>(t||"").replace(/\s+/g," ").trim(); const txt=(s)=>norm(q(s)?.innerText);
 const card=(n)=>txt(`[data-testid="provider-${n}"]`);
 const isDefault=(n)=>qa(`[data-testid="provider-${n}"] span`).some(e=>norm(e.innerText)==="default");
 const defaults=()=>qa("[data-testid^=provider-]").filter(e=>[...e.querySelectorAll("span")].some(x=>norm(x.innerText)==="default")).map(e=>e.dataset.testid.slice(9));
 const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
-const waitFor=async(f,ms=20000)=>{const t=Date.now(); while(Date.now()-t<ms){try{const v=await f(); if(v) return v;}catch{} await sleep(250);} return null;};'
+const waitFor=async(f,ms=20000)=>{const t=Date.now(); while(Date.now()-t<ms){try{const v=await f(); if(v) return v;}catch{} await sleep(250);} return null;};
+const row=(p,vol)=>q(`[data-testid=file-row][data-path="${p}"]${vol?`[data-vol="${vol}"]`:":not([data-vol])"}`);
+const openRow=async(p,vol)=>{const r=await waitFor(()=>row(p,vol)); r?.querySelector("button")?.click(); return !!r;};
+const openMenu=async(p,vol)=>{const r=await waitFor(()=>row(p,vol)); r?.querySelector("[data-testid=row-more]")?.click(); return waitFor(()=>q("[role=menu]"),4000);};
+const menuItem=(label)=>qa("[role=menu] [role=menuitem]").find(b=>norm(b.innerText).startsWith(label))||null;
+const closeMenu=async()=>{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); await sleep(250);};'
 
 js() {  # js '<body returning a value>'  → prints JSON
   printf '%s' "(async()=>{ $PRELUDE try { return JSON.stringify(await (async()=>{ $1 })()); } catch(e) { return JSON.stringify({exc: String(e)}); } })()" \

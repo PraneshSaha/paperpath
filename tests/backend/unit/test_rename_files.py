@@ -50,7 +50,7 @@ def test_a_plain_file_is_renamed_in_its_folder(tmp_path, eid):
     ex.write_file(tmp_path, eid, "lib/utils.py", "x = 1\n")
     assert rename(tmp_path, eid, "lib/utils.py", "helpers.py") == "lib/helpers.py"
     assert "lib/helpers.py" in names(tmp_path, eid) and "lib/utils.py" not in names(tmp_path, eid)
-    assert ex.read_file(tmp_path, eid, "lib/helpers.py") == "x = 1\n"
+    assert (ex.folder(tmp_path, eid) / "lib/helpers.py").read_text() == "x = 1\n"
 
 
 def test_an_editable_file_may_change_to_another_editable_suffix_only(tmp_path, eid):
@@ -88,7 +88,8 @@ def test_a_name_that_exists_is_refused_without_overwriting(tmp_path, eid):
     with pytest.raises(ex.ExperimentError) as e:
         rename(tmp_path, eid, "a.py", "b.py")
     assert e.value.status == 409
-    assert ex.read_file(tmp_path, eid, "b.py") == "B" and ex.read_file(tmp_path, eid, "a.py") == "A"
+    root = ex.folder(tmp_path, eid)
+    assert (root / "b.py").read_text() == "B" and (root / "a.py").read_text() == "A"
 
 
 def test_a_case_only_rename_works(tmp_path, eid):

@@ -99,7 +99,7 @@ function RecordEntry({ e, showExperiment }: { e: Entry; showExperiment: boolean 
         <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted" data-testid="entry-session">
           <Pill tone="acc">notebook</Pill>
           {e.experiment ? (
-            <Link to="/journal/$expId/nb" params={{ expId: e.experiment.id }} search={{ path: ns.notebook }} className="font-mono text-fg hover:underline">
+            <Link to="/journal/$expId/files" params={{ expId: e.experiment.id }} search={{ path: ns.notebook }} className="font-mono text-fg hover:underline">
               {ns.notebook}
             </Link>
           ) : (

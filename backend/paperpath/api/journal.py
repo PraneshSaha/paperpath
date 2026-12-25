@@ -12,8 +12,9 @@ from pydantic import BaseModel, Field
 from paperpath.api.deps import RT
 from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
+from paperpath.services import desktop, impl, kernels, volumes
+from paperpath.services import exp_files as xf
 from paperpath.services import experiments as svc
-from paperpath.services import impl, kernels, volumes
 from paperpath.services import notebooks as nbs
 
 router = APIRouter(tags=["journal"])
@@ -24,7 +25,7 @@ class _Err:
         return None
 
     def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
-        if isinstance(e, svc.ExperimentError):
+        if isinstance(e, svc.ExperimentError | desktop.DesktopError):
             raise HTTPException(e.status, str(e)) from None
         if isinstance(e, impl.ImplError):
             raise HTTPException(e.status, str(e)) from None
@@ -204,12 +205,66 @@ async def export(eid: str, rt: RT) -> Response:
     )
 
 
-# files
-@router.get("/experiments/{eid}/file")
-async def read_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
+# files: the workspace's pane and viewer (docs/phases/M9a.md §9.11), then writing and renaming
+@router.get("/experiments/{eid}/tree")
+async def tree(eid: str, rt: RT, dir: str = "", offset: int = 0, limit: int = xf.PAGE) -> dict[str, Any]:
+    """One folder of the experiment (folders first, a page at a time)."""
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
-        return {"path": path, "text": svc.read_file(_home(rt), eid, path)}
+        live = kernels.live_notebooks(c, eid)
+    with _Err():
+        return xf.exp_tree(_home(rt), eid, dir, offset, limit, live)
+
+
+@router.get("/experiments/{eid}/entry")
+async def entry(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+        live = kernels.live_notebooks(c, eid)
+    with _Err():
+        return {"root": str(svc.folder(_home(rt), eid)), "entry": xf.exp_entry(_home(rt), eid, path, live)}
+
+
+@router.get("/experiments/{eid}/file")
+async def read_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    """Any text file in the folder (run-written ones too), as strict UTF-8; 415 when it isn't text."""
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        return {"path": path, "text": xf.read_text(xf.exp_file(_home(rt), eid, path), svc.ExperimentError)}
+
+
+@router.get("/experiments/{eid}/image")
+async def read_image(eid: str, path: str, rt: RT) -> Response:
+    """An image's bytes for the viewer (fetched with the token header, shown from a blob URL)."""
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        data, media = xf.read_image(xf.exp_file(_home(rt), eid, path), svc.ExperimentError)
+    return Response(data, media_type=media, headers=_IMAGE_HEADERS)
+
+
+_IMAGE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'",
+}
+
+
+class RevealIn(BaseModel):
+    path: str = Field(default="", max_length=1000)
+
+
+@router.post("/experiments/{eid}/reveal")
+async def reveal(eid: str, body: RevealIn, rt: RT) -> dict[str, Any]:
+    """Show a file or folder of the experiment in Finder."""
+    with _Err(), rt.db.read() as c:
+        svc.get(c, _home(rt), eid)
+    with _Err():
+        root = svc.folder(_home(rt), eid)
+        xf.exp_entry(_home(rt), eid, body.path)  # checked: no links, nothing outside
+        desktop.open_in_finder(root.joinpath(*body.path.split("/")) if body.path else root)
+    return {"ok": True}
 
 
 class FileIn(BaseModel):

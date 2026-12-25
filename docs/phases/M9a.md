@@ -464,6 +464,24 @@ sub-folders, collapsed, with copy-path. Mock NeR4RsjE4TbDsWehSpvJH3 approved.
   notebook, a run log, a volume CSV, an image, a binary; copy paths; rename from the pane; pane at 390 and
   1280 px; the old `/nb` links gone.
 
+**Status (2026-12-25): built.** Backend: `services/exp_files.py` (one path check for tree, read and image:
+no `..`, dot parts or `__pycache__`, `check_inside`, a regular file by `lstat`; strict UTF-8 and NUL → 415;
+200-entry pages with `offset`; a volume's per-folder index from its manifest, cached by `(vid, n)`;
+`in_snapshot` and `kernel_live` on rows), routes `GET /experiments/{eid}/tree|entry|file|image`,
+`POST …/reveal`, `GET /volumes/{vid}/tree|entry|file|image` (reads carry `n`), `POST /volumes/{vid}/reveal`
+with a path; `desktop.open_in_finder` reveals a file; `ex.read_file` removed. Frontend:
+`/journal/$expId/files?path=&vol=` (`WorkspacePage`; `/nb` removed, no redirect), `FilePane`,
+`TextFile`/`ImageView`/`OtherCard`, `NotebookEditor` (the old page's body, flushes on unmount),
+`AttachVolumeMenu` shared with the Volumes card, `lib/workspace.ts` (`pathsFor`, `copyText` with a fallback
+when the clipboard API hangs), `api.blob`, `CodeEditor.readOnlyMessage`; the experiment page's Files card
+is the top level with Open files. Deviations from the mock: the narrow-screen pane is the page's own left
+drawer (not `ui/Drawer`, which opens on the right); the Run button reads "Run <command>…" from the
+experiment's command; the "cwd" pill's tooltip carries the folder path. Tests: unit `test_exp_files.py`,
+integration `test_workspace_api.py`, vitest `workspace.test.ts` and `FileView.test.tsx`; headed m9c
+section W (script, notebook, run output, volume CSV, image, binary, copy paths, rename from the pane,
+typing kept across a switch, Run…, ⌘B, `/nb` gone, 390 and 1280 px); m9a X and m9b F/N moved to the
+workspace.
+
 ## §R Review log
 **2026-12-18, Fable** (read-only, against the code). 39 findings; all taken:
 - Blockers: Modal files vanish when the main process exits → run dir on a Volume (1); push can't follow a

@@ -1,13 +1,13 @@
-/** A notebook on its own page (docs/phases/M9b.md §9b.5): one editor for the cell you're in, the others as
+/** A notebook in the experiment workspace (docs/phases/M9b.md §9b.5, M9a.md §9.11): one editor for the cell you're in, the others as
  * highlighted text; Markdown cells rendered by the app's Markdown; outputs as the server made them safe.
  * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
  * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b), a RunPod pod (M9b-2c) or a Modal sandbox
  * (M9b-3; the paid ones confirmed in the paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
  * works on a copy of the folder: Push files / Pull outputs. */
-import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { PaidConfirmDrawer, usableRunners } from "../../components/impl/RunnerPicker";
@@ -16,7 +16,6 @@ import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Drawer } from "../../components/ui/drawer";
 import { ErrorText } from "../../components/ui/field";
-import { NameInput, RenameButton } from "../../components/ui/inline-name";
 import { QueryState } from "../../components/ui/state";
 import type { PaidConfirm } from "../../lib/impl";
 import { journal } from "../../lib/journal";
@@ -135,9 +134,26 @@ function useIdleLeft(k: KernelView | null): number | null {
   return Math.max(0, anchor.current.left - (now - anchor.current.at) / 1000);
 }
 
-export function NotebookPage() {
-  const { expId } = useParams({ strict: false }) as { expId: string };
-  const { path = "" } = useSearch({ strict: false }) as { path?: string };
+/** What the workspace asks of the open file: save what's typed (before a switch, a run or a rename), and a
+ * notebook's own rename (it waits behind its saves). */
+export interface FileHandle {
+  settle: () => Promise<unknown>;
+  rename?: (name: string) => Promise<string>;
+}
+export type SaveStatus = "saved" | "saving" | "error";
+
+export function NotebookEditor({
+  expId,
+  path,
+  handle,
+  onState,
+}: {
+  expId: string;
+  path: string;
+  handle: MutableRefObject<FileHandle | null>;
+  /** its save status and whether a kernel is live (the workspace's bar shows both) */
+  onState: (s: { status: SaveStatus; live: boolean }) => void;
+}) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const exp = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
@@ -146,7 +162,7 @@ export function NotebookPage() {
   const [sel, setSel] = useState<string | null>(null);
   const [mdEdit, setMdEdit] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({}); // sources typed but not yet sent
-  const [status, setStatus] = useState<"saved" | "saving" | "error">("saved");
+  const [status, setStatus] = useState<SaveStatus>("saved");
   const [picking, setPicking] = useState<null | { runAll: boolean }>(null);
   const [machine, setMachine] = useState<string | null>(null); // the runner picked in Start kernel
   const rs = useRunners();
@@ -278,11 +294,22 @@ export function NotebookPage() {
   useEffect(() => {
     if (!sel && ids.length) setSel(ids[0]);
   }, [ids, sel]);
-  useEffect(() => () => Object.values(timers.current).forEach((t) => window.clearTimeout(t)), []);
+  // leaving this notebook (another file picked in the pane): send what was typed, behind any save in flight
+  useEffect(
+    () => () => {
+      const ops = flush();
+      if (ops.length)
+        chain.current = chain.current
+          .then(() => notebooks.apply(expId, path, ops))
+          .then((v) => qc.setQueryData<NotebookView>(nbKey(expId, path), v))
+          .catch(() => undefined);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one notebook per mount (the workspace keys it by path)
+    [],
+  );
 
   // ---- renaming (docs/phases/M9b.md §9b.11) ----
   const navigate = useNavigate();
-  const [renaming, setRenaming] = useState(false);
   const renamingHere = useRef(false);
   /** Show the notebook under its new name: the view moves to the new key, the URL is replaced. */
   const moveTo = (to: string) => {
@@ -290,7 +317,7 @@ export function NotebookPage() {
     if (v) qc.setQueryData<NotebookView>(nbKey(expId, to), { ...v, path: to });
     qc.removeQueries({ queryKey: nbKey(expId, path), exact: true });
     void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
-    void navigate({ to: "/journal/$expId/nb", params: { expId }, search: { path: to }, replace: true });
+    void navigate({ to: "/journal/$expId/files", params: { expId }, search: { path: to }, replace: true });
   };
   const rename = async (name: string) => {
     renamingHere.current = true;
@@ -299,15 +326,16 @@ export function NotebookPage() {
       const p = send(flush()).then(() => journal.renameFile(expId, path, name));
       chain.current = p.catch(() => undefined);
       const r = await p;
-      setRenaming(false);
       if (r.path !== path) {
         moveTo(r.path);
-        toast(`Renamed to ${r.path}`);
+        toast(`Renamed to ${r.path}. Its past sessions and journal entries moved with it.`);
       }
+      return r.path;
     } finally {
       renamingHere.current = false;
     }
   };
+  handle.current = { settle: () => send(flush()), rename };
   // renamed in another tab (or from the Files list): follow it, and send what was typed here to the new name
   useSSE(
     (ev) => {
@@ -315,7 +343,6 @@ export function NotebookPage() {
       if (r.experiment_id !== expId || r.path !== path || !r.to || renamingHere.current) return;
       const to = r.to;
       const ops = flush();
-      setRenaming(false);
       moveTo(to);
       if (ops.length)
         chain.current = chain.current
@@ -328,7 +355,7 @@ export function NotebookPage() {
   );
 
   const idleLeft = useIdleLeft(kernel);
-  const title = exp.data?.title ?? "Experiment";
+  useEffect(() => onState({ status, live }), [status, live, onState]);
   const renamable = exp.data?.files.find((f) => f.path === path)?.renamable ?? false;
   const env = exp.data?.nb_env.state ?? null;
   // where a kernel can run: this Mac, SSH hosts, RunPod and Modal (once their key or token is saved)
@@ -339,40 +366,12 @@ export function NotebookPage() {
   const onModal = chosen?.kind === "modal";
   const choice = <MachineChoice machines={machines} chosen={chosen} onPick={setMachine} />;
   return (
-    <div className="wrap" data-testid="notebook-page">
-      <div className="flex flex-col gap-1.5">
-        <nav className="text-[12.5px] text-muted" aria-label="Breadcrumb">
-          <Link to="/research" search={{ view: "journal" }} className="hover:underline">
-            Research
-          </Link>{" "}
-          /{" "}
-          <Link to="/journal/$expId" params={{ expId }} className="hover:underline">
-            {title}
-          </Link>{" "}
-          / notebook
-        </nav>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            {renaming ? (
-              <NameInput value={path.split("/").pop()} label="New name for this notebook" verb="rename" note=".ipynb is added" onSave={rename} onCancel={() => setRenaming(false)} className="w-[min(420px,70vw)]" />
-            ) : (
-              <span className="flex min-w-0 items-center gap-1">
-                <h1 className="min-w-0 truncate font-mono text-[22px]">{path}</h1>
-                {renamable && <RenameButton always label="Rename notebook" onClick={() => setRenaming(true)} disabled={live} reason="Stop the kernel first" />}
-              </span>
-            )}
-            <span className={cn("text-[12.5px]", status === "error" ? "text-bad" : "text-muted")} data-testid="nb-status">
-              {status === "saving" ? "saving…" : status === "error" ? "not saved: retrying on the next edit" : "saved"}
-            </span>
-          </div>
-          <span className="text-[12.5px] text-muted">Shift+Enter runs a cell · a real .ipynb: it opens in Jupyter too</span>
-        </div>
-        {renamable && live && !renaming && (
-          <span className="text-[12.5px] text-muted" data-testid="nb-rename-locked">
-            Can't rename while the kernel is running: stop it first.
-          </span>
-        )}
-      </div>
+    <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-3 px-4 py-3.5 max-[760px]:px-3" data-testid="notebook-page">
+      {renamable && live && (
+        <span className="text-[12.5px] text-muted" data-testid="nb-rename-locked">
+          Can't rename while the kernel is running: stop it first.
+        </span>
+      )}
       <QueryState pending={nb.isPending} error={nb.error}>
         <KernelBar
           k={kernel}
@@ -461,13 +460,14 @@ export function NotebookPage() {
             />
           ))}
         </div>
-        <div className="flex justify-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <Button size="sm" variant="ghost" onClick={() => add(ids[ids.length - 1] ?? null, "code")} data-testid="nb-add-code">
             + Code
           </Button>
           <Button size="sm" variant="ghost" onClick={() => add(ids[ids.length - 1] ?? null, "markdown")} data-testid="nb-add-md">
             + Markdown
           </Button>
+          <span className="basis-full text-center text-[12px] text-muted">Shift+Enter runs a cell · a real .ipynb: it opens in Jupyter too</span>
         </div>
       </QueryState>
       {picking !== null && paid && chosen && (

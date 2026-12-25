@@ -1,6 +1,6 @@
 #!/bin/zsh
 # M9c-1 acceptance scenarios (docs/phases/M9c.md §c.7): volumes, driven through a real, headed browser.
-# Usage: m9c.sh <section>   V E P A L Z
+# Usage: m9c.sh <section>   V E P A W L Z
 #   V Runs → Volumes: New volume, the detail (env var, versions, keep, checkpoint pattern), Remove with its in-page confirm
 #   E the experiment's Volumes card (attach, Read-only/Read-write, the hints), a local run writing a checkpoint,
 #     Remove refused while it runs, the run's sync line, Continue from and Keep outputs as a volume
@@ -8,6 +8,9 @@
 #     feeding At most; Continue from counted; nothing is rented (Cancel)
 #   A add files (§c.12): Show in Finder and the picker (both faked: PAPERPATH_FAKE_OPEN / _PICK), unzip, a
 #     folder, files dropped in the panel, the experiment card's Add files…, the panel at 390 px
+#   W the experiment workspace (M9a §9.11, after E and A): a script, a notebook, a run output file, a volume CSV,
+#     an image and a binary full screen; copy paths; rename from the pane; typing kept across a switch; Run…;
+#     ⌘B; the old /nb address gone; 390 and 1280 px
 #   L layout at 390 and 1280 px · Z no page errors
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR, WORK, and a server started by `m6.sh up` (app 7916, fake RunPod
 # 7990) with a RunPod test key saved. The experiment runs on this Mac with uv.
@@ -256,6 +259,97 @@ with zipfile.ZipFile(sys.argv[1]+'/walking.zip','w') as z:
     return [d.width<=innerWidth+1 && s.right<=innerWidth+1 && s.bottom<=innerHeight+1 && over<=1, Math.round(d.width)+"px panel · save at "+Math.round(s.right)+","+Math.round(s.bottom)];'
   shot A15-add-390
   js 'btnByText("Cancel", q("[role=dialog]")).click(); return "ok";' >/dev/null
+  $AB set viewport 1440 900 >/dev/null 2>&1
+  ;;
+
+W)  # the experiment workspace (M9a §9.11): every file full screen, the pane with the folder and volumes, copy paths
+  EX=$(EXP); F=$HOMEDIR/experiments/$EX
+  RID=$(ls $F/runs | head -1)
+  mkdir -p $F/src $F/plots
+  print 'def helper():\n    return 1' > $F/src/utils.py
+  python3 -c '
+import struct, sys, zlib
+def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+raw = b"".join(b"\x00" + b"\x10\x80\xd0" * 8 for _ in range(8))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open(sys.argv[1] + "/plots/loss.png", "wb").write(png)
+open(sys.argv[1] + "/weights.bin", "wb").write(b"\x00\x01\x02weights" * 64)
+' $F
+  apiSh POST /experiments/$EX/notebooks '{"name":"explore"}' >/dev/null
+  $AB set viewport 1280 860 >/dev/null 2>&1
+  go "/journal/$EX"; sleep 2.5
+  click '[data-testid=open-files]'; sleep 3
+  check W1 "Open files shows main.py full screen; the pane lists the folder (runs/ too) and both volumes with mode and version" '
+    await waitFor(()=>window.__ppEditor && /PP_VOL_CKPTS/.test(window.__ppEditor.getValue()) && row("weights.bin"));
+    const rows=qa("[data-testid=file-row]:not([data-vol])").map(r=>r.dataset.path); const vols=qa("[data-testid=pane-volume]").map(v=>norm(v.innerText));
+    const ok=txt("h1")==="main.py" && ["runs","src","plots","main.py","requirements.txt","explore.ipynb","weights.bin"].every(p=>rows.includes(p)) && vols.some(v=>/ckpts.*rw · v2/.test(v)) && vols.some(v=>/kth-walking.*ro · v4/.test(v)) && /cwd/.test(txt("[data-testid=file-pane]"));
+    return [ok, txt("h1")+" · "+rows.join(",")+" · "+vols.join(" | ")];'
+  shot W1-workspace-1280
+  check W2 "a folder opens in place; a script in it opens full screen in the editor, saved as you type" '
+    await openRow("src"); await openRow("src/utils.py");
+    await waitFor(()=>txt("h1")==="src/utils.py" && /return 1/.test(window.__ppEditor?.getValue()||""));
+    return [txt("h1")==="src/utils.py" && !!q("[data-testid=save-state]") && !q("[data-testid=ws-read-only]"), txt("h1")+" · "+txt("[data-testid=save-state]")];'
+  js 'window.__ppEditor.setValue("def helper():\n    return 2\n"); await openRow("main.py"); await waitFor(()=>txt("h1")==="main.py"); return "ok";' >/dev/null; sleep 2
+  shcheck W3 "picking another file right after typing (before the save timer) still saves what was typed" $(grep -q "return 2" $F/src/utils.py && echo 1 || echo 0) "$(tr '\n' ' ' < $F/src/utils.py)"
+  check W4 "a notebook opens full screen in the notebook editor, from the same pane" '
+    await openRow("explore.ipynb"); await waitFor(()=>q("[data-testid=nb-cells]") && q("[data-testid=nb-kernelbar]") && txt("[data-testid=nb-status]")==="saved");
+    return [txt("h1")==="explore.ipynb" && /\/files\?path=explore\.ipynb/.test(location.pathname+location.search) && !!q("[data-testid=nb-kernelbar]"), txt("h1")+" · "+location.search];'
+  check W5 "a run output file opens read-only, saying runs wrote it" '
+    await openRow("runs"); await openRow("runs/'$RID'"); await openRow("runs/'$RID'/outputs"); await openRow("runs/'$RID'/outputs/metrics.json");
+    await waitFor(()=>/loss/.test(window.__ppEditor?.getValue()||"") && q("[data-testid=ws-read-only]"));
+    return [/written by runs/i.test(txt("[data-testid=ws-read-only]")) && window.__ppEditor.getRawOptions().readOnly===true && !q("[data-testid=save-state]"), txt("[data-testid=ws-read-only]")];'
+  check W6 "Copy path for code: run-written files get their full path marked this Mac only; snapshot files a relative path" '
+    await openMenu("runs/'$RID'/outputs/metrics.json"); const a=txt("[role=menu] [data-testid=menu-code-path]"); const mac=/this Mac only/.test(txt("[role=menu]")); await closeMenu();
+    await openMenu("src/utils.py"); const b=txt("[role=menu] [data-testid=menu-code-path]"); const full=/Copy full path on this Mac/.test(txt("[role=menu]")); await closeMenu();
+    return [a.startsWith("/") && a.endsWith("runs/'$RID'/outputs/metrics.json") && mac && b==="src/utils.py" && full, a+" · "+b];'
+  js 'await openMenu("src/utils.py"); return "ok";' >/dev/null
+  click '[role=menu] [role=menuitem]:first-child'; sleep 0.8
+  check W7 "choosing it copies (a real click) and says what was copied" '
+    const t=await waitFor(()=>/Copied the path|Couldn.t copy/.test(toastTxt())&&toastTxt(),5000)||toastTxt();
+    return [/Copied the path for code: src\/utils\.py/.test(t), t.slice(0,90)];'
+  check W8 "a volume opens in the pane; its CSV opens read-only with the version named, and copies as os.environ[...]" '
+    q("[data-testid=pane-volume][data-name=kth-walking] button").click(); const vid=(await vol("kth-walking")).id;
+    await openRow("labels.csv", vid); await waitFor(()=>/person,action/.test(window.__ppEditor?.getValue()||""));
+    await openMenu("labels.csv", vid); const c=txt("[role=menu] [data-testid=menu-code-path]"); const modal=/Modal notebooks/.test(txt("[role=menu]")); await closeMenu();
+    return [txt("h1")==="kth-walking/labels.csv" && /v4 of kth-walking/.test(txt("[data-testid=ws-read-only]")) && c===`os.environ["PP_VOL_KTH_WALKING"] + "/labels.csv"` && modal && /vol=vol-/.test(location.search), txt("h1")+" · "+c];'
+  shot W8-volume-csv
+  check W9 "an image shows as a preview (fetched with the token, from a blob URL)" '
+    await openRow("plots"); await openRow("plots/loss.png"); const i=await waitFor(()=>{const x=q("[data-testid=ws-image]"); return x&&x.complete&&x.naturalWidth?x:null;});
+    return [!!i && i.naturalWidth===8 && i.src.startsWith("blob:"), i ? i.naturalWidth+"px "+i.src.slice(0,12) : "none"];'
+  check W10 "a binary file shows its size and paths, with Copy and Show in Finder" '
+    await openRow("weights.bin"); await waitFor(()=>q("[data-testid=ws-other]"));
+    return [txt("[data-testid=ws-code-path]")==="weights.bin" && /not text/.test(txt("[data-testid=ws-other]")) && !!btnByText("Show in Finder", q("[data-testid=ws-other]")), txt("[data-testid=ws-other]").slice(0,120)];'
+  js 'btnByText("Show in Finder", q("[data-testid=ws-other]")).click(); return "ok";' >/dev/null; sleep 1
+  opened=$(tail -1 $WORK/opened.log 2>/dev/null)
+  shcheck W11 "Show in Finder reveals the file itself (faked)" $([[ "$opened" == */experiments/$EX/weights.bin ]] && echo 1 || echo 0) "$opened"
+  js 'await openMenu("src/utils.py"); menuItem("Rename").click(); return "ok";' >/dev/null; sleep 0.5
+  fill '[data-testid=file-pane] [data-testid=name-input]' "helpers.py"; $AB press Enter >/dev/null 2>&1; sleep 1.5
+  check W12 "Rename from the pane renames it in place" '
+    await waitFor(()=>row("src/helpers.py")); return [!!row("src/helpers.py") && !row("src/utils.py") && /Renamed to src\/helpers\.py/.test(toastTxt()), toastTxt().slice(0,80)];'
+  shcheck W13 "on disk: src/helpers.py, no src/utils.py" $([ -f $F/src/helpers.py ] && [ ! -e $F/src/utils.py ] && echo 1 || echo 0) "src"
+  js 'await openRow("main.py"); await waitFor(()=>txt("h1")==="main.py"); window.__ppEditor.setValue(window.__ppEditor.getValue()+"\n# before run\n"); return "ok";' >/dev/null
+  click '[data-testid=ws-run]'; sleep 2.5
+  check W14 "Run… saves what was typed and goes to the Run card on the experiment page" '
+    await waitFor(()=>q("[data-testid=run-card]")); return [location.pathname==="/journal/'$EX'" && location.hash==="#run", location.pathname+location.hash];'
+  shcheck W15 "the typing reached main.py before Run" $(grep -q "# before run" $F/main.py && echo 1 || echo 0) "main.py"
+  go "/journal/$EX/files"; sleep 2.5
+  check W16 "⌘B hides and shows the pane (1280 px)" '
+    const key=()=>document.dispatchEvent(new KeyboardEvent("keydown",{key:"b",metaKey:true,bubbles:true}));
+    key(); await sleep(300); const hidden=!q("[data-testid=file-pane]"); key(); const back=await waitFor(()=>q("[data-testid=file-pane]"),2000);
+    return [hidden && !!back && document.documentElement.scrollWidth<=innerWidth+1, "hidden="+hidden+" back="+!!back];'
+  go "/journal/$EX/nb?path=explore.ipynb"; sleep 2
+  check W17 "the old /nb address is gone (no redirect)" '
+    return [!q("[data-testid=workspace]") && !q("[data-testid=notebook-page]"), location.pathname];'
+  $AB set viewport 390 860 >/dev/null 2>&1
+  go "/journal/$EX/files?path=main.py"; sleep 3
+  check W18 "390 px: the file fills the width; ☰ opens the pane as a drawer, picking a file closes it; no sideways scroll" '
+    const closed=!q("[data-testid=file-pane]"); const w=q("[data-testid=code-editor]")?.getBoundingClientRect().width||0;
+    q("[data-testid=pane-toggle]").click(); const pane=await waitFor(()=>q("[data-testid=file-pane]"),3000); const pw=pane?.getBoundingClientRect().width||0;
+    await openRow("requirements.txt"); await waitFor(()=>txt("h1")==="requirements.txt"); await sleep(300);
+    return [closed && w>=360 && pw<=innerWidth && !q("[data-testid=file-pane]") && document.documentElement.scrollWidth<=innerWidth+1, "editor "+Math.round(w)+" · pane "+Math.round(pw)+" · "+document.documentElement.scrollWidth];'
+  shot W18-workspace-390
+  js 'q("[data-testid=pane-toggle]").click(); return "ok";' >/dev/null; sleep 0.8
+  shot W18-pane-390
   $AB set viewport 1440 900 >/dev/null 2>&1
   ;;
 

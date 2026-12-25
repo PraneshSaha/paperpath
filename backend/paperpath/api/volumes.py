@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from paperpath.api.deps import RT
 from paperpath.services import desktop
+from paperpath.services import exp_files as xf
 from paperpath.services import experiments as ex
 from paperpath.services import volume_add as add
 from paperpath.services import volumes as svc
@@ -134,11 +136,65 @@ async def pick(body: Pick, request: Request, rt: RT) -> dict[str, Any]:
     return {"items": items}
 
 
+class RevealIn(BaseModel):
+    path: str = Field(default="", max_length=1000)  # a file or folder of the version; empty: the version
+    n: int | None = None  # the version (the newest when missing)
+
+
 @router.post("/volumes/{vid}/reveal")
-async def reveal(vid: str, rt: RT) -> dict[str, Any]:
+async def reveal(vid: str, rt: RT, body: RevealIn | None = None) -> dict[str, Any]:
+    b = body or RevealIn()
     with _Err(), rt.db.read() as c:
-        svc.reveal(c, _home(rt), vid)
+        if not b.path:
+            svc.reveal(c, _home(rt), vid, b.n)
+        else:
+            e = xf.vol_entry(c, _home(rt), vid, b.path, b.n)
+            p = (xf.vol_file(c, _home(rt), vid, b.path, e["n"]) if e["entry"]["kind"] != "dir"
+                 else svc.version_dir(_home(rt), vid, e["n"]).joinpath(*b.path.split("/")))  # fmt: skip
+            desktop.open_in_finder(p)
     return {"ok": True}
+
+
+# ---- a version's files, for the experiment workspace's pane (docs/phases/M9a.md §9.11) -----------------
+@router.get("/volumes/{vid}/tree")
+async def tree(
+    vid: str, rt: RT, dir: str = "", offset: int = 0, limit: int = xf.PAGE, n: int | None = None
+) -> dict[str, Any]:
+    def go() -> dict[str, Any]:
+        with rt.db.read() as c:
+            return xf.vol_tree(c, _home(rt), vid, dir, offset, limit, n)
+
+    with _Err():
+        return await asyncio.to_thread(go)
+
+
+@router.get("/volumes/{vid}/entry")
+async def entry(vid: str, path: str, rt: RT, n: int | None = None) -> dict[str, Any]:
+    def go() -> dict[str, Any]:
+        with rt.db.read() as c:
+            return xf.vol_entry(c, _home(rt), vid, path, n)
+
+    with _Err():
+        return await asyncio.to_thread(go)
+
+
+@router.get("/volumes/{vid}/file")
+async def read_file(vid: str, path: str, n: int, rt: RT) -> dict[str, Any]:
+    """A version's text file (`n` is the version the page shows, so a newer one can't swap it)."""
+    with _Err(), rt.db.read() as c:
+        p = xf.vol_file(c, _home(rt), vid, path, n)
+    with _Err():
+        return {"path": path, "n": n, "text": xf.read_text(p, svc.VolumeError)}
+
+
+@router.get("/volumes/{vid}/image")
+async def read_image(vid: str, path: str, n: int, rt: RT) -> Response:
+    with _Err(), rt.db.read() as c:
+        p = xf.vol_file(c, _home(rt), vid, path, n)
+    with _Err():
+        data, media = xf.read_image(p, svc.VolumeError)
+    return Response(data, media_type=media, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                                                     "Content-Security-Policy": "default-src 'none'"})  # fmt: skip
 
 
 @router.post("/volumes/{vid}/uploads")

@@ -718,12 +718,15 @@ async def release_stale(db: Any, home: Path) -> int:
     return n
 
 
-def reveal(c: sqlite3.Connection, home: Path, vid: str) -> None:
-    """Show the newest version's folder in Finder (read-only: a version never changes)."""
+def reveal(c: sqlite3.Connection, home: Path, vid: str, n: int | None = None) -> None:
+    """Show a version's folder (the newest when `n` is missing) in Finder (read-only: a version never changes)."""
     from paperpath.services import desktop
 
     v = _row(c, vid)
-    n = latest(c, vid)
+    if n is None:
+        n = latest(c, vid)
+    elif not c.execute("SELECT 1 FROM volume_versions WHERE volume_id = ? AND n = ?", (vid, n)).fetchone():
+        raise VolumeError(f"{v['name']} has no v{n} any more.", 404)
     if n is None:
         raise VolumeError(f"{v['name']} has no version yet.", 409)
     try:
