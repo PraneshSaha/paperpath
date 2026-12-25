@@ -586,6 +586,30 @@ session mode of `PaidConfirmDrawer`; the journal entry; the Runs row.
 3. M9b-1a → tests, m9b.sh → commit. 4. M9b-1b → commit. 5. M9b-2a → 2b → 2c, each committed.
 6. The user runs the Modal spike → M9b-3 designed and reviewed → built.
 
+## 9b.11 Rename notebooks and files; name a notebook when you make it (2026-12-25)
+The user couldn't rename a notebook: `+ Notebook` always makes `untitled.ipynb`, and nothing renames any
+experiment file. Mock X9HJn8dNbnyET8Urtgoo2p approved.
+- **API.** `POST /experiments/{eid}/file/rename {from, to}` for any listed file, notebooks included (one
+  route, one service function `experiments.rename_file`). Both paths pass `safe_rel` with the suffix rule
+  of the file's kind; a notebook keeps `.ipynb` (added when missing); a plain file may change suffix only
+  to another editable suffix, and a non-editable file (binary, large) keeps its suffix. 409 when `to`
+  exists; 404 when `from` doesn't. `runs/`, `outputs/`, `sessions/` refused both ways (SKIP_DIRS).
+  Parent folders of `to` are made (≤ 3 deep, as today). `os.rename`, never copy-then-delete.
+- **Notebooks.** Refused (409 "Stop its kernel first") while a session on that notebook isn't `ended`.
+  Done under the notebook's lock (`nbs.lock` on the old path) so a cell patch can't race it. In one DB
+  write: `notebook_sessions.notebook` old → new for that experiment, plus any other row that stores the
+  notebook's path (find them all from the code). Publish `notebook.changed` and the experiment change.
+- **Create.** `+ Notebook` sends the typed name (`notebooks.create(eid, name)` already takes one).
+- **Screen** (as the mock): a pencil per row in the Files list (shown on hover/focus, always on touch),
+  inline input, Enter saves, Esc cancels, blur saves; the name before the suffix is selected; error inline.
+  The notebook page title gets the same pencil and input; after a rename the page replaces its `?path=`
+  (replace, not push) and its query key moves. Pencil disabled with "Stop its kernel first" while live.
+  `+ Notebook` opens a name box like `+ New file`; empty name → the box closes. One shared inline-rename
+  component for both places.
+- **Tests.** Service: rename a file, a notebook (sessions follow), collisions, bad names, the live-kernel
+  refusal, SKIP_DIRS, suffix rules. Scenario in `m9b.sh` (or `m9a.sh`): create a named notebook, rename it
+  from the list and from its page, the history still shows, a live kernel blocks it.
+
 ## §R Review log
 Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags
@@ -640,3 +664,28 @@ findings; all taken (see "Changes from Fable §R3" in §9b.4a): stdin index per 
 ordered ids, gen of executes, parts as byte ranges written by rename and numbered (no listdir, slower
 cadence), bounded reads, `sandbox_v2` set once + dual listing (F6), `remove` of `sessions/` (and the
 uncaught `RemoteError`), readiness (F7), zero-padded ctl names, commit scope (F8), half-written parts (F9).
+
+Fable, 2026-12-25, §9b.11 (rename), read-only against the code. 11 findings; all taken, plus both
+"overbuilt" notes:
+1. Files-card autosave (600 ms timer on the old path) would recreate the old file → flush/await the
+   pending write before renaming, move the file query cache, reset `file` when it leaves `e.files`.
+2. Notebook page `send` closes over `path` → rename runs through `chain` after `await send(flush())`,
+   seeds `nbKey(new)`, then replaces `?path=`.
+3. Other tabs ignore `notebook.changed` without a rev bump → new SSE `notebook.renamed {path, to}` in
+   lib/sse.ts; an open page on the old path replaces its `?path=`.
+4. Kernel start checks `is_file()` outside its write and ignores `nbs.lock` → live check, `os.rename` and
+   the UPDATE in one `rt.db.write()` (rename last); `start` moves its existence check inside its write
+   block; `delete_notebook` gets the same treatment.
+5. Circular import → the service function is sync and takes `c`; the route takes `nbs.lock`.
+6. `from` validated by membership in the listing, not `safe_rel`; `safe_rel` on `to` only; the pencil is
+   hidden where a rename can't be done.
+7. Exists check inside the lock; case-only rename allowed when `samefile`; `nbs.path` for notebook ends
+   and `write_file`'s resolve check for plain files (symlink guard).
+8. `_written` moves old → new; the old `_locks` entry is dropped.
+9. A just-stopped follower holding the old name: confirm its 404 is harmless once the session is ended.
+10. `requirements.txt` and `main.py` can't be renamed (PaperPath uses those names; no pencil); the
+    experiment query is invalidated after every rename.
+11. Ended sessions already at the `to` name (a deleted notebook's history) merge with the renamed one's:
+    accepted, said here.
+Overbuilt, taken: the folder stays fixed (rename only the last part; no mkdir); suffix rule simplified to
+"notebooks keep `.ipynb`; others may change only to an editable suffix, else keep their own".
