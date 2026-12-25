@@ -22,6 +22,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,20 @@ def clone_tree(home: Path, src: Path, dst: Path) -> None:
         shutil.copytree(src, dst, symlinks=True)
     else:
         dst.mkdir()
+    writable(dst)
     scrub(dst)
+
+
+def writable(tree: Path) -> None:
+    """Add u+w to every folder and regular file: a clone of a (read-only) version is meant to be written."""
+    for dirpath, _dirnames, filenames in os.walk(tree, followlinks=False):
+        d = Path(dirpath)
+        d.chmod(stat.S_IMODE(os.lstat(d).st_mode) | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRUSR)
+        for name in filenames:
+            p = d / name
+            st = os.lstat(p)
+            if stat.S_ISREG(st.st_mode):
+                p.chmod(stat.S_IMODE(st.st_mode) | stat.S_IWUSR | stat.S_IRUSR)
 
 
 def set_read_only(tree: Path, on: bool) -> None:
@@ -189,9 +203,11 @@ def set_read_only(tree: Path, on: bool) -> None:
         Path(dirpath).chmod(0o555 if on else 0o755)
 
 
-def manifest(tree: Path, prev: dict[str, Any] | None = None) -> dict[str, Any]:
+def manifest(
+    tree: Path, prev: dict[str, Any] | None = None, tick: Callable[[int], None] | None = None
+) -> dict[str, Any]:
     """Regular files with size, mtime_ns and sha256; a file is re-hashed only when its size or mtime changed
-    against `prev`. Caps: 100 000 files, 20 GB per file."""
+    against `prev`. Caps: 100 000 files, 20 GB per file. `tick(bytes)` after each file hashed."""
     known = {f["path"]: f for f in (prev or {}).get("files", [])}
     files: list[dict[str, Any]] = []
     total = 0
@@ -216,6 +232,8 @@ def manifest(tree: Path, prev: dict[str, Any] | None = None) -> dict[str, Any]:
                     for chunk in iter(lambda: f.read(1 << 20), b""):
                         h.update(chunk)
                 digest = h.hexdigest()
+                if tick:
+                    tick(st.st_size)
             files.append({"path": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest})
             total += st.st_size
             if len(files) > MAX_FILES:
@@ -282,6 +300,7 @@ def commit_version(c: sqlite3.Connection, home: Path, vid: str, tree: Path, man:
     d = version_dir(home, vid, n)
     d.parent.mkdir(parents=True, exist_ok=True)
     os.replace(tree, d)
+    set_read_only(d, True)  # a version never changes (Finder, a stray script); clones of it are made writable
     manifest_path(home, vid, n).write_text(json.dumps(man))
     c.execute(
         "INSERT INTO volume_versions(volume_id, n, files, bytes, run_id, session_id, note, created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -316,6 +335,27 @@ def prune(c: sqlite3.Connection, home: Path, vid: str) -> list[int]:
         with contextlib.suppress(FileNotFoundError):
             manifest_path(home, vid, n).unlink()
     return dropped
+
+
+# ---- adding files (§c.12): one add per volume at a time, in this process -------------------------------
+ADDS: dict[str, dict[str, Any]] = {}  # str(vdir) → the add's state: running, or the last one's outcome
+
+
+def add_state(home: Path, vid: str) -> dict[str, Any] | None:
+    return ADDS.get(str(vdir(home, vid)))
+
+
+def adding(home: Path, vid: str) -> bool:
+    st = add_state(home, vid)
+    return bool(st and st["state"] == "running")
+
+
+def writer_of(c: sqlite3.Connection, vid: str) -> str | None:
+    r = c.execute(
+        "SELECT COALESCE(run_id, session_id) FROM volume_attachments WHERE volume_id = ? AND mode = 'rw' AND state != 'released'",
+        (vid,),
+    ).fetchone()
+    return r[0] if r else None
 
 
 # ---- volumes -------------------------------------------------------------------------------------------
@@ -414,10 +454,7 @@ def view(c: sqlite3.Connection, home: Path, vid: str) -> dict[str, Any]:
         "ORDER BY created_at DESC LIMIT 1",
         (vid,),
     ).fetchone()
-    writer = c.execute(
-        "SELECT COALESCE(run_id, session_id) FROM volume_attachments WHERE volume_id = ? AND mode = 'rw' AND state != 'released'",
-        (vid,),
-    ).fetchone()
+    writer = writer_of(c, vid)
     return {
         **v,
         "latest": last["n"] if last else None,
@@ -428,7 +465,8 @@ def view(c: sqlite3.Connection, home: Path, vid: str) -> dict[str, Any]:
         "last_used": dict(zip(("run_id", "session_id", "mode", "state", "at"), used, strict=True))
         if used
         else None,
-        "writer": writer[0] if writer else None,
+        "writer": writer,
+        "adding": add_state(home, vid),
         "checkpoint": find_checkpoint(read_manifest(home, vid, last["n"]), v["checkpoint_glob"])
         if last
         else None,
@@ -465,6 +503,8 @@ def update(c: sqlite3.Connection, home: Path, vid: str, body: dict[str, Any]) ->
 def remove(c: sqlite3.Connection, home: Path, vid: str) -> None:
     """Delete a volume and its files. Refused while a run or notebook has it attached."""
     v = _row(c, vid)
+    if adding(home, vid):
+        raise VolumeError(f"Files are being added to {v['name']}: stop that or wait for it first.", 409)
     if c.execute(
         "SELECT 1 FROM volume_attachments WHERE volume_id = ? AND state != 'released'", (vid,)
     ).fetchone():
@@ -498,15 +538,19 @@ def find_checkpoint(man: dict[str, Any], pattern: str | None = None) -> str | No
 
 # ---- attachments ---------------------------------------------------------------------------------------
 def experiment_volumes(c: sqlite3.Connection, eid: str) -> list[dict[str, Any]]:
-    return [
-        {"volume_id": r[0], "mode": r[1], "name": r[2], "env_name": r[3], "bytes": r[4] or 0}
-        for r in c.execute(
-            "SELECT ev.volume_id, ev.mode, v.name, v.env_name, (SELECT bytes FROM volume_versions vv WHERE vv.volume_id = v.id "
-            "ORDER BY n DESC LIMIT 1) FROM experiment_volumes ev JOIN volumes v ON v.id = ev.volume_id "
-            "WHERE ev.experiment_id = ? AND v.archived_at IS NULL ORDER BY v.name",
-            (eid,),
-        )
-    ]
+    out = []
+    for r in c.execute(
+        "SELECT ev.volume_id, ev.mode, v.name, v.env_name FROM experiment_volumes ev JOIN volumes v ON v.id = ev.volume_id "
+        "WHERE ev.experiment_id = ? AND v.archived_at IS NULL ORDER BY v.name",
+        (eid,),
+    ).fetchall():
+        last = c.execute(
+            "SELECT n, files, bytes FROM volume_versions WHERE volume_id = ? ORDER BY n DESC LIMIT 1", (r[0],)
+        ).fetchone()
+        out.append({"volume_id": r[0], "mode": r[1], "name": r[2], "env_name": r[3],
+                    "latest": last[0] if last else None, "files": last[1] if last else 0,
+                    "bytes": last[2] if last else 0, "writer": writer_of(c, r[0])})  # fmt: skip
+    return out
 
 
 def set_experiment_volumes(c: sqlite3.Connection, eid: str, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -554,6 +598,10 @@ def attach(c: sqlite3.Connection, home: Path, *, run_id: str | None = None, sess
     out = []
     for vid, mode in want.items():
         v = _row(c, vid)
+        if mode == "rw" and adding(home, vid):
+            raise VolumeError(
+                f"Files are being added to {v['name']}. Attach it read-only, or wait for that to finish.", 409
+            )
         at = pin.get(vid) or latest(c, vid)
         if at is None:
             raise VolumeError(f"{v['name']} has no version yet.", 409)
@@ -668,3 +716,52 @@ async def release_stale(db: Any, home: Path) -> int:
         )
         n += 1
     return n
+
+
+def reveal(c: sqlite3.Connection, home: Path, vid: str) -> None:
+    """Show the newest version's folder in Finder (read-only: a version never changes)."""
+    from paperpath.services import desktop
+
+    v = _row(c, vid)
+    n = latest(c, vid)
+    if n is None:
+        raise VolumeError(f"{v['name']} has no version yet.", 409)
+    try:
+        desktop.open_in_finder(version_dir(home, vid, n))
+    except desktop.DesktopError as e:
+        raise VolumeError(str(e), e.status) from None
+
+
+def sweep(home: Path) -> int:
+    """At boot: staging trees and trash entries left by a crash or a restart mid-add (nothing else writes
+    there while PaperPath is closed). Each is checked by name and place before it's removed."""
+    n = 0
+    st = root(home) / ".staging"
+    if st.is_dir():
+        for p in sorted(st.iterdir()):
+            if re.fullmatch(r"[0-9a-f]{12}", p.name) and not p.is_symlink():
+                try:
+                    if p.is_dir():
+                        set_read_only(p, False)
+                    discard_staging(home, p)
+                    n += 1
+                except (OSError, VolumeError):
+                    log.warning("volumes: couldn't clear staging %s", p, exc_info=True)
+    tr = root(home) / ".trash"
+    if tr.is_dir():
+        for p in sorted(tr.iterdir()):
+            if _TRASH_NAME.fullmatch(p.name):
+                try:
+                    _purge(home, p)
+                    n += 1
+                except (OSError, VolumeError):
+                    log.warning("volumes: couldn't clear trash %s", p, exc_info=True)
+    return n
+
+
+async def boot(db: Any, home: Path) -> None:
+    """After boot: clear leftovers, then turn clones of runs that ended while PaperPath was closed into versions."""
+    import asyncio
+
+    await asyncio.to_thread(sweep, home)
+    await release_stale(db, home)

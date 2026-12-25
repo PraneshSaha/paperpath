@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from tests.backend.fixtures.volumes import seed
 from tests.backend.integration.test_impl_api import wait_for, world  # noqa: F401
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 from tests.backend.integration.test_remote_runs import _rp_est, _rp_exp, _rp_wait, fake_runpod, host  # noqa: F401
@@ -62,7 +63,7 @@ def _setup(client, settings, command):
     client.patch(f"/api/experiments/{eid}", json={"command": command})
     ck = client.post("/api/volumes", json={"name": "ckpts"}).json()
     data = client.post("/api/volumes", json={"name": "data"}).json()
-    (vol.version_dir(home, data["id"], 1) / "train.txt").write_text("hello")
+    seed(home, data["id"], 1, "train.txt", "hello")
     client.put(f"/api/experiments/{eid}/volumes", json={"volumes": [
         {"volume_id": ck["id"], "mode": "rw"}, {"volume_id": data["id"], "mode": "ro"}]})  # fmt: skip
     return home, eid, ck, data

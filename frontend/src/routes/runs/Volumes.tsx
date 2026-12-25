@@ -2,6 +2,7 @@
  * the newest complete checkpoint, how many run-end versions to keep, and removing one. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { AddFilesButton } from "../../components/volumes/AddFiles";
 import { EmptyState } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
@@ -61,7 +62,7 @@ export function VolumesPage() {
               </div>
             )}
           </Card>
-          {v && <VolumeDetail key={v.id} v={v} />}
+          {v && <VolumeDetail key={v.id} v={v} desktop={Boolean(q.data?.desktop)} />}
         </div>
       </QueryState>
     </Page>
@@ -116,7 +117,7 @@ function NewVolume({ onMade }: { onMade: (id: string) => void }) {
   );
 }
 
-function VolumeDetail({ v }: { v: Volume }) {
+function VolumeDetail({ v, desktop }: { v: Volume; desktop: boolean }) {
   const qc = useQueryClient();
   const toast = useToast((s) => s.show);
   const done = () => void qc.invalidateQueries({ queryKey: ["volumes"] });
@@ -124,6 +125,10 @@ function VolumeDetail({ v }: { v: Volume }) {
   const [glob, setGlob] = useState(v.checkpoint_glob ?? "");
   useEffect(() => setGlob(v.checkpoint_glob ?? ""), [v.checkpoint_glob]);
   const [removing, setRemoving] = useState(false);
+  const reveal = useMutation({
+    mutationFn: () => volumes.reveal(v.id),
+    onSuccess: () => toast(`Opened v${v.latest} of ${v.name} in Finder. It's a saved version, so it's locked: add files here instead.`),
+  });
   const remove = useMutation({
     mutationFn: () => volumes.remove(v.id),
     onSuccess: () => {
@@ -134,6 +139,17 @@ function VolumeDetail({ v }: { v: Volume }) {
   return (
     <Card className="min-w-0" data-testid="volume-detail">
       <CardHeader title={<h2 className="font-mono">{v.name}</h2>} badges={<Pill>{bytes(v.bytes)}</Pill>} actions={v.writer ? <Pill tone="acc">being written by {v.writer}</Pill> : undefined} />
+      <div className="flex flex-wrap items-center gap-1.5">
+        <AddFilesButton v={v} desktop={desktop} />
+        {desktop && (
+          <Button size="sm" onClick={() => reveal.mutate()} disabled={reveal.isPending || v.latest == null} data-testid="volume-reveal">
+            Show in Finder
+          </Button>
+        )}
+        {v.writer && <span className="text-[12.5px] text-muted">Adding waits until {v.writer} stops writing to it.</span>}
+        {v.adding?.state === "running" && <Pill tone="acc">adding files…</Pill>}
+      </div>
+      <ErrorText error={reveal.error} />
       <span className="text-[13px] text-muted" data-testid="volume-env">
         In your code: <code>os.environ["{v.env_name}"]</code>
       </span>

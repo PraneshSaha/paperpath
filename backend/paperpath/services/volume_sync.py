@@ -97,7 +97,8 @@ def rsync_pull(t: remote.Target, src_rel: str, dst: Path, files_from: Path) -> l
 
 
 def rsync_push(t: remote.Target, src: Path, dst_rel: str) -> list[str]:
-    """A version to the host's cache: `-rt --delete` (versions hold only folders and regular files)."""
+    """A version to the host's cache: `-rt --delete` (versions hold only folders and regular files). Versions
+    are read-only here, so what arrives is too: `_writable` follows (macOS's rsync has no dependable --chmod)."""
     a = t.rsync_argv(str(src) + "/", t.remote(dst_rel), delete=True)
     a[a.index("-a")] = "-rt"
     return a
@@ -154,6 +155,8 @@ class VolumeSync:
                 await self._send(t, a, f"volwork/{lease}/{vid}/", work)
                 if a["mode"] == "ro":
                     await self._read_only(t, a, work)
+                else:
+                    await self._writable(t, a, work)
                 sent += size
             else:
                 async with self.locks.setdefault((runner_id, vid), asyncio.Lock()):
@@ -194,9 +197,10 @@ class VolumeSync:
             self.drv.line(lease, f"{a['name']} v{n} is on {t.host} already.")
             return
         self.drv.line(lease, f"Sending {a['name']} v{n} to {t.host} (only what changed)…")
-        await self._send(
-            t, a, f"volumes/{vid}/cache/", f"{remote.qbase(t)}/volumes/{vol.check_id(vid)}/cache"
-        )
+        cache = f"{remote.qbase(t)}/volumes/{vol.check_id(vid)}/cache"
+        await self._send(t, a, f"volumes/{vid}/cache/", cache)
+        # its folders take the next version; files stay as sent (read-only hardlink copies share them)
+        await self._writable(t, a, cache, dirs_only=True)
         async with self.db.write() as c:
             c.execute(
                 "INSERT INTO volume_caches(volume_id, runner_id, version, synced_at) VALUES (?,?,?,?) "
@@ -248,6 +252,19 @@ class VolumeSync:
             )
         if ro:
             await self._read_only(t, a, dst)
+        else:
+            await self._writable(t, a, dst)
+
+    async def _writable(
+        self, t: remote.Target, a: dict[str, Any], dst: str, *, dirs_only: bool = False
+    ) -> None:
+        """u+w on a read-write copy (all of it) or on the cache's folders: versions arrive read-only."""
+        kind = "-type d " if dirs_only else ""
+        o = await remote.sh(t, f"find {dst} {kind}-exec chmod u+w {{}} +", timeout_s=3600)
+        if o.returncode:
+            raise remote.RemoteError(
+                f"Making {a['name']} writable on {t.host} failed: {(o.stderr or o.stdout).strip()[-300:]}"
+            )
 
     # -- back -----------------------------------------------------------------------------------------
     async def _list(self, t: remote.Target, python: str, path: str) -> dict[str, Any]:

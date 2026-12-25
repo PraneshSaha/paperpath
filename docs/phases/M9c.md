@@ -299,6 +299,21 @@ the same **Add files…** on each attached volume in the experiment's Volumes ca
   staging, writer refusal, lease blocks a read-write attach meanwhile. Integration: pick (osascript faked),
   upload, add, reveal (faked `open`). Headed in `m9c.sh`: add from a faked pick with unzip, from a drop, from
   the experiment page; the new version and files show; Stop; writer-live disabled; 390 and 1280 px.
+- **Status (2026-12-25): built.** `services/volume_add.py` (sources, describe, uploads, staging, unzip, the
+  background add), `services/desktop.py` (Finder and the picker in one place; `experiments.open_folder` uses
+  it; dev fakes `PAPERPATH_FAKE_OPEN` / `PAPERPATH_FAKE_PICK`), `volumes.py` (read-only versions in
+  `commit_version`, writable clones, `ADDS`, `reveal`, the boot `sweep`), routes in `api/volumes.py`, the
+  shared `components/volumes/AddFiles.tsx` on Runs → Volumes and each attached volume of an experiment.
+  Two departures, both checked: remote read-write copies and the host cache's folders get an explicit
+  `chmod u+w` after sending instead of rsync `--chmod` (macOS's rsync didn't apply it; the SSH test caught
+  a read-only checkpoint); the experiment card keeps its Read-only / Read-write switch where the mock showed
+  a pill. Pick tokens dropped (Fable 11). Tests: `test_volume_add.py` (unit), `test_volume_add_api.py`;
+  tests that seeded files into versions go through `tests/backend/fixtures/volumes.seed`. Headed m9c 47/47
+  (V E P A L Z; new A1–A15, E6b).
+  **For the user to check live** (nothing here opens a real picker or Finder): Choose files… brings the
+  Mac's picker to the front over the browser; macOS may ask PaperPath's process for access to Downloads,
+  Desktop or Documents the first time (a refusal shows a sentence naming the folder); Show in Finder opens
+  the newest version; adding the KTH `walking.zip` (242 MB) with Unzip gives `walking/` with 100 clips.
 
 ## §R Review log
 Fable, 2026-12-19, read-only. 27 findings; all accepted.

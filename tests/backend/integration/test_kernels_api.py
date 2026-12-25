@@ -156,13 +156,15 @@ def test_run_cells_batches_reattach_lost_and_stop(app_client, settings):
 def test_a_kernel_attaches_volumes_and_keeps_what_it_wrote(app_client, settings):
     """M9c-1: a notebook kernel on this Mac gets the experiment's volumes like a run; Stop makes the
     read-write clone the next version, and a second kernel can't write the same volume meanwhile."""
+    from tests.backend.fixtures.volumes import seed
+
     from paperpath.services import volumes as vol
 
     c = app_client
     src = "import os, pathlib\np = pathlib.Path(os.environ['PP_VOL_NBVOL'])\n(p / 'w.txt').write_text('from the kernel')\nprint(sorted(x.name for x in p.iterdir()))"
     e, rel, ids = setup_nb(c, settings, [src])
     v = c.post("/api/volumes", json={"name": "nbvol"}).json()
-    (vol.version_dir(settings.home, v["id"], 1) / "seed.txt").write_text("s")
+    seed(settings.home, v["id"], 1, "seed.txt", "s")
     c.put(f"/api/experiments/{e}/volumes", json={"volumes": [{"volume_id": v["id"], "mode": "rw"}]})
     assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
     assert kernel_is(c, e, rel, "idle")

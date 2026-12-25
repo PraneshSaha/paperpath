@@ -84,10 +84,10 @@ class Runtime:
         # notebook kernels outlive PaperPath: follow the live ones again (M9b-1b)
         rt.parts["kernels"] = kernels.Kernels(rt)
         await rt.parts["kernels"].boot()
-        # volume clones of runs that ended while PaperPath was closed become versions (M9c-1 §c.6)
+        # leftover staging is cleared; volume clones of runs that ended while PaperPath was closed become versions
         from paperpath.services import volumes
 
-        rt.parts["volumes_boot"] = asyncio.create_task(volumes.release_stale(rt.db, rt.settings.home))
+        rt.parts["volumes_boot"] = asyncio.create_task(volumes.boot(rt.db, rt.settings.home))
         # remote runs still going are followed again; leftover paperpath-* pods are terminated (M6 §1.3)
         rt.parts["impl_boot"] = asyncio.create_task(_remote_boot(rt.parts["impl"]))
         # PAPERPATH_TB_IDLE_S shortens the idle shutdown for scenario runs

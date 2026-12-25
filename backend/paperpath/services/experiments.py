@@ -14,8 +14,6 @@ import re
 import shlex
 import shutil
 import sqlite3
-import subprocess
-import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -327,12 +325,12 @@ def remove(c: sqlite3.Connection, home: Path, eid: str) -> str | None:
 
 
 def open_folder(home: Path, eid: str) -> None:
-    d = folder(home, eid)
-    if sys.platform != "darwin":
-        raise ExperimentError(f"Open it yourself: {d}", 409)
-    if not d.is_dir():
-        raise ExperimentError("The folder is missing.", 404)
-    subprocess.Popen(["open", str(d)])
+    from paperpath.services import desktop
+
+    try:
+        desktop.open_in_finder(folder(home, eid))
+    except desktop.DesktopError as e:
+        raise ExperimentError(str(e), e.status) from None
 
 
 # ---- files ---------------------------------------------------------------------------------------------

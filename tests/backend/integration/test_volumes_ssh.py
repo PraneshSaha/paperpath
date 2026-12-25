@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from tests.backend.fixtures import sshd
+from tests.backend.fixtures.volumes import seed
 from tests.backend.integration.test_impl_api import wait_for, world  # noqa: F401
 from tests.backend.integration.test_journal_api import _new
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
@@ -77,8 +78,8 @@ def test_ssh_volumes_sync_mirror_cache_and_stop(client, world, tmp_path, monkeyp
         client.patch(f"/api/experiments/{eid}", json={"runner_id": h["id"], "command": "python main.py 6"})
         ck = client.post("/api/volumes", json={"name": "ckpts"}).json()
         data = client.post("/api/volumes", json={"name": "data"}).json()
-        (vol.version_dir(home, ck["id"], 1) / "old.txt").write_text("to be deleted")
-        (vol.version_dir(home, data["id"], 1) / "train.txt").write_text("hello")
+        seed(home, ck["id"], 1, "old.txt", "to be deleted")
+        seed(home, data["id"], 1, "train.txt", "hello")
         client.put(f"/api/experiments/{eid}/volumes", json={"volumes": [
             {"volume_id": ck["id"], "mode": "rw"}, {"volume_id": data["id"], "mode": "ro"}]})  # fmt: skip
 
@@ -99,7 +100,10 @@ def test_ssh_volumes_sync_mirror_cache_and_stop(client, world, tmp_path, monkeyp
         # the second run: data v1 is cached on the host; Stop mid-run still keeps what was written
         client.patch(f"/api/experiments/{eid}", json={"command": "python main.py 120"})
         rid = _start(client, eid)
-        wait_for(lambda: "Synced ckpts" in _log(client, rid), 200, 0.5)
+        try:
+            wait_for(lambda: "Synced ckpts" in _log(client, rid), 200, 0.5)
+        except AssertionError:
+            raise AssertionError(_log(client, rid)) from None
         assert "data v1 is on" in _log(client, rid)
         client.post(f"/api/impl/runs/{rid}/stop")
         run2 = _done(client, rid)

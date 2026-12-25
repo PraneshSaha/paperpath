@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from tests.backend.fixtures import sshd
+from tests.backend.fixtures.volumes import seed
 from tests.backend.integration.test_kernels_api import kernel_is, nb, setup_nb, supervisor_pids, text, wait
 
 from paperpath.runners import envs, remote
@@ -79,7 +80,7 @@ def test_ssh_kernel_runs_pushes_pulls_reattaches_and_stops(app_client, settings,
     folder = settings.home / "experiments" / e
     (folder / "helper.py").write_text("X = 1\n")
     v = c.post("/api/volumes", json={"name": "nbvol"}).json()
-    (vol.version_dir(settings.home, v["id"], 1) / "seed.txt").write_text("s")
+    seed(settings.home, v["id"], 1, "seed.txt", "s")
     c.put(f"/api/experiments/{e}/volumes", json={"volumes": [{"volume_id": v["id"], "mode": "rw"}]})
 
     # start: free and immediate; the toolbar shows the host and steps until the kernel is idle

@@ -1,6 +1,6 @@
 /** Volumes (docs/phases/M9c.md, M9c-1): named folders on this Mac that runs attach read-only or read-write,
  * with versions; API and types. */
-import { del, get, patch, post, put } from "./api";
+import { api, del, get, patch, post, put } from "./api";
 
 const enc = encodeURIComponent;
 
@@ -37,12 +37,43 @@ export interface Volume {
   writer: string | null;
   /** the newest complete checkpoint in the latest version (what Continue from resumes) */
   checkpoint: string | null;
+  /** adding files (§c.12): the add running now, or how the last one ended */
+  adding: AddState | null;
+}
+/** One add of files from this Mac (docs/phases/M9c.md §c.12). */
+export interface AddState {
+  state: "running" | "done" | "stopped" | "failed";
+  phase: "copying" | "checking" | "saving";
+  done: number;
+  total: number;
+  /** the version it started from, and the one it made */
+  from: number | null;
+  n: number | null;
+  message: string | null;
+  refused: string[];
+  refused_count: number;
+  /** old versions pruned to keep the newest `keep_versions` */
+  dropped: number[];
+}
+/** A picked file or folder, described by the server. */
+export interface PickItem {
+  name: string;
+  path: string;
+  display: string;
+  folder: boolean;
+  files: number;
+  bytes: number;
+  refused: string[];
+  refused_count: number;
+  zip: { files: number; bytes: number; folder: string; encrypted: boolean } | null;
 }
 export interface VolumeList {
   volumes: Volume[];
   bytes: number;
   quota: number;
   clones: boolean;
+  /** Finder and the Mac's file picker can be used */
+  desktop: boolean;
 }
 /** A volume an experiment's runs attach by default. */
 export interface ExpVolume {
@@ -50,7 +81,11 @@ export interface ExpVolume {
   mode: VolumeMode;
   name: string;
   env_name: string;
+  latest: number | null;
+  files: number;
   bytes: number;
+  /** the run or notebook writing it now */
+  writer: string | null;
 }
 /** A run's (or notebook's) attachment and its sync state. */
 export interface Attachment {
@@ -92,7 +127,33 @@ export const volumes = {
   remove: (id: string) => del(`/volumes/${enc(id)}`),
   setExperiment: (eid: string, vols: { volume_id: string; mode: VolumeMode }[]) =>
     put<{ volumes: ExpVolume[]; warning: string | null }>(`/experiments/${enc(eid)}/volumes`, { volumes: vols }),
+  /** the Mac's own picker; [] when cancelled */
+  pick: (kind: "files" | "folder") => post<{ items: PickItem[] }>("/system/pick", { kind }),
+  reveal: (id: string) => post<{ ok: boolean }>(`/volumes/${enc(id)}/reveal`),
+  newUpload: (id: string) => post<{ upload: string }>(`/volumes/${enc(id)}/uploads`),
+  /** one dropped file as the raw body */
+  sendFile: (id: string, upload: string, rel: string, file: Blob) =>
+    api<{ bytes: number }>(`/volumes/${enc(id)}/uploads/${enc(upload)}?path=${enc(rel)}`, { method: "PUT", body: file }),
+  dropUpload: (id: string, upload: string) => del(`/volumes/${enc(id)}/uploads/${enc(upload)}`),
+  add: (id: string, b: { paths: string[]; uploads: string[]; into: string; unzip: boolean }) => post<AddState>(`/volumes/${enc(id)}/add`, b),
+  stopAdd: (id: string) => post<{ add: AddState | null }>(`/volumes/${enc(id)}/add/stop`),
 };
+
+/** The versions an add would prune: the newest `keep_versions` are kept (the new one counts), and pinned or
+ * in-use ones never go. Mirrors volumes.prune. */
+export function prunedByAdd(v: Pick<Volume, "keep_versions" | "versions">): number[] {
+  const ns = v.versions.map((x) => x.n).sort((a, b) => b - a);
+  const keep = new Set(ns.slice(0, Math.max(0, v.keep_versions - 1)));
+  return v.versions.filter((x) => !keep.has(x.n) && !x.pinned && !x.held).map((x) => x.n).sort((a, b) => a - b);
+}
+
+/** Where a file lands in the volume: `into/rel`. */
+export function joinRel(...parts: string[]): string {
+  return parts
+    .map((p) => p.replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean)
+    .join("/");
+}
 
 /** "synced at the end · new version v4" / "syncing" / "partial: …" — one line per attachment. */
 export function syncText(a: Attachment, live: boolean): string {

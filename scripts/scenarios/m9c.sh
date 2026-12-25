@@ -1,11 +1,13 @@
 #!/bin/zsh
 # M9c-1 acceptance scenarios (docs/phases/M9c.md §c.7): volumes, driven through a real, headed browser.
-# Usage: m9c.sh <section>   V E P L Z
+# Usage: m9c.sh <section>   V E P A L Z
 #   V Runs → Volumes: New volume, the detail (env var, versions, keep, checkpoint pattern), Remove with its in-page confirm
 #   E the experiment's Volumes card (attach, Read-only/Read-write, the hints), a local run writing a checkpoint,
 #     Remove refused while it runs, the run's sync line, Continue from and Keep outputs as a volume
 #   P the RunPod confirmation (fake RunPod API): the volumes, the upload estimate, the keep-the-pod-up select
 #     feeding At most; Continue from counted; nothing is rented (Cancel)
+#   A add files (§c.12): Show in Finder and the picker (both faked: PAPERPATH_FAKE_OPEN / _PICK), unzip, a
+#     folder, files dropped in the panel, the experiment card's Add files…, the panel at 390 px
 #   L layout at 390 and 1280 px · Z no page errors
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR, WORK, and a server started by `m6.sh up` (app 7916, fake RunPod
 # 7990) with a RunPod test key saved. The experiment runs on this Mac with uv.
@@ -116,6 +118,8 @@ E)  # the experiment's Volumes card, a local run writing to the volume, and what
   check E6 "while it runs, the run shows its volume line" '
     const ok=await waitFor(()=>q("[data-testid=run-volume-line]"), 20000); return [!!ok && /ckpts/.test(txt("[data-testid=run-volume-line]")), txt("[data-testid=run-volume-line]")];'
   go /runs/volumes; sleep 2
+  check E6b "while a run writes ckpts, Add files is disabled and says why" '
+    const b=q("[data-testid=volume-detail] [data-testid=volume-add]"); return [!!b && b.disabled && /stops writing/.test(b.title) && /Adding waits until/.test(txt("[data-testid=volume-detail]")), (b?.title||"no button")];'
   click '[data-testid=volume-remove]'; click '[data-testid=volume-remove-confirm]'; sleep 1.5
   check E7 "Remove is refused while a run has it attached, and says why; the volume stays" '
     const v=await vol("ckpts"); return [!!v && !!q("[data-testid=volume-detail] [role=alert]") , txt("[data-testid=volume-detail]").slice(-180)];'
@@ -165,6 +169,94 @@ P)  # the RunPod confirmation with a read-write volume attached
     const t=txt("[data-testid=pc-volumes]"); return [/ckpts/.test(t) && /read-write/.test(t), t.slice(0,120)];'
   js 'btnByText("Cancel", q("[role=dialog]")).click(); return "ok";' >/dev/null; sleep 1
   js 'setSel(q("[data-testid=exp-runner]"), "local"); return "ok";' >/dev/null; sleep 1.5
+  ;;
+
+A)  # add files to a volume: Finder, the picker (faked), unzip, a folder, drops, the experiment card
+  DL=$WORK/dl; mkdir -p $DL/clips
+  python3 -c "
+import zipfile,sys
+with zipfile.ZipFile(sys.argv[1]+'/walking.zip','w') as z:
+    [z.writestr(f'walking/person0{i}_walking.avi', b'clip'*100) for i in range(3)]
+    z.writestr('__MACOSX/walking/._x', b'junk')
+" $DL
+  print 'person,action' > $DL/labels.csv; print a > $DL/clips/a.avi; print b > $DL/clips/b.avi
+  python3 -c 'import json,sys; d=sys.argv[1]; json.dump({"files":[d+"/walking.zip", d+"/labels.csv"], "folder":[d+"/clips"]}, open(sys.argv[2],"w"))' $DL $WORK/pick.json
+  apiSh POST /volumes '{"name":"kth-walking"}' >/dev/null
+  go /runs/volumes; sleep 2
+  js 'rowOf("kth-walking").click(); return "ok";' >/dev/null; sleep 1
+  check A1 "the volume shows Add files… and Show in Finder" '
+    return [!!q("[data-testid=volume-detail] [data-testid=volume-add]") && !!q("[data-testid=volume-reveal]"), txt("[data-testid=volume-detail]").slice(0,120)];'
+  click '[data-testid=volume-reveal]'; sleep 1
+  opened=$(cat $WORK/opened.log 2>/dev/null | tail -1)
+  shcheck A2 "Show in Finder opens the newest version's folder (faked) and says it's locked" $([[ "$opened" == */volumes/vol-*/v1 ]] && echo 1 || echo 0) "$opened"
+  check A2b "the toast says the version is locked and to add files here" '
+    return [/locked/.test(toastTxt()), toastTxt()];'
+  click '[data-testid=volume-detail] [data-testid=volume-add]'
+  check A3 "Add files opens the panel: Choose files…, Choose a folder…, or drop" '
+    await waitFor(()=>q("[data-testid=add-drop]")); const t=txt("[role=dialog]");
+    return [/Add files to kth-walking/.test(t) && !!q("[data-testid=add-pick-files]") && !!q("[data-testid=add-pick-folder]") && /drop files here/.test(t), t.slice(0,160)];'
+  click '[data-testid=add-pick-files]'; sleep 1.5
+  check A4 "picked files are listed with sizes; a zip offers Unzip; the summary counts the zip as its clips" '
+    await waitFor(()=>q("[data-testid=add-summary]")); const s=txt("[data-testid=add-summary]");
+    return [qa("[data-testid=add-items] li").length===2 && !!q("[data-testid=add-unzip]") && /v2 will be v1 plus 4 files/.test(s), txt("[data-testid=add-items]")+" | "+s];'
+  click '[data-testid=add-pick-folder]'; sleep 1.5
+  check A5 "a picked folder is added to the list with its file count" '
+    const t=txt("[data-testid=add-items]"); return [qa("[data-testid=add-items] li").length===3 && /clips/.test(t) && /2 files/.test(t) && /plus 6 files/.test(txt("[data-testid=add-summary]")), t];'
+  shot A5-add-panel
+  click '[data-testid=add-save]'
+  check A6 "Save makes v2 in the background; the panel says Saved as v2 and the toast too" '
+    const ok=await waitFor(()=>/Saved as v2/.test(txt("[data-testid=add-ended]")||""), 30000); return [!!ok && /Saved as v2 of kth-walking/.test(toastTxt()), txt("[role=dialog]").slice(0,200)];'
+  check A7 "v2 holds the unzipped clips (no __MACOSX), labels.csv and the folder; v1 is still empty" '
+    const v=await vol("kth-walking"); const top=v.top.map(f=>f.name+":"+f.files).sort().join(",");
+    return [v.latest===2 && v.files===6 && top==="clips/:2,labels.csv:1,walking/:3" && v.versions.find(x=>x.n===1).files===0 && v.versions[0].note==="Added from this Mac", top+" · "+v.files];'
+  click '[data-testid=add-done]'; sleep 1
+  check A8 "the detail now lists v2 (Added from this Mac) and its files" '
+    const t=txt("[data-testid=volume-versions]"); return [/^v2\b/.test(t) && /Added from this Mac/.test(t) && /walking\//.test(txt("[data-testid=volume-files]")), t.slice(0,120)];'
+  # files dropped in the panel are sent from the browser
+  click '[data-testid=volume-detail] [data-testid=volume-add]'; sleep 1
+  js 'const dt=new DataTransfer(); dt.items.add(new File(["hello notes"],"notes.txt",{type:"text/plain"})); q("[data-testid=add-drop]").dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true})); return "ok";' >/dev/null; sleep 1
+  check A9 "a dropped file is listed as dropped" '
+    return [/notes\.txt \(dropped\)/.test(txt("[data-testid=add-items]")) && /v3 will be v2 plus 1 file/.test(txt("[data-testid=add-summary]")), txt("[data-testid=add-items]")];'
+  fill '[data-testid=add-into]' 'docs'
+  click '[data-testid=add-save]'
+  check A10 "Save sends it and makes v3 with docs/notes.txt" '
+    await waitFor(()=>/Saved as v3/.test(txt("[data-testid=add-ended]")||""), 30000); const v=await vol("kth-walking");
+    return [v.latest===3 && v.top.some(f=>f.name==="docs/") && v.files===7, JSON.stringify(v.top)];'
+  click '[data-testid=add-done]'; sleep 0.5
+  # the experiment page: Add files… on an attached volume opens the same panel
+  EX=$(EXP)
+  CUR=$(apiSh GET /experiments/$EX | python3 -c "import sys,json; print(json.dumps([{'volume_id':v['volume_id'],'mode':v['mode']} for v in json.load(sys.stdin)['volumes']]))")
+  KV=$(apiSh GET /volumes | python3 -c "import sys,json; print([v['id'] for v in json.load(sys.stdin)['volumes'] if v['name']=='kth-walking'][0])")
+  NEWV=$(python3 -c "import sys,json; c=json.loads(sys.argv[1]); c.append({'volume_id':sys.argv[2],'mode':'ro'}); print(json.dumps({'volumes':c}))" "$CUR" $KV)
+  apiSh PUT /experiments/$EX/volumes "$NEWV" >/dev/null
+  go "/journal/$EX"; sleep 3
+  check A11 "the experiment card's kth-walking row: Add files…, Detach, and v3 · 7 files · size · PP_VOL_KTH_WALKING" '
+    const r=qa("[data-testid=attached-volume]").find(x=>/kth-walking/.test(x.innerText)); const l=norm(r?.querySelector("[data-testid=attached-volume-line]")?.innerText);
+    return [!!r?.querySelector("[data-testid=volume-add]") && !!r?.querySelector("[data-testid=volume-detach]") && /^v3 · 7 files · .* · PP_VOL_KTH_WALKING/.test(l), l];'
+  js 'qa("[data-testid=attached-volume]").find(x=>/kth-walking/.test(x.innerText)).querySelector("[data-testid=volume-add]").click(); return "ok";' >/dev/null; sleep 1
+  check A12 "it opens the same panel for that volume" '
+    return [/Add files to kth-walking/.test(txt("[role=dialog]")) && !!q("[data-testid=add-drop]"), txt("[role=dialog]").slice(0,80)];'
+  click '[data-testid=add-pick-files]'; sleep 1.5
+  js 'const u=q("[data-testid=add-unzip]"); u.click(); return String(u.checked);' >/dev/null
+  click '[data-testid=add-save]'
+  check A13 "unzip off keeps the zip itself; v4 is made and the card line follows" '
+    await waitFor(()=>/Saved as v4/.test(txt("[data-testid=add-ended]")||""), 30000); const v=await vol("kth-walking");
+    return [v.latest===4 && v.top.some(f=>f.name==="walking.zip"), JSON.stringify(v.top.map(f=>f.name))];'
+  click '[data-testid=add-done]'; sleep 2
+  check A14 "the card line shows v4" '
+    const r=qa("[data-testid=attached-volume]").find(x=>/kth-walking/.test(x.innerText)); return [/^v4 · /.test(norm(r.querySelector("[data-testid=attached-volume-line]").innerText)), norm(r.innerText)];'
+  shot A14-experiment-card
+  $AB set viewport 390 860 >/dev/null 2>&1
+  go /runs/volumes; sleep 2.5
+  js 'rowOf("kth-walking").click(); return "ok";' >/dev/null; sleep 1
+  click '[data-testid=volume-detail] [data-testid=volume-add]'; sleep 1
+  click '[data-testid=add-pick-files]'; sleep 1.5
+  check A15 "at 390 px the panel fills the width with no page overflow; its buttons are on screen" '
+    const d=q("[role=dialog]").getBoundingClientRect(); const s=q("[data-testid=add-save]").getBoundingClientRect(); const over=document.documentElement.scrollWidth-innerWidth;
+    return [d.width<=innerWidth+1 && s.right<=innerWidth+1 && s.bottom<=innerHeight+1 && over<=1, Math.round(d.width)+"px panel · save at "+Math.round(s.right)+","+Math.round(s.bottom)];'
+  shot A15-add-390
+  js 'btnByText("Cancel", q("[role=dialog]")).click(); return "ok";' >/dev/null
+  $AB set viewport 1440 900 >/dev/null 2>&1
   ;;
 
 L)  # layout at phone and laptop widths

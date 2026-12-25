@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.backend.fixtures.volumes import seed
 from tests.backend.integration.test_impl_api import install, wait_for, world  # noqa: F401
 from tests.backend.integration.test_journal_api import _new
 from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
@@ -72,8 +73,8 @@ def test_local_volumes_rw_ro_versions_continue_and_keep_outputs(client, world, s
     assert client.post("/api/volumes", json={"name": "ckpts"}).status_code == 409
     assert client.post("/api/volumes", json={"name": "Bad Name"}).status_code == 422
     # seed: the data volume's v1 gets a file (as a run would), the checkpoint volume a model
-    (vol.version_dir(home, data["id"], 1) / "train.txt").write_text("hello")
-    (vol.version_dir(home, ck["id"], 1) / "model.pt").write_text("original")
+    seed(home, data["id"], 1, "train.txt", "hello")
+    seed(home, ck["id"], 1, "model.pt", "original")
 
     r = client.put(f"/api/experiments/{eid}/volumes", json={"volumes": [
         {"volume_id": ck["id"], "mode": "rw"}, {"volume_id": data["id"], "mode": "ro"}]})  # fmt: skip

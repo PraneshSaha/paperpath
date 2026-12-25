@@ -60,6 +60,7 @@ server_up() {
     PYTHON_KEYRING_BACKEND=tests.backend.fixtures.file_keyring.FileKeyring PP_TEST_KEYRING=$WORK/keyring.json \
     PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config PAPERPATH_RUNPOD_API=$FAKE/v2 \
     PAPERPATH_RUNPOD_REMOTE_DIR="$WORK/pods/{pod}" \
+    PAPERPATH_FAKE_PICK=$WORK/pick.json PAPERPATH_FAKE_OPEN=$WORK/opened.log \
     nohup uv run paperpath serve --port ${BASE##*:} >> $WORK/server.log 2>&1 & echo $! > $WORK/server.pid)
   for i in $(seq 1 60); do curl -s $BASE/api/health >/dev/null && return 0; sleep 1; done; echo "  (server didn't start)"
 }

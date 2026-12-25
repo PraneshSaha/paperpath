@@ -48,6 +48,7 @@ export const EVENT_TYPES = [
   "notebook.kernel",
   "notebook.renamed",
   "volumes.changed",
+  "volumes.add", // adding files to a volume (M9c §c.12): {volume_id, state, phase, done, total, n, message}
   "overflow",
 ] as const;
 

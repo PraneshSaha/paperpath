@@ -16,6 +16,7 @@ import { bytes } from "../../lib/impl";
 import type { ContinueFrom, ExpRun, Experiment } from "../../lib/journal";
 import { cn } from "../../lib/utils";
 import { MODE_LABEL, syncText, volumes, type Attachment, type VolumeMode } from "../../lib/volumes";
+import { AddFilesButton } from "./AddFiles";
 
 const MODES = [
   { value: "ro" as const, label: MODE_LABEL.ro },
@@ -70,18 +71,31 @@ export function ExperimentVolumes({ e }: { e: Experiment }) {
         <p className="m-0 text-[13px] text-muted">None. Attach a volume to give runs data, weights or checkpoints that outlive a run.</p>
       ) : (
         <div className="flex flex-col">
-          {e.volumes.map((v) => (
-            <div key={v.volume_id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-line py-2 first:border-t-0" data-testid="attached-volume">
-              <b className="truncate font-mono text-[13px]">{v.name}</b>
-              <Segmented label={`${v.name} access`} value={v.mode} options={MODES} onChange={(m) => save.mutate(cur.map((x) => (x.volume_id === v.volume_id ? { ...x, mode: m } : x)))} />
-              <Button size="sm" variant="ghost" aria-label={`Detach ${v.name}`} onClick={() => save.mutate(cur.filter((x) => x.volume_id !== v.volume_id))} data-testid="volume-detach">
-                <X size={13} aria-hidden />
-              </Button>
-              <span className="col-span-3 text-[12.5px] text-muted">
-                {bytes(v.bytes)} · {v.mode === "rw" ? "changes sync back while a run goes and when it ends; a new version each run" : "a fixed version; runs can't change it"} · <code>{v.env_name}</code>
-              </span>
-            </div>
-          ))}
+          {e.volumes.map((v) => {
+            const full = all.data?.volumes.find((x) => x.id === v.volume_id);
+            return (
+              <div key={v.volume_id} className="flex flex-col gap-1 border-t border-line py-2 first:border-t-0" data-testid="attached-volume">
+                <div className="flex items-center gap-2">
+                  <b className="min-w-0 flex-1 truncate font-mono text-[13px]" title={v.name}>
+                    {v.name}
+                  </b>
+                  <Button size="sm" variant="ghost" aria-label={`Detach ${v.name}`} title="Detach" onClick={() => save.mutate(cur.filter((x) => x.volume_id !== v.volume_id))} data-testid="volume-detach">
+                    <X size={13} aria-hidden />
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Segmented label={`${v.name} access`} value={v.mode} options={MODES} onChange={(m) => save.mutate(cur.map((x) => (x.volume_id === v.volume_id ? { ...x, mode: m } : x)))} />
+                  {full && <AddFilesButton v={full} desktop={Boolean(all.data?.desktop)} />}
+                </div>
+                <span className="text-[12.5px] text-muted" data-testid="attached-volume-line">
+                  {v.latest != null ? `v${v.latest} · ` : ""}
+                  {v.files} file{v.files === 1 ? "" : "s"} · {bytes(v.bytes)} · <code>{v.env_name}</code>
+                  {v.writer ? ` · being written by ${v.writer}` : ""}
+                </span>
+                <span className="text-[12.5px] text-muted">{v.mode === "rw" ? "Changes sync back while a run goes and when it ends; a new version each run." : "A fixed version; runs can't change it. Files you add make a new version the next run gets."}</span>
+              </div>
+            );
+          })}
         </div>
       )}
       <span className="text-[12px] text-muted">
