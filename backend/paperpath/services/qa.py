@@ -85,6 +85,48 @@ class _Run:
     quote: str = ""
     response_entry_id: str | None = None
     agent_run_id: str | None = None
+    review: _Review | None = None
+
+
+@dataclass
+class _Review:
+    """A pass review turn: the pass, its numbered answers and the score that goes with it (M14)."""
+
+    pass_no: int
+    title: str
+    path_id: str | None
+    snapshot: list[dict[str, Any]]
+    stored: list[dict[str, Any]] | None
+    items: list[dict[str, Any]]
+    score_id: str | None = None
+    wait: str | None = None
+
+    def prompt_items(self) -> list[dict[str, Any]]:
+        """The answers as the reviewer sees them: numbered, neutralised (they're the learner's text)."""
+        from paperpath.agents.deps import data_text
+
+        return [
+            {
+                "n": it["n"],
+                "question": data_text(it["question"], 600),
+                "answer": data_text(it["answer"], 4000),
+                "removed": bool(it["removed"]),
+            }
+            for it in self.items
+        ]
+
+
+def _review(c: Any, paper_id: int, pass_no: int, path_id: str | None, thread: Any) -> _Review:
+    """The pass's numbered answers for a review turn (a new review, or a follow-up in a pass thread)."""
+    from paperpath.services import passes
+
+    stored = json.loads(thread[5]) if thread is not None and thread[5] else None
+    tpath = path_id or (thread[4] if thread is not None else None)
+    # a pass 2 thread whose path was deleted: its answers are gone with the path's dimensions
+    path_gone = thread is not None and pass_no == 2 and thread[4] is None and stored is not None
+    pr = passes.pass_review(c, paper_id, pass_no, tpath)
+    snapshot, items = passes.number_items(stored, pr, path_gone=path_gone)
+    return _Review(pass_no, pr["title"], pr["path_id"], snapshot, stored, items)
 
 
 # ---- service --------------------------------------------------------------------------------------
@@ -154,21 +196,17 @@ class QAService:
             f = library.current_file(c, req.paper_id)
             thread = (
                 c.execute(
-                    "SELECT id, conversation_id, paper_id, pass_no, path_id FROM threads WHERE id = ?",
+                    "SELECT id, conversation_id, paper_id, pass_no, path_id, review_items_json, pass_score_id "
+                    "FROM threads WHERE id = ?",
                     (req.thread_id,),
                 ).fetchone()
                 if req.thread_id
                 else None
             )
             pass_no = req.pass_review or (thread[3] if thread else None)
-            review = None
-            if pass_no and paper is not None:
-                from paperpath.services import passes
-
-                ptitle, items = passes.review_items(
-                    c, req.paper_id, int(pass_no), req.path_id or (thread[4] if thread else None)
-                )
-                review = (int(pass_no), ptitle, items)
+            review: _Review | None = None
+            if pass_no and paper is not None and (thread is None or thread[2] == req.paper_id):
+                review = _review(c, req.paper_id, int(pass_no), req.path_id, thread)
         if paper is None:
             raise AskError("That paper isn't in the library.", 404)
         if req.thread_id and (thread is None or thread[2] != req.paper_id):
@@ -184,8 +222,15 @@ class QAService:
 
         thread_id = thread[0] if thread else None
         conversation_id = thread[1] if thread else f"pop-{run_id}"
+        if review is not None and thread is None:
+            # M14: the score starts (or is reused) with the review; the review waits for it in _run
+            review.score_id = await self._start_score(req.paper_id, review)
+            review.wait = review.score_id
         if req.mode == "thread" and thread is None:
             thread_id, conversation_id = await self._new_thread(req, f, quote, review=review)
+        elif review is not None and thread is not None:
+            await self._renumber(thread[0], review)
+            review.score_id = await self._unsent_score(req.paper_id, conversation_id, review)
         if req.question.strip() and req.pass_review is None:  # a question you asked: the research checklist
             from paperpath.services import research
 
@@ -208,15 +253,16 @@ class QAService:
         state = QARunState(emit_ref=lambda ref: self._ref(run, ref))
         question = req.question.strip()
         if review is not None and not question:
-            question = f"Review my Pass {review[0]} answers ({review[1]})."
+            question = f"Review my Pass {review.pass_no} answers ({review.title})."
         deps = ReaderQADeps(
             paper=PaperCtx(paper_id=paper[0], title=paper[1], year=paper[2]),
             anchor=anchor,
-            input={"question": question, **({"review_items": review[2]} if review else {})},  # type: ignore[arg-type]
-            review=ReviewCtx(pass_no=review[0], title=review[1]) if review else None,
+            input={"question": question, **({"review_items": review.prompt_items()} if review else {})},  # type: ignore[arg-type]
+            review=ReviewCtx(pass_no=review.pass_no, title=review.title) if review else None,
             services=self.rt,
             qa=state,
         )
+        run.review = review
         attachments: list[Any] = []
         if image is not None:
             from pydantic_ai.messages import BinaryContent
@@ -274,13 +320,13 @@ class QAService:
         )
 
     async def _new_thread(
-        self, req: AskIn, f: dict[str, Any] | None, quote: str, *, review: tuple[int, str, Any] | None = None
+        self, req: AskIn, f: dict[str, Any] | None, quote: str, *, review: _Review | None = None
     ) -> tuple[str, str]:
         from paperpath.services import library
 
         thread_id = f"th-{uuid.uuid4().hex[:12]}"
         conversation_id = f"conv-{thread_id}"
-        title = f"Pass {review[0]} review: {review[1]}" if review else _title(req.question, quote)
+        title = f"Pass {review.pass_no} review: {review.title}" if review else _title(req.question, quote)
         now = library.now()
         from pydantic_ai.conversation_store import ConversationRecord
 
@@ -295,7 +341,11 @@ class QAService:
             if review:
                 from paperpath.services import passes
 
-                path_id = req.path_id or next((x["id"] for x in passes.primary_paths(c, req.paper_id)), None)
+                path_id = (
+                    review.path_id
+                    or req.path_id
+                    or next((x["id"] for x in passes.primary_paths(c, req.paper_id)), None)
+                )
             _insert_thread(
                 c,
                 thread_id,
@@ -305,9 +355,78 @@ class QAService:
                 conversation_id,
                 now,
                 path_id=path_id,
-                pass_no=review[0] if review else None,
+                pass_no=review.pass_no if review else None,
             )
+            if review:
+                c.execute(
+                    "UPDATE threads SET pass_score_id = ?, review_items_json = ? WHERE id = ?",
+                    (review.score_id, json.dumps(review.snapshot), thread_id),
+                )
         return thread_id, conversation_id
+
+    # -- pass reviews (M14) ------------------------------------------------------------------------
+    async def _start_score(self, paper_id: int, review: _Review) -> str | None:
+        """Start or reuse the pass's score; None when it can't be scored (no grader, no answers, unreadable
+        paper): the review runs without one and the card says why."""
+        from paperpath.services import pass_scores
+
+        if pass_scores.grader_reason(self.rt) is not None:
+            return None
+        try:
+            r = await pass_scores.launch(self.rt, paper_id, review.pass_no, review.path_id, again=False)
+        except pass_scores.ScoreError:
+            return None
+        return str(r["score_id"])
+
+    async def _renumber(self, thread_id: str, review: _Review) -> None:
+        """Keep the thread's numbering: written for an older thread, appended to for a new dimension."""
+        if review.snapshot != review.stored:
+            async with self.rt.db.write() as c:
+                c.execute(
+                    "UPDATE threads SET review_items_json = ? WHERE id = ?",
+                    (json.dumps(review.snapshot), thread_id),
+                )
+
+    async def _unsent_score(self, paper_id: int, conversation_id: str, review: _Review) -> str | None:
+        """A follow-up gets the scorecard again only on the first turn after a newer score exists."""
+        from paperpath.services import pass_scores
+
+        with self.rt.db.read() as c:
+            last = pass_scores.latest(c, paper_id, review.pass_no, review.path_id)
+        if last is None or last["status"] != "done":
+            return None
+        mark = f'score="{last["id"]}"'
+        for e in await self.rt.conversations.load_entries(conversation_id, scope=SCOPE) or []:
+            for part in getattr(e.message, "parts", []):
+                if isinstance(getattr(part, "content", None), str) and mark in part.content:
+                    return None
+        return str(last["id"])
+
+    async def _with_scorecard(self, deps: ReaderQADeps, review: _Review) -> None:
+        """Wait for the score (new reviews only; at most 120 s, shielded) and hand it to the reviewer as data."""
+        from paperpath.agents.deps import Input
+        from paperpath.services import pass_scores
+
+        if not review.score_id:
+            return
+        if review.wait:
+            await pass_scores.wait(self.rt, review.wait)
+        with self.rt.db.read() as c:
+            try:
+                card = pass_scores.card(c, review.score_id)
+            except pass_scores.ScoreError:
+                return
+        if card["status"] != "done" or deps.review is None:
+            return
+        numbering = {it["key"]: it["n"] for it in review.items}
+        deps.input = Input.model_validate(
+            {
+                **deps.input.model_dump(),
+                "scorecard": pass_scores.scorecard_for_prompt(card, numbering),
+                "scorecard_id": card["id"],
+            }
+        )
+        deps.review = deps.review.model_copy(update={"scored": True, "stale": bool(card["stale"])})
 
     def _pin(
         self, c: Any, paper_id: int, f: dict[str, Any] | None, a: AnchorIn | None, now: str
@@ -348,6 +467,8 @@ class QAService:
         flush = stream.flush
 
         try:
+            if run.review is not None:
+                await self._with_scorecard(deps, run.review)  # Stop here cancels the review, not the score
             async with agent_runs.slots(self.rt):
                 fr = await self.rt.factory.run(
                     AGENT,
@@ -484,12 +605,28 @@ class QAService:
     async def get_thread(self, thread_id: str) -> dict[str, Any]:
         with self.rt.db.read() as c:
             t = c.execute(
-                "SELECT t.id, t.paper_id, t.title, t.annotation_id, t.conversation_id, a.page, a.quote_exact, t.pass_no "
+                "SELECT t.id, t.paper_id, t.title, t.annotation_id, t.conversation_id, a.page, a.quote_exact, t.pass_no, "
+                "t.path_id, t.pass_score_id, t.review_items_json "
                 "FROM threads t LEFT JOIN annotations a ON a.id = t.annotation_id WHERE t.id = ?",
                 (thread_id,),
             ).fetchone()
             if t is None:
                 raise AskError("That thread doesn't exist.", 404)
+            review_items: list[dict[str, Any]] = []
+            if t[7] and t[10]:  # an older pass thread has no numbering until its next turn (§14.1.8)
+                from paperpath.services import passes
+
+                stored = json.loads(t[10])
+                gone = t[7] == 2 and t[8] is None
+                try:
+                    _, review_items = passes.number_items(
+                        stored,
+                        {"items": []} if gone else passes.pass_review(c, t[1], t[7], t[8]),
+                        path_gone=gone,
+                    )
+                except passes.PassError:
+                    review_items = []
+                review_items = [it for it in review_items if it["key"] in {s["key"] for s in stored}]
             refs = {
                 r[0]: json.loads(r[1])
                 for r in c.execute(
@@ -505,6 +642,9 @@ class QAService:
             "page": t[5],
             "quote": t[6],
             "pass_no": t[7],  # a pass review's pass (M7 "Discuss this pass"); null for other threads
+            "path_id": t[8],
+            "pass_score_id": t[9],  # the score the review started from (M14); never changes
+            "review_items": review_items,  # the numbered answers its chips name: current text by key
             "turns": turns_from_entries(entries, refs),
             "running": next((r.run_id for r in self.runs.values() if r.thread_id == thread_id), None),
         }

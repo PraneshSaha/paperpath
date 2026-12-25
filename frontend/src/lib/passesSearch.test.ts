@@ -12,4 +12,9 @@ describe("the wide passes view's URL", () => {
   it("caps an overlong thread id rather than passing it on", () => {
     expect(passesSearch({ thread: "t".repeat(200) }).thread).toHaveLength(64);
   });
+  it("keeps an answer chip's number (M14) and drops one that can't be", () => {
+    expect(passesSearch({ pass: "1", thread: "th-1", answer_n: "3" }).answer_n).toBe(3);
+    expect(passesSearch({ answer_n: "0" })).toEqual({});
+    expect(passesSearch({ answer_n: "2.5" })).toEqual({});
+  });
 });

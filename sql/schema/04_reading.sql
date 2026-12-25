@@ -64,6 +64,24 @@ CREATE TABLE pass_progress (
   PRIMARY KEY (paper_id, pass_no)
 ) WITHOUT ROWID;
 
+CREATE TABLE pass_scores (
+  id TEXT PRIMARY KEY,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  pass_no INTEGER NOT NULL CHECK (pass_no BETWEEN 1 AND 5),
+  path_id TEXT REFERENCES paths(id) ON DELETE CASCADE,
+  paper_file_id INTEGER REFERENCES paper_files(id) ON DELETE SET NULL,
+  status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+  answers_hash TEXT NOT NULL,
+  overall REAL,
+  answered INTEGER,
+  scored INTEGER,
+  result_json TEXT,
+  error TEXT,
+  agent_run_id TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
 CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, active_seconds INTEGER, finished_at TEXT, steps_met_at TEXT, reopened_at TEXT, reopen_seen_at TEXT);
 
 CREATE TABLE research_item_papers (
@@ -93,7 +111,7 @@ CREATE TABLE threads (
   id TEXT PRIMARY KEY, paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
   annotation_id TEXT REFERENCES annotations(id) ON DELETE SET NULL, path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   title TEXT, conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE, created_at TEXT, updated_at TEXT
-, pass_no INTEGER);
+, pass_no INTEGER, pass_score_id TEXT REFERENCES pass_scores(id) ON DELETE SET NULL, review_items_json TEXT);
 
 CREATE INDEX ix_annotations_paper_id_page ON annotations(paper_id, page);
 
@@ -108,6 +126,12 @@ CREATE INDEX ix_conversations_lineage_id ON conversations(lineage_id);
 CREATE INDEX ix_conversations_scope_updated_at ON conversations(scope, updated_at);
 
 CREATE INDEX ix_conversations_updated_at ON conversations(updated_at);
+
+CREATE INDEX ix_pass_scores_paper_file_id ON pass_scores(paper_file_id);
+
+CREATE INDEX ix_pass_scores_paper_id_pass_no ON pass_scores(paper_id, pass_no, created_at);
+
+CREATE INDEX ix_pass_scores_path_id ON pass_scores(path_id);
 
 CREATE INDEX ix_research_item_papers_paper_id ON research_item_papers(paper_id);
 
@@ -131,4 +155,9 @@ CREATE INDEX ix_threads_conversation_id ON threads(conversation_id);
 
 CREATE INDEX ix_threads_paper_id_updated_at ON threads(paper_id, updated_at);
 
+CREATE INDEX ix_threads_pass_score_id ON threads(pass_score_id);
+
 CREATE INDEX ix_threads_path_id ON threads(path_id);
+
+CREATE UNIQUE INDEX uq_pass_scores_running ON pass_scores(paper_id, pass_no, ifnull(path_id, ''))
+  WHERE status = 'running';

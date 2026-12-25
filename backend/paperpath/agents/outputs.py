@@ -224,6 +224,35 @@ class QuizGrades(BaseModel):
     grades: list[GradeItem]
 
 
+class ScorePoint(BaseModel):
+    text: str = Field(description="One short sentence to the learner")
+    passage: int = Field(default=0, description="The number of the passage it comes from; 0 if none")
+    quote: str = Field(
+        default="", description="Words copied exactly from that passage that show it; empty if none"
+    )
+
+
+class QuestionScore(BaseModel):
+    n: int = Field(description="The answer's number")
+    score: int | None = Field(
+        default=None, ge=0, le=4, description="0-4 against the anchors for its kind; null for an own answer"
+    )
+    right: list[ScorePoint] = Field(default=[], description="Up to 3 points that hold up")
+    wrong: list[ScorePoint] = Field(default=[], description="Up to 3 points that are wrong")
+    missing: list[ScorePoint] = Field(
+        default=[], description="Up to 3 important things the answer leaves out"
+    )
+
+
+class PassScore(BaseModel):
+    """Pass score grader (M14): a 0-4 score per answer with what's right, wrong and missing."""
+
+    questions: list[QuestionScore]
+    pass_missing: list[ScorePoint] = Field(
+        default=[], description="Up to 3 things the learner might be missing across the whole pass"
+    )
+
+
 class ReviewGrade(BaseModel):
     """Review grader: one free-text answer against a card's back."""
 

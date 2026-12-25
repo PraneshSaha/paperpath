@@ -778,7 +778,8 @@ def test_discussing_a_pass_is_a_review_thread_with_the_learners_answers(
             if isinstance(m, ModelRequest) and any(isinstance(p, UserPromptPart) for p in m.parts)
         )
         user = next(p.content for p in last.parts if isinstance(p, UserPromptPart))
-        seen.append({"instructions": last.instructions or "", "user": user})
+        if not info.output_tools:  # the review, not its score (M14: the grader runs first, structured)
+            seen.append({"instructions": last.instructions or "", "user": user})
         return ModelResponse(
             parts=[TextPart("Your problem statement holds (p. 1). What did earlier work fail at?")]
         )
@@ -834,3 +835,153 @@ def test_discussing_a_pass_is_a_review_thread_with_the_learners_answers(
         json={"paper_id": paper, "mode": "popover", "pass_review": 1, "anchor": {"page": 0, "quote": "x"}},
     )
     assert bad.status_code == 422
+
+
+# ---- M14: a score with every pass review; numbered answers ---------------------------------------------
+def _spy_runs(monkeypatch, rt, *, slow_score: float = 0.0, fail_score: bool = False) -> list:
+    """Record (agent_id, deps) of every factory run; optionally slow or break the pass score."""
+    import asyncio
+
+    seen: list = []
+    real = rt.factory.run
+
+    async def spy(agent_id, deps, **kw):
+        seen.append((agent_id, deps))
+        if agent_id == "pass_score":
+            if slow_score:
+                await asyncio.sleep(slow_score)
+            if fail_score:
+                raise RuntimeError("grader broke")
+        return await real(agent_id, deps, **kw)
+
+    monkeypatch.setattr(rt.factory, "run", spy)
+    return seen
+
+
+def _review_deps(seen: list) -> list:
+    return [d for a, d in seen if a == "reader_qa"]
+
+
+def test_a_pass_review_waits_for_its_score_and_gets_it_as_numbered_data(
+    lib_client, paper, fake_ai, events, monkeypatch
+):
+    rt = lib_client.app.app.state.runtime
+    seen = _spy_runs(monkeypatch, rt)
+    lib_client.put(
+        f"/api/papers/{paper}/passes/answers/p1.problem", json={"text": "Detectors run once per region."}
+    )
+    lib_client.put(f"/api/papers/{paper}/passes/answers/p1.failed", json={"text": "Earlier work was slow."})
+    r = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "pass_review": 1})
+    assert r.status_code == 202, r.text
+    done = wait_for(events, r.json()["run_id"], timeout=60)
+    assert done["type"] == "qa.done", done
+    order = [a for a, _ in seen]
+    assert order.index("pass_score") < order.index("reader_qa"), "the score lands before the review starts"
+
+    th = lib_client.get(f"/api/threads/{done['thread_id']}").json()
+    assert th["pass_score_id"] and th["pass_no"] == 1
+    card = lib_client.get(f"/api/pass-scores/{th['pass_score_id']}").json()
+    assert card["status"] == "done"
+    # the thread's numbering: every pass question in order, current text, the chips' source
+    assert [i["n"] for i in th["review_items"]] == [1, 2, 3, 4]
+    assert th["review_items"][0]["answer"] == "Detectors run once per region."
+    (deps,) = _review_deps(seen)
+    assert deps.review.scored is True and deps.review.stale is False
+    assert [x["n"] for x in deps.input.review_items] == [1, 2, 3, 4]
+    sc = deps.input.model_dump()["scorecard"]
+    assert {x["n"] for x in sc} == {1, 2, 3, 4}, "the scorecard is keyed to the thread's numbers"
+    # the reviewer marks paragraphs about an answer with a number the thread knows
+    import re
+
+    ns = {int(n) for n in re.findall(r"\[\[A(\d+)\]\]", done["text"])}
+    assert ns and ns <= {1, 2, 3, 4}
+
+    # a follow-up: no second scorecard for the same score; the reminder stays (the template's own line)
+    r2 = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "thread_id": done["thread_id"],
+                                              "question": "Why is answer 2 weak?"})  # fmt: skip
+    assert wait_for(events, r2.json()["run_id"], timeout=60)["type"] == "qa.done"
+    follow = _review_deps(seen)[-1]
+    assert "scorecard" not in follow.input.model_dump() and not follow.review.scored
+
+    # Score again after an edit: the next turn gets the new scorecard, once; numbering doesn't move
+    lib_client.put(
+        f"/api/papers/{paper}/passes/answers/p1.hypothesis", json={"text": "Shared features suffice."}
+    )
+    sid = lib_client.post(f"/api/papers/{paper}/passes/scores", json={"pass_no": 1}).json()["score_id"]
+    t0 = time.time()
+    while lib_client.get(f"/api/pass-scores/{sid}").json()["status"] == "running" and time.time() - t0 < 30:
+        time.sleep(0.1)
+    r3 = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "thread_id": done["thread_id"],
+                                              "question": "Better now?"})  # fmt: skip
+    assert wait_for(events, r3.json()["run_id"], timeout=60)["type"] == "qa.done"
+    third = _review_deps(seen)[-1]
+    assert third.input.model_dump()["scorecard_id"] == sid and third.review.scored
+    th2 = lib_client.get(f"/api/threads/{done['thread_id']}").json()
+    assert th2["pass_score_id"] == th["pass_score_id"], "the score a review started from never changes"
+    assert [i["key"] for i in th2["review_items"]] == [i["key"] for i in th["review_items"]]
+
+
+def test_the_review_runs_without_a_score_when_scoring_fails_or_cant_start(
+    lib_client, paper, fake_ai, events, monkeypatch
+):
+    rt = lib_client.app.app.state.runtime
+    seen = _spy_runs(monkeypatch, rt, fail_score=True)
+    lib_client.put(f"/api/papers/{paper}/passes/answers/p1.problem", json={"text": "Slow detectors."})
+    r = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "pass_review": 1})
+    done = wait_for(events, r.json()["run_id"], timeout=60)
+    assert done["type"] == "qa.done"
+    th = lib_client.get(f"/api/threads/{done['thread_id']}").json()
+    card = lib_client.get(f"/api/pass-scores/{th['pass_score_id']}").json()
+    assert card["status"] == "failed" and card["error"] and "RuntimeError" not in card["error"]
+    assert not _review_deps(seen)[-1].review.scored
+
+    # no answers in pass 3: no score at all, the review still runs and the thread says so (no score id)
+    r = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "pass_review": 3})
+    done = wait_for(events, r.json()["run_id"], timeout=60)
+    assert done["type"] == "qa.done"
+    assert lib_client.get(f"/api/threads/{done['thread_id']}").json()["pass_score_id"] is None
+
+
+def test_stop_while_scoring_stops_the_review_not_the_score(lib_client, paper, fake_ai, events, monkeypatch):
+    rt = lib_client.app.app.state.runtime
+    _spy_runs(monkeypatch, rt, slow_score=1.5)
+    lib_client.put(f"/api/papers/{paper}/passes/answers/p1.problem", json={"text": "Slow detectors."})
+    r = lib_client.post("/api/qa/ask", json={"paper_id": paper, "mode": "thread", "pass_review": 1}).json()
+    th = lib_client.get(f"/api/threads/{r['thread_id']}").json()
+    assert th["running"] == r["run_id"], "a reload finds the review waiting for its score"
+    assert lib_client.post(f"/api/qa/runs/{r['run_id']}/cancel").status_code == 200
+    assert wait_for(events, r["run_id"])["cancelled"] is True
+    t0 = time.time()
+    while (
+        lib_client.get(f"/api/pass-scores/{th['pass_score_id']}").json()["status"] == "running"
+        and time.time() - t0 < 30
+    ):
+        time.sleep(0.1)
+    assert lib_client.get(f"/api/pass-scores/{th['pass_score_id']}").json()["status"] == "done"
+
+
+def test_numbering_is_append_only_and_keeps_removed_questions():
+    from paperpath.services.passes import number_items
+
+    first = {
+        "items": [
+            {"key": "p2.dim-a", "question": "A?", "answer": "a"},
+            {"key": "p2.dim-b", "question": "B?", "answer": ""},
+        ]
+    }
+    snap, items = number_items(None, first)
+    assert [(i["n"], i["key"]) for i in items] == [(1, "p2.dim-a"), (2, "p2.dim-b")]
+    # b removed, c added, a renamed: a keeps 1 with its new text, b keeps 2 (removed), c gets 3
+    later = {
+        "items": [
+            {"key": "p2.dim-c", "question": "C?", "answer": "c"},
+            {"key": "p2.dim-a", "question": "A2?", "answer": "a"},
+        ]
+    }
+    snap2, items2 = number_items(snap, later)
+    by = {i["key"]: i for i in items2}
+    assert (by["p2.dim-a"]["n"], by["p2.dim-a"]["question"]) == (1, "A2?")
+    assert by["p2.dim-b"]["n"] == 2 and by["p2.dim-b"]["removed"] == "question"
+    assert by["p2.dim-c"]["n"] == 3
+    _, gone = number_items(snap2, {"items": []}, path_gone=True)
+    assert all(i["removed"] == "path" for i in gone)

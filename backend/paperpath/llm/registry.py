@@ -305,6 +305,17 @@ def _dev_fake_model(name: str) -> Model:
         lines.append(
             "- Shared features: one backbone pass per image.\n- Fixed output: any region size works."
         )
+        # a pass review (M14 §14.1.8): paragraphs about an answer start with its marker
+        ns = re.findall(r'<answer n="(\d+)">', user)
+        if ns:
+            lines.append(f"[[A{ns[0]}]] This answer holds up against the paper; what would change it?")
+            if len(ns) > 1:
+                lines.append(
+                    f"[[A{ns[1]}]] Where in the paper does this come from? Look again at the method section."
+                )
+            lines.append("[[pass]] Across the pass, think about what the authors compare against.")
+            if "<scorecard" in user:
+                lines.append("Your scorecard is above; start with the lowest score.")
         if "slowly" in question.lower():
             lines.append(" ".join(["Still going."] * 20))
         return "text", "\n\n".join(lines)

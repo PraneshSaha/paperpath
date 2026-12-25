@@ -72,6 +72,10 @@ class Runtime:
 
             if answers.sweep_interrupted(c):
                 log.info("marked Find answers searches interrupted by the last shutdown as failed")
+            from paperpath.services import pass_scores
+
+            if pass_scores.sweep_interrupted(c):
+                log.info("marked pass scores interrupted by the last shutdown as failed")
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         rt.parts["impl"] = impl.Manager(rt)
@@ -119,6 +123,9 @@ class Runtime:
         from paperpath.services import answers
 
         await answers.stop_all(self)  # Find answers searches end as failed; Search again starts over
+        from paperpath.services import pass_scores
+
+        await pass_scores.stop_all(self)  # running pass scores end as failed; Score again starts over
         if "kernels" in self.parts:  # stops following; the kernels themselves keep running
             await self.parts["kernels"].shutdown()
         if "impl" in self.parts:

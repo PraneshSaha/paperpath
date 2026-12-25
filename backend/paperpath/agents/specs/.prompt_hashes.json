@@ -23,6 +23,10 @@
     "version": 1,
     "hash": "352c92cc0843e8cb"
   },
+  "pass_score": {
+    "version": 1,
+    "hash": "4cd7f6fb1e126f6e"
+  },
   "path_concept_merge": {
     "version": 1,
     "hash": "67e0f472f141aa51"
@@ -76,8 +80,8 @@
     "hash": "7eb968211b1e474c"
   },
   "reader_qa": {
-    "version": 8,
-    "hash": "57d29ad57c5f8bcc"
+    "version": 9,
+    "hash": "f209557b73f8d515"
   },
   "reader_web_search": {
     "version": 1,

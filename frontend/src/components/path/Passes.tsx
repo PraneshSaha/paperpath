@@ -4,10 +4,11 @@
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { bank, dimKey, passes, type Dimension, type ItemKind, type PaperPasses, type PassSpec } from "../../lib/passes";
+import { answerMutationKey, answerSavesLanded, bank, dimKey, passes, passOf, type Dimension, type ItemKind, type PaperPasses, type PassSpec } from "../../lib/passes";
 import { startAsk } from "../../routes/reader/ask";
 import { useReader, type ThreadRun } from "../../routes/reader/store";
 import { useToast } from "../toast";
+import { useScoreAgain } from "./Scorecard";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Pill } from "../ui/pill";
@@ -16,8 +17,6 @@ import { StartExperimentDrawer } from "../journal/StartExperiment";
 import { firstOpenPass, isPassLocked } from "./passOrder";
 
 const DOT_WORD = { done: "done", started: "started", open: "open" } as const;
-/** Answer saves for a paper: Start an experiment waits for them. */
-const answerKey = (paperId: number) => ["pass-answer", paperId];
 
 /** One answer: saves on pause and on blur; selecting text in it offers → Question / → Experiment idea. */
 export function AnswerBox({
@@ -43,14 +42,24 @@ export function AnswerBox({
   const [text, setText] = useState(saved);
   const last = useRef(saved);
   const save = useMutation({
-    mutationKey: answerKey(data.paper_id),
-    mutationFn: (v: string) => passes.answer(data.paper_id, k, v),
+    mutationKey: answerMutationKey(data.paper_id),
+    mutationFn: (v: string) => passes.answer(data.paper_id, k, v, data.path?.id),
     onSuccess: (r, v) => {
       last.current = v;
-      // keep the cached answers and dots current without refetching over what's being typed
+      // keep the cached answers, dots and the pass's score (stale as you type, M14) current without refetching
+      // over what's being typed
+      const n = String(passOf(k));
       qc.setQueriesData<PaperPasses>({ queryKey: ["passes", data.paper_id] }, (old) =>
-        old ? { ...old, strip: r.strip, answers: v.trim() ? { ...old.answers, [k]: v } : Object.fromEntries(Object.entries(old.answers).filter(([x]) => x !== k)) } : old,
+        old
+          ? {
+              ...old,
+              strip: r.strip,
+              answers: v.trim() ? { ...old.answers, [k]: v } : Object.fromEntries(Object.entries(old.answers).filter(([x]) => x !== k)),
+              scores: r.score ? { ...old.scores, [n]: r.score } : old.scores,
+            }
+          : old,
       );
+      void qc.invalidateQueries({ queryKey: ["thread"] }); // a review's answer chips show the current answer
       if (data.path) void qc.invalidateQueries({ queryKey: ["path", data.path.id] });
     },
   });
@@ -136,7 +145,10 @@ export function useDiscuss(data: PaperPasses, onOpen?: OpenReview) {
   const qc = useQueryClient();
   const inReader = useOpenPassThreadInReader();
   return useMutation({
-    mutationFn: (passNo: number) => startAsk({ paper_id: data.paper_id, mode: "thread", pass_review: passNo, path_id: data.path?.id }),
+    mutationFn: async (passNo: number) => {
+      await answerSavesLanded(qc, data.paper_id);
+      return startAsk({ paper_id: data.paper_id, mode: "thread", pass_review: passNo, path_id: data.path?.id });
+    },
     onSuccess: (r, passNo) => {
       void qc.invalidateQueries({ queryKey: ["threads", data.paper_id] });
       if (!r.thread_id) return;
@@ -176,7 +188,11 @@ export function PassActions({
 }) {
   const discuss = useDiscuss(data, onDiscuss);
   const done = useDone(data);
+  const again = useScoreAgain(data.paper_id, n, data.path?.id ?? null);
+  const toast = useToast((s) => s.show);
   const isDone = data.done.includes(n);
+  const score = data.scores?.[String(n)];
+  const canAgain = !!score && (score.stale || score.status === "failed") && data.grader?.ok;
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -189,11 +205,23 @@ export function PassActions({
             {discussLabel}
           </Button>
         )}
+        {score && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => again.mutate(undefined, { onSuccess: () => toast(`Scoring pass ${n}: the score shows in its review`) })}
+            disabled={!canAgain || again.isPending}
+            title={!data.grader?.ok ? (data.grader?.reason ?? undefined) : canAgain ? undefined : score.status === "running" ? "Scoring…" : "Answers haven't changed since this score"}
+            data-testid={`score-again-${n}`}
+          >
+            Score again
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={() => done.mutate({ n, done: !isDone })} disabled={done.isPending} data-testid={`done-${n}`}>
           {isDone ? "Reopen" : "Mark done"}
         </Button>
       </div>
-      <ErrorText error={discuss.error ?? done.error} />
+      <ErrorText error={discuss.error ?? done.error ?? again.error} />
     </div>
   );
 }
@@ -293,7 +321,7 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
 export function StartFromPass4({ data }: { data: PaperPasses }) {
   const [open, setOpen] = useState(false);
   // an answer still saving would be missing from the prefill (the drawer reads it once): wait for it
-  const saving = useIsMutating({ mutationKey: answerKey(data.paper_id) }) > 0;
+  const saving = useIsMutating({ mutationKey: answerMutationKey(data.paper_id) }) > 0;
   const mech = (data.answers["p4.mechanism"] ?? "").trim();
   const plan = (data.answers["p4.plan"] ?? "").trim();
   const firstLine = (t: string) => t.split(/\n/)[0].replace(/\s+/g, " ").slice(0, 120).replace(/[.?!…]$/, "");

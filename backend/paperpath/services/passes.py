@@ -367,11 +367,12 @@ def paper_passes(c: sqlite3.Connection, paper_id: int, path_id: str | None) -> d
     }
 
 
-def review_items(
-    c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None
-) -> tuple[str, list[dict[str, str]]]:
-    """One pass's questions and the learner's answers, for "Discuss this pass": (pass title, items).
-    Pass 2's questions are the path's dimensions (the most recent path the paper is primary on, if none given)."""
+def pass_review(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> dict[str, Any]:
+    """One pass's questions and the learner's answers: {"title", "path_id", "items": [{key, kind, question,
+    answer}]}, in the pass's order. The one source for "Discuss this pass", its score and the score's hash
+    (M14 §14.1.4). Pass 2's questions are the path's dimensions (the most recent path the paper is primary on,
+    if none given), and `path_id` is the path used (None for other passes). Answers are the learner's text,
+    UNTRUSTED: whoever puts them in a prompt passes them through `data_text`."""
     if pass_no not in PASSES:
         raise PassError("Passes are numbered 1 to 5.")
     spec = template()[pass_no - 1]
@@ -381,12 +382,59 @@ def review_items(
             paths = primary_paths(c, paper_id)
             path_id = paths[0]["id"] if paths else None
         qs = [
-            (dim_key(d["id"]), f"{d['name']}: {d['question']}")
+            (dim_key(d["id"]), "paper", f"{d['name']}: {d['question']}" if d["question"] else d["name"])
             for d in (dimensions(c, path_id)["dimensions"] if path_id else [])
         ]
     else:
-        qs = [(f"{spec['key']}.{q['key']}", q["text"]) for q in spec["questions"]]
-    return spec["title"], [{"question": text, "answer": a.get(key, "").strip()} for key, text in qs]
+        path_id = None
+        qs = [(f"{spec['key']}.{q['key']}", q.get("kind", "paper"), q["text"]) for q in spec["questions"]]
+    return {
+        "title": spec["title"],
+        "path_id": path_id,
+        "items": [
+            {"key": k, "kind": kind, "question": t, "answer": a.get(k, "").strip()} for k, kind, t in qs
+        ],
+    }
+
+
+def number_items(
+    snapshot: list[dict[str, Any]] | None, review: dict[str, Any], *, path_gone: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A pass thread's answer numbering (M14 §14.1.8): (snapshot, items).
+
+    The snapshot [{n, key, question}] is append-only: a question added later gets the next n, nothing is
+    renumbered, so "answer 2" means the same answer in every turn and every chip. Items carry the CURRENT
+    question and answer by key; a question no longer in the pass keeps its stored text and is marked removed
+    ("path" when its pass 2 path was deleted)."""
+    snap = [dict(s) for s in (snapshot or [])]
+    have = {s["key"] for s in snap}
+    top = max((int(s["n"]) for s in snap), default=0)
+    for it in review["items"]:
+        if it["key"] not in have:
+            top += 1
+            snap.append({"n": top, "key": it["key"], "question": it["question"]})
+    cur = {} if path_gone else {it["key"]: it for it in review["items"]}
+    items = []
+    for s in snap:
+        it = cur.get(s["key"])
+        items.append(
+            {
+                "n": int(s["n"]),
+                "key": s["key"],
+                "question": it["question"],
+                "answer": it["answer"],
+                "removed": None,
+            }
+            if it
+            else {
+                "n": int(s["n"]),
+                "key": s["key"],
+                "question": s["question"],
+                "answer": "",
+                "removed": "path" if path_gone else "question",
+            }
+        )
+    return snap, items
 
 
 def comparison(c: sqlite3.Connection, path_id: str) -> dict[str, Any]:

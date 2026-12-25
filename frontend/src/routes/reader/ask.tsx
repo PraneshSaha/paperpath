@@ -1,19 +1,22 @@
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { useDiscussions } from "../../lib/discussions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, MessagesSquare, Pencil, Square, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AnswerRefs } from "../../components/ai/answerchip";
 import { Composer } from "../../components/ai/composer";
 import { Markdown, preloadMarkdown, StreamingText } from "../../components/ai/markdown";
 import { RefChip } from "../../components/ai/refchip";
 import { useConceptCard } from "../../components/path/ConceptDrawer";
+import { Scorecard } from "../../components/path/Scorecard";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { ErrorText } from "../../components/ui/field";
 import { Popover, type Anchor } from "../../components/ui/popover";
 import { Toolbar } from "../../components/ui/toolbar";
+import type { AnswerRef } from "../../lib/answerRefs";
 import { lib } from "../../lib/library";
 import { qa, useRun, watchRuns, type Availability, type AskBody, type Ref, type Thread, type Turn } from "../../lib/qa";
 import { SetupAI } from "./cards";
@@ -216,13 +219,16 @@ function ThreadList({ paperId }: { paperId: number }) {
 }
 
 /** One thread: its turns, the answer streaming in, and the composer. Off the reader's panel (the wide passes
- * view) `onRun` says where a new run is tracked and `hideBack` drops "All threads" (the host closes it). */
+ * view) `onRun` says where a new run is tracked and `hideBack` drops "All threads" (the host closes it).
+ * A pass review (M14) also shows its scorecard first, and its answer chips call `onAnswerRef` (the wide view
+ * shows the answer box); without it, a chip opens the answer read-only here. */
 export function ThreadView({
   id,
   paperId,
   onBack,
   onJumpPage,
   onRun,
+  onAnswerRef,
   hideBack = false,
 }: {
   id: string;
@@ -230,6 +236,7 @@ export function ThreadView({
   onBack: () => void;
   onJumpPage: (page0: number) => void;
   onRun?: (id: string, run: ThreadRun) => void;
+  onAnswerRef?: (ref: AnswerRef, thread: Thread) => void;
   hideBack?: boolean;
 }) {
   const qc = useQueryClient();
@@ -266,6 +273,14 @@ export function ThreadView({
     },
   });
   const t = q.data;
+  const [peek, setPeek] = useState<{ ref: AnswerRef; anchor: Anchor } | null>(null);
+  const refs = useMemo<AnswerRefs | undefined>(
+    () =>
+      t?.pass_no
+        ? { items: t.review_items ?? [], onOpen: (ref, anchor) => (onAnswerRef ? onAnswerRef(ref, t) : setPeek({ ref, anchor })) }
+        : undefined,
+    [t, onAnswerRef],
+  );
   const showPending = Boolean(active && run && (run.status === "streaming" || !t?.turns.some((x) => x.role === "assistant" && x.text === run.text)));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -273,12 +288,13 @@ export function ThreadView({
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto" aria-label="Conversation">
         {q.isPending && <span className="text-xs text-muted">Loading…</span>}
         <ErrorText error={q.error} />
-        {t?.turns.map((turn, i) => <TurnView key={i} turn={turn} onJumpPage={onJumpPage} />)}
+        {t?.pass_no ? <Scorecard paperId={paperId} passNo={t.pass_no} pathId={t.path_id} startedFrom={t.pass_score_id} /> : null}
+        {t?.turns.map((turn, i) => <TurnView key={i} turn={turn} onJumpPage={onJumpPage} answerRefs={refs} />)}
         {showPending && active && (
           <>
             {(active.question || active.quote) && <TurnView turn={{ role: "user", text: active.question ?? "", quote: active.quote ?? null, image: false }} onJumpPage={onJumpPage} />}
             <div className="flex flex-col gap-1.5" data-testid="thread-streaming">
-              <StreamingText text={run?.text ?? ""} streaming={streaming} />
+              <StreamingText text={run?.text ?? ""} streaming={streaming} answerRefs={refs} />
               {run && run.refs.length > 0 && <Refs refs={run.refs} onJumpPage={onJumpPage} />}
               {run?.status === "error" && <ErrorText error={new Error(run.error)} />}
               {run?.status === "cancelled" && <span className="text-xs text-muted">Stopped. This answer wasn't saved.</span>}
@@ -298,7 +314,42 @@ export function ThreadView({
         onDraft={(text) => useReader.getState().setDraft(id, text)}
       />
       <ErrorText error={send.error} />
+      {peek && t && <AnswerPopover thread={t} refTo={peek.ref} anchor={peek.anchor} onClose={() => setPeek(null)} />}
     </div>
+  );
+}
+
+/** A reviewer's answer chip in the reader (M14 §14.1.8): the learner's current answer, read-only, and the
+ * wide view to edit it (landing on that box). */
+function AnswerPopover({ thread, refTo, anchor, onClose }: { thread: Thread; refTo: AnswerRef; anchor: Anchor; onClose: () => void }) {
+  const items = refTo.kind === "answers" ? thread.review_items.filter((i) => refTo.ns.includes(i.n)) : [];
+  return (
+    <Popover anchor={anchor} onClose={onClose} label={refTo.kind === "pass" ? "The whole pass" : "Your answer"} width={340}>
+      <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto text-[13px]" data-testid="answer-popover">
+        {items.map((it) => (
+          <div key={it.n} className="flex flex-col gap-0.5">
+            <span className="text-xs text-muted">Your answer to: {it.question}</span>
+            <span className={it.answer ? "whitespace-pre-wrap" : "text-muted"}>{it.answer || (it.removed ? "This question is no longer in the pass." : "Not answered yet.")}</span>
+          </div>
+        ))}
+        {refTo.kind === "pass" && <span className="text-muted">A point about the whole of Pass {thread.pass_no}.</span>}
+      </div>
+      <Link
+        to="/read/$paperId/passes"
+        params={{ paperId: String(thread.paper_id) }}
+        search={{
+          pass: thread.pass_no ?? undefined,
+          ...(thread.path_id ? { path: thread.path_id } : {}),
+          thread: thread.id,
+          about: thread.pass_no ?? undefined,
+          ...(items[0] && !items[0].removed ? { answer_n: items[0].n } : {}),
+        }}
+        className="self-start text-[12.5px] text-accent hover:underline"
+        data-testid="answer-open-wide"
+      >
+        Open in the wide view
+      </Link>
+    </Popover>
   );
 }
 
@@ -402,7 +453,7 @@ function ThreadHeader({ thread, id, paperId, onBack, onJumpPage, hideBack }: { t
   );
 }
 
-function TurnView({ turn, onJumpPage }: { turn: Turn; onJumpPage: (p: number) => void }) {
+function TurnView({ turn, onJumpPage, answerRefs }: { turn: Turn; onJumpPage: (p: number) => void; answerRefs?: AnswerRefs }) {
   if (turn.role === "user")
     return (
       <div className="flex flex-col gap-1 self-end rounded-lg bg-accent-weak px-2.5 py-1.5 text-[13px]" style={{ maxWidth: "92%" }} data-role="user">
@@ -413,7 +464,7 @@ function TurnView({ turn, onJumpPage }: { turn: Turn; onJumpPage: (p: number) =>
     );
   return (
     <div className="flex flex-col gap-1.5" data-role="assistant">
-      <Markdown>{turn.text}</Markdown>
+      <Markdown answerRefs={answerRefs}>{turn.text}</Markdown>
       {turn.refs.length > 0 && <Refs refs={turn.refs} onJumpPage={onJumpPage} />}
       <ModelLine model={turn.model} provider={turn.provider} />
     </div>

@@ -466,3 +466,37 @@ button.primary-on { background: var(--accent-weak); color: var(--accent); border
 .tokbar { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
 .tokbar > i { display: block; height: 100%; background: var(--accent); }
 .tokbar.full > i { background: var(--warn); }
+
+/* M14: the pass scorecard (components/path/Scorecard.tsx) and answer chips (components/ai/answerchip.tsx) */
+.score { border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); overflow: hidden; flex: none; }
+.score-h { display: flex; align-items: center; gap: 10px; padding: 10px 12px; flex-wrap: wrap; }
+.score-big { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+.score-big small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.score-run { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+.score-banner { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 7px 12px; font-size: 12.5px; background: var(--warn-weak); color: var(--warn); border-top: 1px solid var(--line); }
+.score-banner.bad { background: var(--bad-weak); color: var(--bad); }
+.score-b { border-top: 1px solid var(--line); padding: 4px 12px 10px; display: flex; flex-direction: column; }
+.score-q { padding: 10px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.score-q:last-child { border-bottom: 0; }
+.score-qh { display: flex; gap: 8px; align-items: baseline; }
+.score-qh .dots i { width: 8px; height: 8px; }
+.score-qt { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.score-anchor { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.score-ns { font-size: 11.5px; color: var(--muted); font-style: italic; }
+.score-pt { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 4px 6px; font-size: 13px; align-items: start; }
+.score-pt .mk { font-weight: 700; text-align: center; line-height: 1.5; }
+.score-pt.right .mk { color: var(--good); }
+.score-pt.wrong .mk { color: var(--bad); }
+.score-pt.missing .mk { color: var(--warn); }
+.score-pt .tx { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; overflow-wrap: anywhere; }
+.score-page { display: inline-flex; align-items: center; font-size: 11.5px; padding: 0 6px; border-radius: 999px; background: var(--surface-2); color: var(--accent); white-space: nowrap; }
+.score-page.none { color: var(--muted); background: transparent; border: 1px dashed var(--line); cursor: default; }
+.score-miss { margin-top: 6px; padding: 10px; border-radius: var(--radius-control); background: var(--warn-weak); display: flex; flex-direction: column; gap: 4px; }
+.score-miss h4 { margin: 0 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--warn); }
+.answer-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin: 2px 6px 3px 0; padding: 1px 8px 1px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 1.6; cursor: pointer; text-align: left; vertical-align: baseline; }
+.answer-chip b { color: var(--fg); font-weight: 600; }
+.answer-chip:hover, .answer-chip:focus-visible { border-color: var(--accent); color: var(--accent); }
+.md p > .answer-chip:first-child, .md li > .answer-chip:first-child { display: flex; width: fit-content; }
+.answer-flash { outline: 2px solid var(--accent); outline-offset: 2px; animation: answer-flash 1.4s ease-out forwards; }
+@keyframes answer-flash { 0%, 60% { outline-color: var(--accent); } 100% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .answer-flash { animation: none; } }

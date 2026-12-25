@@ -147,15 +147,26 @@ class QARunState:
 
 class ReviewCtx(BaseModel):
     """Trusted: a "Discuss this pass" thread. The learner's answers are UNTRUSTED and live under
-    input.review_items [{question, answer}]."""
+    input.review_items [{n, question, answer, removed}] (numbered as the thread's answer chips, M14 §14.1.8);
+    the scorecard, when there is one, under input.scorecard.
+
+    `scored`: this turn carries a scorecard the learner can see (M14 §14.1.3). `stale`: the answers changed
+    after that score."""
 
     pass_no: int = 0
     title: str = ""
+    scored: bool = False
+    stale: bool = False
 
 
 class ReaderQADeps(BaseDeps):
     qa: Any = Field(default_factory=QARunState, exclude=True, json_schema_extra={"hidden": True})
     review: ReviewCtx | None = None
+
+
+class PassScoreDeps(BaseDeps):
+    """The pass score grader (M14 §14.1.3). The learner's answers and the paper's passages are UNTRUSTED and
+    live under `input`: input.items [{n, kind, question, answer}], input.passages [{n, page, section, text}]."""
 
 
 # ---- path builder (M3) ----------------------------------------------------------------------------

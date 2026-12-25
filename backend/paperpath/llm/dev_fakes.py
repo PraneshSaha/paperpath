@@ -880,6 +880,58 @@ def answer_screen(text: str) -> dict[str, Any]:
     return {"checks": checks}
 
 
+def pass_score(text: str) -> dict[str, Any]:
+    """Pass scores (M14): an answer's score grows with the words it shares with the passages. Right points
+    quote the passages as given (real quotes), except answer 2's, which is made up (so "no page" shows); wrong
+    and missing points name a passage with no quote. Own answers get no score."""
+    passages = re.findall(r'<passage n="(\d+)" page="(\d+)"[^>]*>\s*(.*?)\s*</passage>', text, re.S)
+    words = _words(" ".join(t for _, _, t in passages))
+    qs = re.findall(
+        r'<passage note="question (\d+) · kind (\w+)">(.*?)</passage>\s*<question note="the learner\'s answer to \d+">(.*?)</question>',
+        text,
+        re.S,
+    )
+    out = []
+    for i, (n, kind, _q, ans) in enumerate(qs):
+        pn = passages[i % len(passages)] if passages else None
+        ref = int(pn[0]) if pn else 0
+        if kind == "own":
+            out.append(
+                {
+                    "n": int(n),
+                    "score": None,
+                    "missing": [{"text": "Say what the paper's results suggest about it.", "passage": ref}],
+                }
+            )
+            continue
+        ans = "" if ans.strip() == "(not answered)" else ans
+        hit = len(_words(ans) & words)
+        score = 0 if not ans.strip() else min(4, 1 + hit // 4)
+        quote = " ".join(pn[2].split()[:8]) if pn else ""
+        if n == "2":
+            quote = "a sentence this paper never wrote at all"
+        item: dict[str, Any] = {"n": int(n), "score": score, "right": [], "wrong": [], "missing": []}
+        if ans.strip():
+            item["right"].append(
+                {"text": "You name the problem the paper sets out to solve.", "passage": ref, "quote": quote}
+            )
+        if score < 4:
+            item["wrong"].append(
+                {"text": "The cost you describe isn't the one the paper measures.", "passage": ref}
+            )
+            item["missing"].append({"text": "What the paper compares against.", "passage": ref})
+        out.append(item)
+    return {
+        "questions": out,
+        "pass_missing": [
+            {
+                "text": "How the results change with region size.",
+                "passage": int(passages[0][0]) if passages else 0,
+            }
+        ],
+    }
+
+
 _DIMS = [
     ("Input representation", "What raw inputs become the model's representation, and through what encoder?"),
     ("What is predicted", "What exactly does the model output or predict?"),
@@ -906,6 +958,7 @@ def pass_dimensions(text: str) -> dict[str, Any]:
 
 
 HANDLERS = {
+    "PassScore": pass_score,
     "PassDimensionsOut": pass_dimensions,
     "SurveyChecks": survey_check,
     "AnswerScreen": answer_screen,

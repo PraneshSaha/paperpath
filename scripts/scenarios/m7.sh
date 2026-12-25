@@ -103,6 +103,19 @@ R)  # the reader's Passes tab: answers save, dots move, selection → question, 
     await waitFor(()=>!qa("button").some(b=>norm(b.innerText)==="Stop"),30000); const t=(await api("/papers/'"$PID"'/threads")).body;
     return [t.some(x=>/^Pass 1 review/.test(x.title)) && /^Passes/.test(q("nav[aria-label=Panel] button.on")?.innerText||""), t.map(x=>x.title).join(" | ").slice(0,140)];'
   shot R6-pass-review
+  # M14a: the review's score comes first; every paragraph about an answer carries a chip naming it
+  check R6b "the pass review shows its score first: out of 10, a block per question with dots and ✓ ✗ ○ points" '
+    const sc=await waitFor(()=>q("aside[aria-label=\"Reader panel\"] [data-testid=scorecard][data-state=done]"),30000); const conv=q("aside[aria-label=\"Reader panel\"] [aria-label=Conversation]");
+    return [!!sc && conv.firstElementChild===sc && /\/ 10/.test(sc.innerText) && sc.querySelectorAll("[data-testid=score-question]").length===4 && !!sc.querySelector("[data-testid=score-right],[data-testid=score-wrong],[data-testid=score-missing]"), sc ? norm(sc.innerText).slice(0,120) : "no scorecard"];'
+  check R6c "…the reviewer's paragraphs about an answer start with a chip naming its question, and no raw [[A1]] marker shows" '
+    const conv=q("aside[aria-label=\"Reader panel\"] [aria-label=Conversation]"); const chips=[...conv.querySelectorAll("[data-testid=answer-chip]")];
+    return [chips.length>=2 && chips.some(c=>/^On your answer to: What problem are the authors solving\?/.test(c.getAttribute("aria-label"))) && !/\[\[/.test(conv.innerText), chips.map(c=>c.getAttribute("aria-label")).join(" | ").slice(0,160)];'
+  js 'q("aside[aria-label=\"Reader panel\"] [data-testid=answer-chip][data-ref=\"1\"]").click(); return "ok";' >/dev/null; sleep 0.8
+  check R6d "…a chip in the reader opens the learner's answer read-only, with Open in the wide view landing on that answer" '
+    const p=await waitFor(()=>q("[data-testid=answer-popover]")); const a=q("[data-testid=answer-open-wide]");
+    return [!!p && /Your answer to: What problem are the authors solving/.test(p.innerText) && !p.querySelector("textarea") && /\/passes\?/.test(a.getAttribute("href")) && /answer_n=1/.test(a.getAttribute("href")) && /thread=/.test(a.getAttribute("href")), a ? a.getAttribute("href") : "no popover"];'
+  shot R6d-answer-popover
+  $AB press Escape >/dev/null 2>&1; sleep 0.4
   js 'q("[aria-label=\"All threads\"]").click(); return "ok";' >/dev/null; sleep 1
   click '[data-testid=export-menu]'; sleep 0.8
   check R7 "Export offers the annotated PDF and Notes & passes (Markdown); the Markdown has the answer" '
@@ -273,6 +286,56 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
   check W9 "the path's comparison now shows the learner's answers in their cells" '
     await waitFor(()=>q("[data-testid=comparison] tbody")); const b=txt("[data-testid=comparison] tbody");
     return [/Two stages: proposals/.test(b) && !/Selective search/.test(b), qa("[data-testid=comparison] tbody td:not(.empty)").length+" filled cells (titles included)"];'
+  # M14a: the pass score in the wide view's review (1280: a column; 390: a drawer) and the answer chips
+  $AB set viewport 1280 860 >/dev/null 2>&1; sleep 0.6
+  go "/read/$PID/passes?path=$(PATHID)&pass=1"; sleep 2
+  js 'await waitFor(()=>!qa("[role=status]").length, 8000); const b=q("[data-testid=discuss-1]"); b.scrollIntoView({block:"center"}); await sleep(300); b.click(); return "ok";' >/dev/null
+  waitJs 60 'q("aside[data-testid=wide-discussion] [data-testid=scorecard][data-state=done]") && q("aside[data-testid=wide-discussion] [data-testid=answer-chip]")'
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("aside[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
+  check W24 "Discuss: the score lands first, at the top of the review's scroll area; the composer stays in the column below it" '
+    const a=q("aside[data-testid=wide-discussion]"); const sc=a?.querySelector("[data-testid=scorecard]"); const conv=a?.querySelector("[aria-label=Conversation]"); const box=a?.querySelector("textarea[aria-label=Question]")?.getBoundingClientRect();
+    return [!!sc && conv.contains(sc) && conv.firstElementChild===sc && /\/ 10/.test(sc.innerText) && /Pass 1/.test(sc.innerText) && !!box && box.bottom<=a.getBoundingClientRect().bottom+1 && box.top>=conv.getBoundingClientRect().bottom-1, sc ? norm(sc.querySelector(".score-h").innerText)+" · composer "+Math.round(box.top)+"–"+Math.round(box.bottom)+" in column to "+Math.round(a.getBoundingClientRect().bottom) : "no scorecard"];'
+  shot W24-score-column
+  check W25 "…Score again is off while the answers match the score, saying why" '
+    const b=q("[data-testid=score-again]"), p=q("[data-testid=score-again-1]");
+    return [b.disabled && /haven.t changed/.test(b.title) && !!p && p.disabled, b.title];'
+  js 'const t=q("[data-testid=wide-p1] [data-answer=\"p1.contribution\"]"); setVal(t,"A pooling layer that shares features across every region."); t.blur(); return "ok";' >/dev/null; sleep 2
+  check W26 "…an edited answer makes the score stale as you type; Score again is then on" '
+    const st=await waitFor(()=>q("[data-testid=score-stale]"),8000); const b=q("[data-testid=score-again]");
+    return [!!st && !b.disabled && !q("[data-testid=score-again-1]").disabled, st ? norm(st.innerText) : "not stale"];'
+  first=$(js 'return q("aside[data-testid=wide-discussion] [data-testid=scorecard]").closest("[aria-label=Conversation]") && (await api("/papers/'"$PID"'/passes")).body.scores["1"].score_id;')
+  click '[data-testid=score-again]'; sleep 1
+  waitJs 40 'q("aside[data-testid=wide-discussion] [data-testid=scorecard][data-state=done]") && !q("[data-testid=score-stale]")'
+  check W27 "…Score again scores the new answers: a new score in the card, no longer stale, Score again off again" '
+    const s=(await api("/papers/'"$PID"'/passes")).body.scores["1"]; const sc=q("aside[data-testid=wide-discussion] [data-testid=scorecard]");
+    return [s.score_id!=="'"$first"'" && !s.stale && !q("[data-testid=score-stale]") && q("[data-testid=score-again]").disabled && /Rescored since this review started/.test(sc.innerText), "'"$first"' → "+s.score_id];'
+  js 'q("aside[data-testid=wide-discussion] [data-testid=answer-chip][data-ref=\"2\"]").click(); return "ok";' >/dev/null
+  check W28 "a chip in the column shows that answer: its box is scrolled to, flashed and focused" '
+    const t=await waitFor(()=>q("textarea.answer-flash"),4000); await sleep(200);
+    return [!!t && t.dataset.answer==="p1.hypothesis" && document.activeElement===t && !/answer_n=/.test(location.search) && !!q("aside[data-testid=wide-discussion]"), t ? t.dataset.answer+" focused "+(document.activeElement===t) : "no flash"];'
+  shot W28-chip-flash
+  $AB set viewport 390 844 >/dev/null 2>&1; sleep 1
+  waitJs 20 'q("[role=dialog] [data-testid=wide-discussion] [data-testid=answer-chip]")'
+  check W29 "at 390px the review is a drawer with the score inside it; the composer stays on screen; nothing scrolls sideways" '
+    const d=q("[role=dialog]"); const sc=d?.querySelector("[data-testid=scorecard]");
+    const box=d?.querySelector("textarea[aria-label=Question]")?.getBoundingClientRect();
+    return [!!sc && d.querySelector("[aria-label=Conversation]").contains(sc) && document.documentElement.scrollWidth<=innerWidth+1 && sc.getBoundingClientRect().right<=innerWidth+1 && !!box && box.bottom<=innerHeight+1, sc ? Math.round(sc.getBoundingClientRect().width)+"px card, composer bottom "+Math.round(box?.bottom||0)+" of "+innerHeight : "no card"];'
+  shot W29-score-drawer-390
+  js 'q("[role=dialog] [data-testid=answer-chip][data-ref=\"1\"]").click(); return "ok";' >/dev/null
+  check W30 "…a chip in the drawer steps the drawer aside, flashes the box without focusing it, and offers Back to the discussion" '
+    const t=await waitFor(()=>q("textarea.answer-flash"),4000); await sleep(200);
+    return [!!t && t.dataset.answer==="p1.problem" && !q("[role=dialog]") && document.activeElement!==t && !!q("[data-testid=back-to-discussion]") && /thread=/.test(location.search), t ? t.dataset.answer : "no flash"];'
+  shot W30-drawer-aside-390
+  js 'q("[data-testid=back-to-discussion] button").click(); return "ok";' >/dev/null; sleep 1
+  check W31 "…Back to the discussion reopens the drawer on the same review" '
+    const d=await waitFor(()=>q("[role=dialog] [data-testid=wide-discussion]")); return [!!d && !q("[data-testid=back-to-discussion]"), location.search];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.6
+  tid=$(sql "select id from threads where paper_id=$PID and pass_no=1 order by created_at desc limit 1")
+  $AB set viewport 1280 860 >/dev/null 2>&1; sleep 0.6
+  go "/read/$PID/passes?path=$(PATHID)&pass=5&thread=$tid&about=1&answer_n=3"; sleep 0.3
+  check W32 "the reader's Open in the wide view link lands on that answer's pass with its box flashed" '
+    const t=await waitFor(()=>q("textarea.answer-flash"),8000);
+    return [!!t && t.dataset.answer==="p1.contribution" && !!q("[data-testid=wide-p1]") && !/answer_n=/.test(location.search), location.search];'
   ;;
 
 Q)  # the question bank: the Research board (M11)

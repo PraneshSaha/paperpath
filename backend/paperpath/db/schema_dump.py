@@ -44,6 +44,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "research_item_papers",
         "answer_searches",
         "answer_candidates",
+        "pass_scores",
     ),
     "05_quiz_review": (
         "quizzes",

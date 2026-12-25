@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from paperpath.api.deps import RT
+from paperpath.services import pass_scores as scores_svc
 from paperpath.services import passes as svc
 from paperpath.services import research_items as items_svc
 
@@ -20,7 +21,7 @@ class _Err:
         return None
 
     def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
-        if isinstance(e, svc.PassError | items_svc.ItemError):
+        if isinstance(e, svc.PassError | items_svc.ItemError | scores_svc.ScoreError):
             raise HTTPException(e.status, str(e)) from None
 
 
@@ -155,6 +156,9 @@ async def paper_passes(paper_id: int, rt: RT, path_id: str | None = None) -> dic
         await _queue_dims(rt, out["path"]["id"])  # first open of Passes on this path
         with rt.db.read() as c:
             out = svc.paper_passes(c, paper_id, out["path"]["id"])
+    with rt.db.read() as c:
+        out["scores"] = scores_svc.summaries(c, paper_id, out["path"]["id"] if out["path"] else None)
+    out["grader"] = {"ok": scores_svc.grader_reason(rt) is None, "reason": scores_svc.grader_reason(rt)}
     return out
 
 
@@ -163,12 +167,47 @@ class AnswerIn(BaseModel):
 
 
 @router.put("/papers/{paper_id}/passes/answers/{key}")
-async def save_answer(paper_id: int, key: str, body: AnswerIn, rt: RT) -> dict[str, Any]:
+async def save_answer(
+    paper_id: int, key: str, body: AnswerIn, rt: RT, path_id: str | None = None
+) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
             svc.save_answer(c, paper_id, key, body.text)
             strip = svc.pass_strip(c, paper_id)
-    return {"ok": True, "strip": strip}
+            score = scores_svc.summary(c, paper_id, int(key[1]), path_id)  # stale flips as you type (M14)
+    return {"ok": True, "strip": strip, "score": score}
+
+
+# ---- pass scores (M14) ----------------------------------------------------------------------------------
+class ScoreIn(BaseModel):
+    pass_no: int = Field(ge=1, le=5)
+    path_id: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/papers/{paper_id}/passes/scores")
+async def score_pass(paper_id: int, body: ScoreIn, rt: RT) -> dict[str, Any]:
+    """Score again (or score a pass for the first time): reuse the running score, refuse when the answers
+    haven't changed since the latest one, otherwise start one."""
+    if reason := scores_svc.grader_reason(rt):
+        raise HTTPException(409, reason)
+    with _Err():
+        return await scores_svc.launch(rt, paper_id, body.pass_no, body.path_id, again=True)
+
+
+@router.get("/papers/{paper_id}/passes/scores")
+async def list_scores(
+    paper_id: int, rt: RT, pass_no: int | None = Query(default=None, ge=1, le=5), path_id: str | None = None
+) -> dict[str, Any]:
+    """A pass's scores, newest first; every pass's without `pass_no`."""
+    with _Err(), rt.db.read() as c:
+        return {"scores": [s for n in ([pass_no] if pass_no else [1, 2, 3, 4, 5])
+                           for s in scores_svc.history(c, paper_id, n, path_id)]}  # fmt: skip
+
+
+@router.get("/pass-scores/{score_id}")
+async def get_score(score_id: str, rt: RT) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        return scores_svc.card(c, score_id)
 
 
 class DoneIn(BaseModel):

@@ -77,3 +77,14 @@ export function Segmented<T extends string>({
     </div>
   );
 }
+
+/** A score as dots: `n` of `of` filled (a rubric criterion out of 5, a pass answer out of 4). */
+export function ScoreDots({ n, of }: { n: number; of: number }) {
+  return (
+    <span className="dots" role="img" aria-label={`${n} of ${of}`}>
+      {Array.from({ length: of }, (_, i) => (
+        <i key={i} className={i < n ? "on" : undefined} />
+      ))}
+    </span>
+  );
+}

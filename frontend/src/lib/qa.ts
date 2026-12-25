@@ -1,5 +1,6 @@
 /** Ask (M2): Explain popovers, threads, and the streamed answers that arrive as qa.* bus events. */
 import { useSyncExternalStore } from "react";
+import type { ReviewItem } from "./answerRefs";
 import { del, get, patch, post } from "./api";
 import { eventStream, type BusEvent } from "./sse";
 import type { Rect } from "./library";
@@ -68,6 +69,12 @@ export interface Thread {
   quote: string | null;
   /** A pass review's pass (1–5); null for other threads. */
   pass_no: number | null;
+  /** M14: whose pass 2 dimensions (null for other passes, or a deleted path) */
+  path_id: string | null;
+  /** M14: the score the review started from (never changes); null for older reviews or one run without */
+  pass_score_id: string | null;
+  /** M14 §14.1.8: the numbered answers the reviewer's chips name (empty: markers are stripped) */
+  review_items: ReviewItem[];
   turns: Turn[];
   running: string | null;
 }

@@ -1,0 +1,578 @@
+"""A score with every pass review (docs/phases/M14.md §14.1–14.3).
+
+One score is one grading of one pass's answers (pass 2 per path): 0–4 per scored answer against fixed
+anchors, the pass out of 10 worked out here, and up to three right / wrong / missing points per answer. The
+grader (`pass_score`, role `grader`, no tools) gets passages retrieved in code, so every quote is checked
+against exactly what it saw (`answers.verified_span`). Wrong and missing points carry a page only: a quote
+there would be the answer word for word.
+
+A score reads the answers only, never a conversation. `answers_hash` decides reuse and stale: the same
+answers are never scored twice, so a change in the number means the answers changed.
+
+Scores run as tasks of their own (not the job queue), one per (paper, pass, path) at a time; "Discuss this
+pass" waits for one before the review starts (services/qa.py). Changes publish `passes.changed`
+{paper_id, pass_no, score_id, status}.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import sqlite3
+import uuid
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+TIMEOUT_S = 120.0
+MAX_POINTS = 3
+PASSAGES_PER_QUESTION = 3
+MAX_PASSAGES = 12
+MAX_PASSAGE_CHARS = 16_000
+PASSAGE_CHARS = 1_600
+POINT_CHARS = 400
+ANSWER_CHARS = 4_000
+SCORED_KINDS = ("paper", "judgement")
+NOT_ANSWERED = "(not answered)"
+ANCHORS = {
+    "paper": ("not answered", "mostly wrong", "partly right", "right, with a gap", "right and complete"),
+    "judgement": (
+        "not answered",
+        "no reason given",
+        "vague reasoning",
+        "reasoned, with a gap",
+        "well argued",
+    ),
+}
+
+
+class ScoreError(Exception):
+    def __init__(self, msg: str, status: int = 409) -> None:
+        super().__init__(msg)
+        self.status = status
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# ---- the rules (pure) ---------------------------------------------------------------------------------
+def answers_hash(pass_no: int, path_id: str | None, items: list[dict[str, Any]]) -> str:
+    """Over the pass, its path and every (key, question, answer): adding, renaming, reordering or removing a
+    dimension changes it, as does any edit to an answer."""
+    body = [pass_no, path_id or "", [[i["key"], i["question"], (i["answer"] or "").strip()] for i in items]]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()[:32]
+
+
+def overall(scores: list[int]) -> float | None:
+    """10 × mean / 4, rounded half-up to one decimal; None with nothing scored."""
+    if not scores:
+        return None
+    v = Decimal(10 * sum(scores)) / Decimal(4 * len(scores))
+    return float(v.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def _shingles(folded: str, n: int = 6) -> set[str]:
+    w = folded.split()
+    return {" ".join(w[i : i + n]) for i in range(len(w) - n + 1)}
+
+
+def _pastes(text: str, sources: list[str]) -> bool:
+    """Whether a point's text reproduces six or more words in a row of any source (a passage or its quote)."""
+    from paperpath.services.answers import fold
+
+    mine = _shingles(fold(text)[0])
+    return bool(mine) and any(mine & _shingles(fold(s)[0]) for s in sources if s)
+
+
+def _point(
+    p: Any, side: str, passages: dict[int, dict[str, Any]], all_text: list[str]
+) -> dict[str, Any] | None:
+    """One point as stored: {text, page?, span?, trimmed?}.
+
+    A right point keeps the paper's own span, and its page, only when its quote is found in the passage it
+    names (a made-up quote loses its page; the point stays). Wrong and missing points never carry words from
+    the paper: they keep the page of the passage they name, and one that pastes the paper is cut back to
+    where to look."""
+    from paperpath.services.answers import verified_span
+
+    text = " ".join(str(getattr(p, "text", "") or "").split())[:POINT_CHARS]
+    if not text:
+        return None
+    src = passages.get(int(getattr(p, "passage", 0) or 0))
+    quote = str(getattr(p, "quote", "") or "")
+    out: dict[str, Any] = {"text": text}
+    if side == "right":
+        span = verified_span(quote, src["text"]) if src and quote else None
+        if span and src:
+            out["span"] = span
+            out["page"] = src["page0"]
+        return out
+    page = src["page0"] if src else None
+    if _pastes(text, [*all_text, quote]):
+        where = f"p. {page + 1}" if page is not None else "the paper"
+        out["text"] = (
+            f"Look at {where}: your answer doesn't match what the paper says there."
+            if side == "wrong"
+            else f"Look at {where} for what this answer leaves out."
+        )
+        out["trimmed"] = True
+    if page is not None:
+        out["page"] = page
+    return out
+
+
+def apply(output: Any, items: list[dict[str, Any]], passages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The grader's output → the stored result. Unknown or repeated numbers are ignored, points beyond three
+    dropped; an empty scored answer counts 0 whatever the grader said; a scored, answered question the grader
+    skipped fails the score (ScoreError)."""
+    by_n = {int(x["n"]): x for x in passages}
+    all_text = [x["text"] for x in passages]
+    got: dict[int, Any] = {}
+    for q in list(getattr(output, "questions", []) or []):
+        n = int(getattr(q, "n", 0) or 0)
+        if 1 <= n <= len(items) and n not in got:
+            got[n] = q
+    out_q: list[dict[str, Any]] = []
+    scores: list[int] = []
+    for n, it in enumerate(items, 1):
+        q = got.get(n)
+        answered = bool((it["answer"] or "").strip())
+        scored = it["kind"] in SCORED_KINDS
+        entry: dict[str, Any] = {"n": n, "key": it["key"], "question": it["question"], "kind": it["kind"],
+                                 "answered": answered, "score": None, "right": [], "wrong": [], "missing": []}  # fmt: skip
+        if scored:
+            if not answered:
+                entry["score"] = 0
+            elif q is None or getattr(q, "score", None) is None:
+                raise ScoreError(f"The grader skipped answer {n}. Try again.", 502)
+            else:
+                entry["score"] = max(0, min(4, int(q.score)))
+            scores.append(entry["score"])
+        if q is not None:
+            sides = ("right", "wrong", "missing") if scored else ("missing",)
+            for side in sides:
+                if side == "right" and not answered:
+                    continue
+                pts = [_point(p, side, by_n, all_text) for p in list(getattr(q, side, []) or [])]
+                entry[side] = [p for p in pts if p][: (MAX_POINTS if scored else 1)]
+        out_q.append(entry)
+    pass_missing = [
+        p
+        for p in (
+            _point(x, "missing", by_n, all_text) for x in list(getattr(output, "pass_missing", []) or [])
+        )
+        if p
+    ][:MAX_POINTS]
+    return {
+        "questions": out_q,
+        "pass_missing": pass_missing,
+        "overall": overall(scores),
+        "answered": sum(1 for q in out_q if q["answered"]),
+        "scored": len(scores),
+        "total": len(out_q),
+    }
+
+
+# ---- the rows -----------------------------------------------------------------------------------------
+def _row(c: sqlite3.Connection, score_id: str) -> sqlite3.Row | None:
+    r: sqlite3.Row | None = c.execute("SELECT * FROM pass_scores WHERE id = ?", (score_id,)).fetchone()
+    return r
+
+
+def latest(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> sqlite3.Row | None:
+    r: sqlite3.Row | None = c.execute(
+        "SELECT * FROM pass_scores WHERE paper_id = ? AND pass_no = ? AND ifnull(path_id, '') = ? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (paper_id, pass_no, path_id or ""),
+    ).fetchone()
+    return r
+
+
+def _review(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> dict[str, Any]:
+    from paperpath.services import passes
+
+    try:
+        return passes.pass_review(c, paper_id, pass_no, path_id)
+    except passes.PassError as e:
+        raise ScoreError(str(e), e.status) from None
+
+
+def current_hash(
+    c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None
+) -> tuple[str, str | None]:
+    r = _review(c, paper_id, pass_no, path_id)
+    return answers_hash(pass_no, r["path_id"], r["items"]), r["path_id"]
+
+
+def summary(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> dict[str, Any] | None:
+    """The pass's latest score in brief: {score_id, overall, status, stale}, or None."""
+    h, pid = current_hash(c, paper_id, pass_no, path_id)
+    r = latest(c, paper_id, pass_no, pid)
+    if r is None:
+        return None
+    return {
+        "score_id": r["id"],
+        "overall": r["overall"],
+        "status": r["status"],
+        "stale": r["answers_hash"] != h,
+    }
+
+
+def summaries(c: sqlite3.Connection, paper_id: int, path_id: str | None) -> dict[str, Any]:
+    """{"1": summary, …} for the passes that have a score (pass 2 for its path)."""
+    out: dict[str, Any] = {}
+    for n in (1, 2, 3, 4, 5):
+        try:
+            s = summary(c, paper_id, n, path_id)
+        except ScoreError:
+            s = None
+        if s is not None:
+            out[str(n)] = s
+    return out
+
+
+def readable(c: sqlite3.Connection, paper_id: int) -> dict[str, Any]:
+    """The paper's current file, if answers can be checked against it; else ScoreError with the reason."""
+    from paperpath.services import library
+
+    f = library.current_file(c, paper_id)
+    st = (f or {}).get("parse_status")
+    if f is None or st == "missing":
+        raise ScoreError("This paper has no PDF, so answers can't be checked against it.")
+    if st in ("parsed", "partial"):
+        return f
+    if st == "no_text":
+        raise ScoreError("This PDF has no text layer (scanned), so answers can't be checked against it.")
+    if st in ("queued", "parsing", "confirmed"):
+        raise ScoreError("The PDF is still being read. Try again in a minute.")
+    raise ScoreError("This PDF couldn't be read, so answers can't be checked against it.")
+
+
+def grader_reason(rt: Any) -> str | None:
+    """Why scoring can't run right now (no grader model), or None."""
+    from paperpath.llm.registry import ProviderError
+
+    try:
+        rt.router.resolve("grader")
+    except ProviderError as e:
+        return f"Scoring needs a grader model: {e}"
+    return None
+
+
+def begin(
+    c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None, *, again: bool
+) -> tuple[str, bool]:
+    """Claim a score, in the caller's write transaction: (score_id, started). Reuses the latest done score
+    for the current answers (Discuss), or the running one; otherwise inserts a running row. `again` is Score
+    again: refused when the answers haven't changed since the latest score (a failed one may be retried)."""
+    if c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None:
+        raise ScoreError("That paper isn't in the library.", 404)
+    r = _review(c, paper_id, pass_no, path_id)
+    if pass_no == 2 and not r["items"]:
+        raise ScoreError(
+            "Pass 2 has no dimensions to score yet. Add some in the wide view."
+            if r["path_id"]
+            else "Pass 2 uses a path's dimensions. Mark this paper primary on a path to get them."
+        )
+    if not any(i["answer"] for i in r["items"]):
+        raise ScoreError("Answer at least one question to get a score.")
+    f = readable(c, paper_id)
+    h = answers_hash(pass_no, r["path_id"], r["items"])
+    last = latest(c, paper_id, pass_no, r["path_id"])
+    if last is not None and last["status"] == "running":
+        return str(last["id"]), False
+    if last is not None and last["status"] == "done" and last["answers_hash"] == h:
+        if again:
+            raise ScoreError("Answers haven't changed since this score.")
+        return str(last["id"]), False
+    sid = f"psc-{uuid.uuid4().hex[:12]}"
+    try:
+        c.execute(
+            "INSERT INTO pass_scores(id, paper_id, pass_no, path_id, paper_file_id, status, answers_hash, "
+            "result_json, created_at) VALUES (?,?,?,?,?,'running',?,?,?)",
+            (sid, paper_id, pass_no, r["path_id"], f["id"], h,
+             json.dumps({"title": r["title"], "items": r["items"]}), _now()),
+        )  # fmt: skip
+    except sqlite3.IntegrityError:  # another request claimed it a moment ago
+        last = latest(c, paper_id, pass_no, r["path_id"])
+        if last is not None and last["status"] == "running":
+            return str(last["id"]), False
+        raise
+    return sid, True
+
+
+def sweep_interrupted(c: sqlite3.Connection) -> int:
+    """Boot: a score can't still be running after a restart."""
+    return c.execute(
+        "UPDATE pass_scores SET status = 'failed', finished_at = ?, "
+        "error = 'PaperPath closed while it was scoring. Score again.' WHERE status = 'running'",
+        (_now(),),
+    ).rowcount
+
+
+# ---- running ------------------------------------------------------------------------------------------
+def tasks(rt: Any) -> dict[str, asyncio.Task[None]]:
+    t: dict[str, asyncio.Task[None]] = rt.parts.setdefault("pass_score_tasks", {})
+    return t
+
+
+async def launch(rt: Any, paper_id: int, pass_no: int, path_id: str | None, *, again: bool) -> dict[str, Any]:
+    """Claim (or reuse) a score and start its task: {score_id, reused}."""
+    async with rt.db.write() as c:
+        sid, started = begin(c, paper_id, pass_no, path_id, again=again)
+    if started:
+        task = asyncio.create_task(run(rt, sid), name=f"pass-score-{sid}")
+        tasks(rt)[sid] = task
+        task.add_done_callback(lambda t: tasks(rt).pop(sid, None) if tasks(rt).get(sid) is t else None)
+        rt.bus.publish("passes.changed", paper_id=paper_id, pass_no=pass_no, score_id=sid, status="running")
+    return {"score_id": sid, "reused": not started}
+
+
+async def wait(rt: Any, score_id: str, timeout: float = TIMEOUT_S) -> sqlite3.Row | None:
+    """Wait for a score to finish (shielded: the waiter giving up never stops the score). The row after."""
+    t = tasks(rt).get(score_id)
+    if t is not None and not t.done():
+        with contextlib.suppress(asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(asyncio.shield(t), timeout)
+    with rt.db.read() as c:
+        return _row(c, score_id)
+
+
+async def cancel(rt: Any, score_id: str) -> None:
+    t = tasks(rt).get(score_id)
+    if t is not None and not t.done():
+        t.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await t
+
+
+async def stop_all(rt: Any) -> None:
+    for sid in list(tasks(rt)):
+        await cancel(rt, sid)
+
+
+async def _passages(rt: Any, f: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Top passages per scored question (query: the question and the answer), deduplicated and capped."""
+    from paperpath.agents.capabilities.reader import _passages as search
+
+    seen: set[tuple[int, str]] = set()
+    out: list[dict[str, Any]] = []
+    chars = 0
+    for it in items:
+        if it["kind"] not in SCORED_KINDS and not it["answer"]:
+            continue
+        query = f"{it['question']} {it['answer'][:600]}".strip()
+        try:
+            found = await asyncio.to_thread(search, rt, f, query, PASSAGES_PER_QUESTION)
+        except Exception:
+            log.debug("passage search failed for a pass score", exc_info=True)
+            found = []
+        for page0, section, text in found:
+            k = (page0, text[:80])
+            if k in seen:
+                continue
+            text = text[:PASSAGE_CHARS]
+            if len(out) >= MAX_PASSAGES or chars + len(text) > MAX_PASSAGE_CHARS:
+                return out
+            seen.add(k)
+            chars += len(text)
+            out.append({"n": len(out) + 1, "page0": int(page0), "section": section or "", "text": text})
+    return out
+
+
+async def run(rt: Any, score_id: str) -> None:
+    """The task: passages, one grader call, the result. Always leaves the row done or failed."""
+    from paperpath.agents.deps import Input, PaperCtx, PassScoreDeps, data_text
+    from paperpath.services import agent_runs, library
+
+    status, result, run_id = "failed", None, str(uuid.uuid4())
+    error: str | None = "The score didn't finish."
+    with rt.db.read() as c:
+        r = _row(c, score_id)
+    if r is None:
+        return
+    try:
+        snap = json.loads(r["result_json"] or "{}")
+        items: list[dict[str, Any]] = snap.get("items") or []
+        with rt.db.read() as c:
+            paper = c.execute("SELECT id, title, year FROM papers WHERE id = ?", (r["paper_id"],)).fetchone()
+            f = library.current_file(c, r["paper_id"])
+        if paper is None or f is None:
+            raise ScoreError("The paper is gone.")
+        passages = await _passages(rt, f, items)
+        deps = PassScoreDeps(
+            paper=PaperCtx(paper_id=paper[0], title=paper[1], year=paper[2]),
+            input=Input.model_validate(
+                {
+                    "items": [
+                        {
+                            "n": n,
+                            "kind": it["kind"],
+                            "question": data_text(it["question"], 600),
+                            "answer": data_text(it["answer"], ANSWER_CHARS) or NOT_ANSWERED,
+                        }
+                        for n, it in enumerate(items, 1)
+                    ],
+                    "passages": [
+                        {
+                            "n": p["n"],
+                            "page": p["page0"] + 1,
+                            "section": data_text(p["section"], 120),
+                            "text": data_text(p["text"]),
+                        }
+                        for p in passages
+                    ],
+                }
+            ),
+            services=rt,
+        )
+        async with agent_runs.slots(rt):
+            fr = await asyncio.wait_for(rt.factory.run("pass_score", deps, run_id=run_id), TIMEOUT_S)
+        result = apply(fr.output, items, passages)
+        result["title"] = snap.get("title")
+        status, error = "done", None
+    except asyncio.CancelledError:
+        error = "Scoring was stopped. Score again."
+        raise
+    except ScoreError as e:
+        error = str(e)
+    except TimeoutError:
+        error = "Scoring took longer than two minutes, so it was stopped. Score again."
+    except Exception as e:
+        log.warning("pass score %s failed", score_id, exc_info=True)
+        error = _message(e)
+    finally:
+        with contextlib.suppress(Exception):
+            async with rt.db.write() as c:
+                if status == "done" and result is not None:
+                    c.execute(
+                        "UPDATE pass_scores SET status = 'done', overall = ?, answered = ?, scored = ?, "
+                        "result_json = ?, agent_run_id = ?, error = NULL, finished_at = ? WHERE id = ?",
+                        (result["overall"], result["answered"], result["scored"], json.dumps(result),
+                         run_id, _now(), score_id),
+                    )  # fmt: skip
+                else:
+                    c.execute(
+                        "UPDATE pass_scores SET status = 'failed', error = ?, agent_run_id = ?, finished_at = ? "
+                        "WHERE id = ?",
+                        (error, run_id, _now(), score_id),
+                    )
+        rt.bus.publish("passes.changed", paper_id=r["paper_id"], pass_no=r["pass_no"], score_id=score_id,
+                       status=status)  # fmt: skip
+
+
+def _message(e: BaseException) -> str:
+    """The card's own words (Ask's "needed more steps" doesn't fit a score)."""
+    from pydantic_ai.exceptions import UsageLimitExceeded
+
+    from paperpath.services.agent_runs import error_message
+
+    if isinstance(e, UsageLimitExceeded):
+        return (
+            "The grader couldn't finish the score. Score again, or pick another grader model in Preferences."
+        )
+    return error_message(e)
+
+
+# ---- reading ------------------------------------------------------------------------------------------
+def card(c: sqlite3.Connection, score_id: str) -> dict[str, Any]:
+    """One score for the scorecard: status, numbers, the questions and points, whether it's stale and
+    whether its page chips point at an earlier version of the PDF."""
+    from paperpath.services import library
+
+    r = _row(c, score_id)
+    if r is None:
+        raise ScoreError("That score doesn't exist.", 404)
+    res = json.loads(r["result_json"] or "{}")
+    try:
+        h, _ = current_hash(c, r["paper_id"], r["pass_no"], r["path_id"])
+    except ScoreError:
+        h = None
+    cur = library.current_file(c, r["paper_id"])
+    questions = res.get("questions") or [
+        {
+            "n": n,
+            "key": it["key"],
+            "question": it["question"],
+            "kind": it["kind"],
+            "answered": bool(it["answer"]),
+            "score": None,
+            "right": [],
+            "wrong": [],
+            "missing": [],
+        }
+        for n, it in enumerate(res.get("items") or [], 1)
+    ]
+    for q in questions:
+        q["anchor"] = (
+            ANCHORS.get(q["kind"], ANCHORS["paper"])[q["score"]] if q.get("score") is not None else None
+        )
+    return {
+        "id": r["id"],
+        "paper_id": r["paper_id"],
+        "pass_no": r["pass_no"],
+        "path_id": r["path_id"],
+        "status": r["status"],
+        "error": r["error"],
+        "overall": r["overall"],
+        "answered": r["answered"]
+        if r["answered"] is not None
+        else sum(1 for q in questions if q["answered"]),
+        "scored": r["scored"],
+        "total": len(questions),
+        "title": res.get("title"),
+        "questions": questions,
+        "pass_missing": res.get("pass_missing") or [],
+        "stale": h is not None and r["answers_hash"] != h,
+        "older_pdf": bool(r["paper_file_id"] and cur and int(cur["id"]) != int(r["paper_file_id"])),
+        "created_at": r["created_at"],
+        "finished_at": r["finished_at"],
+    }
+
+
+def history(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> list[dict[str, Any]]:
+    """That pass's scores, newest first (cards)."""
+    if path_id is None and pass_no == 2:
+        _, path_id = current_hash(c, paper_id, pass_no, None)
+    ids = [
+        r[0]
+        for r in c.execute(
+            "SELECT id FROM pass_scores WHERE paper_id = ? AND pass_no = ? AND ifnull(path_id, '') = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 20",
+            (paper_id, pass_no, path_id or ""),
+        )
+    ]
+    return [card(c, i) for i in ids]
+
+
+def scorecard_for_prompt(card_: dict[str, Any], numbering: dict[str, int]) -> list[dict[str, Any]]:
+    """The scorecard as review input, re-keyed to the thread's answer numbers (by key): one plain line per
+    answer, neutralised (the points are model text about the learner's answers)."""
+    from paperpath.agents.deps import data_text
+
+    out = []
+    for q in card_["questions"]:
+        n = numbering.get(q["key"])
+        if n is None:
+            continue
+        parts = [
+            f"{side}: "
+            + data_text(p["text"], POINT_CHARS)
+            + (f" (p. {p['page'] + 1})" if p.get("page") is not None else "")
+            for side in ("right", "wrong", "missing")
+            for p in q.get(side) or []
+        ]
+        out.append(
+            {
+                "n": n,
+                "score": "not scored" if q.get("score") is None else f"{q['score']}/4",
+                "notes": " ".join(parts) or "no notes",
+            }
+        )
+    return out

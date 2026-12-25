@@ -1,0 +1,11 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input:
+    passages:
+      - {n: 1, page: 1, section: "Abstract", text: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the features inside each cell, so every region gives a fixed-size output."}
+      - {n: 2, page: 2, section: "Introduction", text: "Earlier detectors ran the backbone once per region, which made training and testing slow."}
+    items:
+      - {n: 1, kind: paper, question: "What problem are the authors solving?", answer: "Region detectors are slow because the backbone runs once per region."}
+      - {n: 2, kind: paper, question: "What is their central hypothesis?", answer: "(not answered)"}
+      - {n: 3, kind: judgement, question: "Which result surprised you?", answer: "That a fixed grid works for tiny regions."}

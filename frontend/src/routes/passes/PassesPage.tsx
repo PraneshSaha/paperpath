@@ -2,7 +2,7 @@
  * one beside it, and a pass review (Discuss) beside that or in a drawer. The same parts as the reader's Passes tab, so the answers are the same answers; the same
  * lock rule (passOrder.ts): on a primary paper a pass opens once the one before it is done. */
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download, ExternalLink, X } from "lucide-react";
 import { DimensionsEditor, PassActions, PassBody, StartFromPass4, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
@@ -16,8 +16,9 @@ import { Drawer } from "../../components/ui/drawer";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { ApiError } from "../../lib/api";
-import { passes, usePaperPasses, type PaperPasses } from "../../lib/passes";
-import { qa } from "../../lib/qa";
+import type { AnswerRef } from "../../lib/answerRefs";
+import { passes, passOf, usePaperPasses, type PaperPasses } from "../../lib/passes";
+import { qa, type Thread } from "../../lib/qa";
 import { useSteps } from "../../lib/steps";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { cn } from "../../lib/utils";
@@ -28,7 +29,7 @@ const STATE_WORD = { done: "done", started: "started", open: "open" } as const;
 
 export function PassesPage() {
   const { paperId } = useParams({ from: "/read/$paperId/passes" });
-  const { path, pass, thread, about } = useSearch({ from: "/read/$paperId/passes" });
+  const { path, pass, thread, about, answer_n } = useSearch({ from: "/read/$paperId/passes" });
   const navigate = useNavigate({ from: "/read/$paperId/passes" });
   const id = Number(paperId);
   const q = usePaperPasses(id, path ?? null);
@@ -52,10 +53,24 @@ export function PassesPage() {
     useReader.getState().trackRun(threadId, { runId });
     void navigate({ search: (s) => ({ ...s, thread: threadId, about: n }), replace: true });
   };
-  const closeReview = () => void navigate({ search: ({ thread: _t, about: _a, ...s }) => s, replace: true });
+  const closeReview = () => {
+    setDrawerAside(false);
+    void navigate({ search: ({ thread: _t, about: _a, answer_n: _n, ...s }) => s, replace: true });
+  };
   const wide = useMediaQuery("(min-width: 1200px)");
   const column = useRef<HTMLElement>(null);
   const review = useReviewThread(thread, id, closeReview);
+  // an answer chip in the phone drawer: the drawer steps aside (the thread stays in the URL) until "Back"
+  const [drawerAside, setDrawerAside] = useState(false);
+  const onAnswerRef = (ref: AnswerRef, t: Thread) => {
+    if (!wide) setDrawerAside(true);
+    if (ref.kind === "pass") {
+      if (t.pass_no) pick(t.pass_no);
+      return;
+    }
+    void navigate({ search: (s) => ({ ...s, answer_n: ref.ns[0] }), replace: true });
+  };
+  useShowAnswer(review, answer_n, id, shown, pick, wide, () => void navigate({ search: ({ answer_n: _n, ...s }) => s, replace: true }));
   // the pass the open review is about: the thread's own once loaded (the URL's `about` until then)
   const reviewPass = review?.pass_no ?? about;
   // ✕ in the column: back to the pass's Discuss button (the drawer gives focus back itself)
@@ -93,6 +108,13 @@ export function PassesPage() {
               {d.path && <PrimaryControl pathId={d.path.id} paperId={id} state={d.path.state} />}
             </header>
             {!d.path && <Callout>This paper isn't on a path you've marked it primary on, so Pass 2 has no dimensions yet. The other passes work anyway.</Callout>}
+            {thread && !wide && drawerAside && (
+              <div className="sticky top-0 z-10 flex items-center rounded-[var(--radius-control)] bg-accent-weak px-2 py-1 text-[12.5px]" data-testid="back-to-discussion">
+                <Button size="sm" variant="ghost" onClick={() => setDrawerAside(false)}>
+                  <ArrowLeft size={14} strokeWidth={1.6} /> Back to the discussion
+                </Button>
+              </div>
+            )}
             <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1200px]:grid-cols-[230px_minmax(0,1fr)_minmax(300px,0.7fr)]")}>
               <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
               <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} onShowReview={thread && reviewPass === shown ? showReview : undefined} />
@@ -106,15 +128,15 @@ export function PassesPage() {
                     </Button>
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col p-3">
-                    <Review paperId={id} thread={thread} onClose={closeReview} />
+                    <Review paperId={id} thread={thread} onClose={closeReview} onAnswerRef={onAnswerRef} />
                   </div>
                 </aside>
               )}
             </div>
-            {thread && !wide && (
+            {thread && !wide && !drawerAside && (
               <Drawer open onOpenChange={(v) => !v && closeReview()} onEscapeKeyDown={keepEscInThreadHeader} title={reviewTitle(d, reviewPass)} footer={<OpenInReader paperId={id} thread={thread} />}>
                 <div className="flex min-h-[60vh] flex-1 flex-col" data-testid="wide-discussion">
-                  <Review paperId={id} thread={thread} onClose={closeReview} />
+                  <Review paperId={id} thread={thread} onClose={closeReview} onAnswerRef={onAnswerRef} />
                 </div>
               </Drawer>
             )}
@@ -224,8 +246,32 @@ function useReviewThread(thread: string | undefined, paperId: number, close: () 
   return thread && q.data && !foreign ? q.data : undefined;
 }
 
+/** An answer chip (M14 §14.1.8), from a chip here or the reader's "Open in the wide view" (`answer_n`): show
+ * that answer's pass, then scroll its box into view and flash it; focus it only beside the column (on a phone
+ * the keyboard would open). Then `answer_n` leaves the URL. */
+function useShowAnswer(review: Thread | undefined, n: number | undefined, paperId: number, shown: number, pick: (n: number) => void, focus: boolean, done: () => void) {
+  const key = n && review ? review.review_items.find((i) => i.n === n && !i.removed)?.key : undefined;
+  useEffect(() => {
+    if (!n || !review) return;
+    if (!key) return done(); // removed, or not this thread's number
+    const target = passOf(key);
+    if (target !== shown) return pick(target); // runs again once that pass is on screen
+    const t = setTimeout(() => {
+      const el = document.getElementById(`ans-${paperId}-${key}`);
+      if (el) {
+        el.scrollIntoView({ block: "center" });
+        el.classList.add("answer-flash");
+        setTimeout(() => el.classList.remove("answer-flash"), 1600);
+        if (focus) el.focus({ preventScroll: true });
+      }
+      done();
+    }, 60);
+    return () => clearTimeout(t);
+  }, [n, key, shown, review?.id]);
+}
+
 /** The reader's thread view, in the wide view: page links open the reader at that page; deleting closes it. */
-function Review({ paperId, thread, onClose }: { paperId: number; thread: string; onClose: () => void }) {
+function Review({ paperId, thread, onClose, onAnswerRef }: { paperId: number; thread: string; onClose: () => void; onAnswerRef: (ref: AnswerRef, t: Thread) => void }) {
   const navigate = useNavigate();
   return (
     <ThreadView
@@ -235,6 +281,7 @@ function Review({ paperId, thread, onClose }: { paperId: number; thread: string;
       hideBack
       onBack={onClose}
       onRun={(id, run) => useReader.getState().trackRun(id, run)}
+      onAnswerRef={onAnswerRef}
       onJumpPage={(page0) => void navigate({ to: "/read/$paperId", params: { paperId: String(paperId) }, search: { page: page0 + 1 } })}
     />
   );

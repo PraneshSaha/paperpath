@@ -60,12 +60,19 @@ _FOLD = {"‘": "'", "’": "'", "‚": "'", "“": '"', "”": '"', "„": '"',
          "—": "-", "―": "-", "−": "-"}  # fmt: skip
 
 
+_HYPHEN_BREAK = re.compile(r"(?<=[^\W\d_])[-\u00ad][ \t]*\n\s*(?=[^\W\d_])")
+
+
 def fold(text: str) -> tuple[str, list[int]]:
-    """`text` normalised for matching (NFKC, casefold, quotes and dashes folded, whitespace collapsed), with
-    the index in `text` of every character of the result."""
+    """`text` normalised for matching (NFKC, casefold, quotes and dashes folded, whitespace collapsed, a word
+    hyphenated across a line break joined: "meth-\nod" → "method"), with the index in `text` of every
+    character of the result."""
     out: list[str] = []
     idx: list[int] = []
+    skip = {i for m in _HYPHEN_BREAK.finditer(text) for i in range(m.start(), m.end())}
     for i, ch in enumerate(text):
+        if i in skip:
+            continue
         for c in unicodedata.normalize("NFKC", ch).casefold():
             c = _FOLD.get(c, c)
             if c.isspace():

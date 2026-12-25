@@ -351,6 +351,8 @@ class Threads(SQLModel, table=True):
     created_at: str | None = Field(default=None)
     updated_at: str | None = Field(default=None)
     pass_no: int | None = Field(default=None)
+    pass_score_id: str | None = Field(default=None)
+    review_items_json: str | None = Field(default=None)
 
 
 class ThreadTurnRefs(SQLModel, table=True):
@@ -444,6 +446,25 @@ class AnswerCandidates(SQLModel, table=True):
     paper_id: int | None = Field(default=None)
     dismissed_at: str | None = Field(default=None)
     created_at: str
+
+
+class PassScores(SQLModel, table=True):
+    __tablename__ = "pass_scores"
+    id: str = Field(primary_key=True)
+    paper_id: int
+    pass_no: int
+    path_id: str | None = Field(default=None)
+    paper_file_id: int | None = Field(default=None)
+    status: str
+    answers_hash: str
+    overall: float | None = Field(default=None)
+    answered: int | None = Field(default=None)
+    scored: int | None = Field(default=None)
+    result_json: str | None = Field(default=None)
+    error: str | None = Field(default=None)
+    agent_run_id: str | None = Field(default=None)
+    created_at: str
+    finished_at: str | None = Field(default=None)
 
 # --- 05_quiz_review ----------------------------------------------------------------------------
 

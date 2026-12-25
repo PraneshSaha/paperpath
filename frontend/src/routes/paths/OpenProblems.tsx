@@ -8,6 +8,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { useToast } from "../../components/toast";
+import { ScoreDots } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Card, CardHeader, Label } from "../../components/ui/card";
@@ -247,16 +248,6 @@ function Debate({ st, s, onAgain }: { st: Stage; s: Session; onAgain: () => void
   );
 }
 
-function Dots({ n }: { n: number }) {
-  return (
-    <span className="dots" aria-label={`${n} of 5`}>
-      {[1, 2, 3, 4, 5].map((i) => (
-        <i key={i} className={i <= n ? "on" : undefined} />
-      ))}
-    </span>
-  );
-}
-
 function AssessmentCard({ a, points, onAgain }: { a: Assessment; points: number; onAgain: () => void }) {
   return (
     <Card data-testid="op-assessment">
@@ -266,7 +257,7 @@ function AssessmentCard({ a, points, onAgain }: { a: Assessment; points: number;
         {RUBRIC.map(({ key, label }) => (
           <div key={key} className="contents" data-testid="rubric-row">
             <span className="font-medium">{label}</span>
-            <Dots n={a[key].score} />
+            <ScoreDots n={a[key].score} of={5} />
             <span className="rubric-why text-muted">{a[key].why}</span>
           </div>
         ))}

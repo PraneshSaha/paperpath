@@ -1,5 +1,5 @@
 /** Primary papers, the five passes and the question bank (docs/phases/M7.md): API, types, live hooks. */
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, download, get, patch, post, put } from "./api";
 import type { AnswerSummary } from "./answers";
 import { useSSE } from "./sse";
@@ -40,6 +40,64 @@ export interface PaperPasses {
   answers: Record<string, string>;
   done: number[];
   strip: PassDot[];
+  /** M14: the latest score per pass ("1"…"5"; pass 2 for this path) */
+  scores: Record<string, ScoreSummary>;
+  /** M14: whether a grader model is set up, and why not */
+  grader: { ok: boolean; reason: string | null };
+}
+
+// ---- pass scores (docs/phases/M14.md) ----
+export type ScoreStatus = "running" | "done" | "failed";
+/** A pass's latest score in brief: the PUT answer response and GET passes carry it. */
+export interface ScoreSummary {
+  score_id: string;
+  overall: number | null;
+  status: ScoreStatus;
+  /** the answers changed since this score */
+  stale: boolean;
+}
+/** One point: `span` (the paper's own words) and `page` (0-based) only when verified; a wrong or missing point
+ * never carries the paper's words. */
+export interface ScorePoint {
+  text: string;
+  page?: number;
+  span?: string;
+  trimmed?: boolean;
+}
+export type QuestionKind = "paper" | "judgement" | "own";
+export interface ScoredQuestion {
+  n: number;
+  key: string;
+  question: string;
+  kind: QuestionKind;
+  answered: boolean;
+  /** 0–4; null for an own answer */
+  score: number | null;
+  anchor: string | null;
+  right: ScorePoint[];
+  wrong: ScorePoint[];
+  missing: ScorePoint[];
+}
+export interface PassScoreCard {
+  id: string;
+  paper_id: number;
+  pass_no: number;
+  path_id: string | null;
+  status: ScoreStatus;
+  error: string | null;
+  /** out of 10; null when nothing is scored (an all-own pass) */
+  overall: number | null;
+  answered: number;
+  scored: number | null;
+  total: number;
+  title: string | null;
+  questions: ScoredQuestion[];
+  pass_missing: ScorePoint[];
+  stale: boolean;
+  /** its page chips point at an earlier version of the PDF */
+  older_pdf: boolean;
+  created_at: string;
+  finished_at: string | null;
 }
 export interface Comparison {
   dimensions: Dimension[];
@@ -133,6 +191,14 @@ export interface QuestionGroup {
   items: { id: string; annotation_id: string; kind: ItemKind; text: string; stage: ItemStage }[];
 }
 
+/** The mutation key of every answer save of a paper: Discuss, Score again and Start an experiment wait for it. */
+export const answerMutationKey = (paperId: number) => ["pass-answer", paperId];
+
+/** Wait (up to 10 s) for any answer save of this paper to land: Discuss and Score again read saved answers. */
+export async function answerSavesLanded(qc: QueryClient, paperId: number): Promise<void> {
+  for (let i = 0; i < 100 && qc.isMutating({ mutationKey: answerMutationKey(paperId) }) > 0; i++) await new Promise((r) => setTimeout(r, 100));
+}
+
 /** Pass 2's answer key for a dimension (the server's passes.dim_key). */
 export const dimKey = (dimId: string) => `p2.${dimId}`;
 /** Pass number (1–5) of an answer key like "p3.assumptions". */
@@ -144,7 +210,12 @@ export const passes = {
   acceptAll: (pathId: string) => post<{ marked: number[] }>(`/paths/${enc(pathId)}/primary/accept-all`),
   paper: (paperId: number, pathId?: string | null) =>
     get<PaperPasses>(`/papers/${paperId}/passes${pathId ? `?path_id=${enc(pathId)}` : ""}`),
-  answer: (paperId: number, key: string, text: string) => put<{ ok: boolean; strip: PassDot[] }>(`/papers/${paperId}/passes/answers/${enc(key)}`, { text }),
+  answer: (paperId: number, key: string, text: string, pathId?: string | null) =>
+    put<{ ok: boolean; strip: PassDot[]; score: ScoreSummary | null }>(`/papers/${paperId}/passes/answers/${enc(key)}${pathId ? `?path_id=${enc(pathId)}` : ""}`, { text }),
+  /** M14: Score again (or a first score). 409 with the reason when it can't. */
+  score: (paperId: number, passNo: number, pathId?: string | null) =>
+    post<{ score_id: string; reused: boolean }>(`/papers/${paperId}/passes/scores`, { pass_no: passNo, path_id: pathId ?? null }),
+  scoreCard: (scoreId: string) => get<PassScoreCard>(`/pass-scores/${enc(scoreId)}`),
   done: (paperId: number, passNo: number, done: boolean) => put<{ strip: PassDot[] }>(`/papers/${paperId}/passes/${passNo}/done`, { done }),
   comparison: (pathId: string) => get<Comparison>(`/paths/${enc(pathId)}/comparison`),
   addDimension: (pathId: string, name: string, question: string) => post<{ id: string }>(`/paths/${enc(pathId)}/dimensions`, { name, question }),
@@ -202,6 +273,16 @@ export function usePaperPasses(paperId: number, pathId: string | null) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["passes", paperId, pathId], queryFn: () => passes.paper(paperId, pathId) });
   useSSE(() => void qc.invalidateQueries({ queryKey: ["passes", paperId] }), ["passes.changed"]);
+  return q;
+}
+
+/** One score, live: refreshes when a score changes (passes.changed carries score_id and status). */
+export function usePassScore(scoreId: string | null | undefined) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["pass-score", scoreId], queryFn: () => passes.scoreCard(scoreId!), enabled: !!scoreId });
+  useSSE((ev) => {
+    if (!ev.score_id || ev.score_id === scoreId) void qc.invalidateQueries({ queryKey: ["pass-score", scoreId] });
+  }, ["passes.changed"]);
   return q;
 }
 
