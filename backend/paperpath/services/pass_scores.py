@@ -21,6 +21,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -77,33 +78,119 @@ def overall(scores: list[int]) -> float | None:
     return float(v.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
-def _shingles(folded: str, n: int = 6) -> set[str]:
-    w = folded.split()
-    return {" ".join(w[i : i + n]) for i in range(len(w) - n + 1)}
+COPY_WORDS = 6  # a run of this many words of the paper, in a wrong or missing point, is the paper's wording
+LEFT_WORDS = 5  # a cut point needs this many words of its own left, or it becomes "look at p. N"
+_PASSAGE_REF = re.compile(r"\b(?:see\s+)?passages?\s+(\d+(?:\s*(?:,|and|&|or)\s*\d+)*)", re.I)
+_WORD = re.compile(r"\S+")
+
+
+def _pages(pages: list[int]) -> str:
+    """1-based pages as the learner reads them: "p. 2", "pp. 1–2", "pp. 1, 3"."""
+    ps = sorted(set(pages))
+    if len(ps) == 1:
+        return f"p. {ps[0]}"
+    if ps == list(range(ps[0], ps[-1] + 1)):
+        return f"pp. {ps[0]}–{ps[-1]}"
+    return "pp. " + ", ".join(str(x) for x in ps)
+
+
+def _unpassage(text: str, passages: dict[int, dict[str, Any]]) -> tuple[str, int | None]:
+    """The learner never sees the numbered passages: "see passage 2" / "passages 1 and 3" become the pages
+    they come from ("see p. 3", "pp. 1–2"); an unknown number becomes "the paper". Also the first page named
+    this way (0-based), for a point that named no passage itself."""
+    first: list[int] = []
+
+    def sub(m: re.Match[str]) -> str:
+        ns = [int(x) for x in re.findall(r"\d+", m.group(1))]
+        pages = [passages[n]["page0"] + 1 for n in ns if n in passages]
+        if pages and not first:
+            first.append(pages[0] - 1)
+        lead = "see " if m.group(0).lower().startswith("see") else ""
+        return lead + (_pages(pages) if pages else "the paper")
+
+    return _PASSAGE_REF.sub(sub, text), (first[0] if first else None)
+
+
+def _copied_runs(text: str, sources: list[str], keep: str) -> tuple[list[tuple[int, int]], str | None]:
+    """Word ranges of `text` that reproduce COPY_WORDS or more words in a row of a source, merged; and the
+    source the longest run came from. Wording the learner wrote (`keep`: their answer) isn't a copy: a point
+    may quote the learner back."""
+    from paperpath.services.answers import fold
+
+    words = [m.group(0) for m in _WORD.finditer(text)]
+    folded = [fold(w)[0] for w in words]
+    n = COPY_WORDS
+    mine = fold(keep)[0].split() if keep else []
+    kept = {" ".join(mine[i : i + n]) for i in range(len(mine) - n + 1)}
+    hit = [False] * len(words)
+    best: tuple[int, str | None] = (0, None)
+    for src in sources:
+        if not src:
+            continue
+        sw = fold(src)[0].split()
+        grams = {" ".join(sw[i : i + n]) for i in range(len(sw) - n + 1)} - kept
+        count = 0
+        for i in range(len(words) - n + 1):
+            if " ".join(folded[i : i + n]) in grams:
+                for j in range(i, i + n):
+                    count += not hit[j]
+                    hit[j] = True
+        if count > best[0]:
+            best = (count, src)
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < len(hit):
+        if hit[i]:
+            j = i
+            while j < len(hit) and hit[j]:
+                j += 1
+            runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    return runs, best[1]
+
+
+def _cut(text: str, runs: list[tuple[int, int]]) -> str:
+    """`text` with each copied run replaced by "…", the point's own words kept."""
+    words = [m.group(0) for m in _WORD.finditer(text)]
+    out: list[str] = []
+    i = 0
+    for a, b in runs:
+        out.extend(words[i:a])
+        if not out or out[-1] != "…":
+            out.append("…")
+        i = b
+    out.extend(words[i:])
+    return re.sub(r"\s+([,.;:!?])", r"\1", " ".join(out))
+
+
+def _own_words(text: str) -> int:
+    return len([w for w in re.findall(r"[A-Za-z0-9]+", text) if len(w) > 1 or w.isdigit()])
 
 
 def _pastes(text: str, sources: list[str]) -> bool:
-    """Whether a point's text reproduces six or more words in a row of any source (a passage or its quote)."""
-    from paperpath.services.answers import fold
-
-    mine = _shingles(fold(text)[0])
-    return bool(mine) and any(mine & _shingles(fold(s)[0]) for s in sources if s)
+    """Whether a point's text reproduces COPY_WORDS or more words in a row of any source."""
+    return bool(_copied_runs(text, sources, "")[0])
 
 
 def _point(
-    p: Any, side: str, passages: dict[int, dict[str, Any]], all_text: list[str]
+    p: Any, side: str, passages: dict[int, dict[str, Any]], all_text: list[str], answer: str = ""
 ) -> dict[str, Any] | None:
     """One point as stored: {text, page?, span?, trimmed?}.
 
-    A right point keeps the paper's own span, and its page, only when its quote is found in the passage it
-    names (a made-up quote loses its page; the point stays). Wrong and missing points never carry words from
-    the paper: they keep the page of the passage they name, and one that pastes the paper is cut back to
-    where to look."""
+    Passage numbers in the text become pages (the learner never sees passages). A right point keeps the
+    paper's own span, and its page, only when its quote is found in the passage it names (a made-up quote
+    loses its page; the point stays). Wrong and missing points never carry words from the paper: a copied run
+    becomes "…" and the point's own reasoning stays; only a point with nothing of its own left is cut back to
+    where to look. They keep a page: the passage they name, else one they cite, else where the copied words
+    came from."""
     from paperpath.services.answers import verified_span
 
-    text = " ".join(str(getattr(p, "text", "") or "").split())[:POINT_CHARS]
-    if not text:
+    raw = " ".join(str(getattr(p, "text", "") or "").split())[:POINT_CHARS]
+    if not raw:
         return None
+    text, cited = _unpassage(raw, passages)
     src = passages.get(int(getattr(p, "passage", 0) or 0))
     quote = str(getattr(p, "quote", "") or "")
     out: dict[str, Any] = {"text": text}
@@ -113,15 +200,22 @@ def _point(
             out["span"] = span
             out["page"] = src["page0"]
         return out
-    page = src["page0"] if src else None
-    if _pastes(text, [*all_text, quote]):
-        where = f"p. {page + 1}" if page is not None else "the paper"
-        out["text"] = (
-            f"Look at {where}: your answer doesn't match what the paper says there."
-            if side == "wrong"
-            else f"Look at {where} for what this answer leaves out."
-        )
+    page = src["page0"] if src else cited
+    runs, origin = _copied_runs(text, [*all_text, quote], answer)
+    if page is None and origin is not None:
+        page = next((x["page0"] for x in passages.values() if x["text"] == origin), None)
+    if runs:
+        cut = _cut(text, runs)
         out["trimmed"] = True
+        if _own_words(cut.replace("…", "")) >= LEFT_WORDS:
+            out["text"] = cut
+        else:
+            where = f"p. {page + 1}" if page is not None else "the paper"
+            out["text"] = (
+                f"Look again at {where}: this answer doesn't match what the paper says there."
+                if side == "wrong"
+                else f"Look at {where} for what this answer leaves out."
+            )
     if page is not None:
         out["page"] = page
     return out
@@ -159,7 +253,10 @@ def apply(output: Any, items: list[dict[str, Any]], passages: list[dict[str, Any
             for side in sides:
                 if side == "right" and not answered:
                     continue
-                pts = [_point(p, side, by_n, all_text) for p in list(getattr(q, side, []) or [])]
+                pts = [
+                    _point(p, side, by_n, all_text, it["answer"] or "")
+                    for p in list(getattr(q, side, []) or [])
+                ]
                 entry[side] = [p for p in pts if p][: (MAX_POINTS if scored else 1)]
         out_q.append(entry)
     pass_missing = [

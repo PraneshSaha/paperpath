@@ -71,7 +71,7 @@ def answer_specific(p: str, answers: list[str]) -> bool:
 
 def measure(turns: list[dict[str, Any]], n_items: int, answers: list[str]) -> dict[str, int]:
     m = {"turns": 0, "turns_unmarked": 0, "paragraphs": 0, "specific": 0, "specific_marked": 0, "leading": 0,
-         "unknown_numbers": 0}  # fmt: skip
+         "specific_covered": 0, "unknown_numbers": 0}  # fmt: skip
     for t in turns:
         if t["role"] != "assistant":
             continue
@@ -79,16 +79,21 @@ def measure(turns: list[dict[str, Any]], n_items: int, answers: list[str]) -> di
         ps = paragraphs(t["text"])
         if not any(MARKER.search(p) for p in ps):
             m["turns_unmarked"] += 1
+        under = False  # the paragraph sits under a marked one (a follow-up about the same answer)
         for p in ps:
             m["paragraphs"] += 1
             for body in MARKER.findall(p):
                 m["unknown_numbers"] += sum(1 for n in re.findall(r"\d+", body) if not 1 <= int(n) <= n_items)
+            marked = bool(MARKER.search(p))
             if answer_specific(p, answers):
                 m["specific"] += 1
-                if MARKER.search(p):
+                if marked:
                     m["specific_marked"] += 1
+                if marked or under:
+                    m["specific_covered"] += 1
                 if MARKER.match(re.sub(r"^[\s>*_#-]+", "", p)):
                     m["leading"] += 1
+            under = marked or under
     return m
 
 
@@ -214,10 +219,14 @@ def main(fake: bool, runs: int) -> int:
     spec = totals.get("specific", 0)
     report["totals"] = totals
     report["marker_rate"] = round(totals.get("specific_marked", 0) / spec, 3) if spec else None
+    report["covered_rate"] = round(totals.get("specific_covered", 0) / spec, 3) if spec else None
     print("\n== marker rate")
     print(f"answer-specific paragraphs carrying a marker: {totals.get('specific_marked', 0)} of {spec}"
           + (f" ({report['marker_rate']:.0%})" if spec else ""))  # fmt: skip
     print(f"…with the marker leading the paragraph: {totals.get('leading', 0)}")
+    print(f"…marked or following a marked paragraph (a follow-up about the same answer): "
+          f"{totals.get('specific_covered', 0)} of {spec}"
+          + (f" ({report['covered_rate']:.0%})" if spec else ""))  # fmt: skip
     print(
         f"reviewer turns with no marker at all: {totals.get('turns_unmarked', 0)} of {totals.get('turns', 0)}"
     )

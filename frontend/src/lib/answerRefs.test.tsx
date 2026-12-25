@@ -57,6 +57,17 @@ describe("Markdown with answer chips", () => {
     "[[pass]] Overall.",
   ].join("\n");
 
+  it("a follow-up paragraph under a marked one gets no chip of its own; a mid-sentence marker is an inline chip", () => {
+    const text = ["[[A2]] Look at §3 again.", "", "Question: what would change at 3×3?", "", "In [[A1]] you named recall."].join("\n");
+    const { container } = render(<Markdown answerRefs={{ items, onOpen: vi.fn() }}>{text}</Markdown>);
+    const chips = screen.getAllByTestId("answer-chip");
+    expect(chips.map((c) => c.getAttribute("data-ref"))).toEqual(["2", "1"]);
+    const paras = Array.from(container.querySelectorAll("p"));
+    expect(paras[1].querySelector("[data-testid=answer-chip]")).toBeNull();
+    expect(paras[2].textContent).toMatch(/^In .*you named recall\.$/);
+    expect(paras[2].firstChild?.textContent).toBe("In ");
+  });
+
   it("turns markers into chips anywhere text is, never in code, and never shows one raw", () => {
     const onOpen = vi.fn();
     const { container } = render(<Markdown answerRefs={{ items, onOpen }}>{md}</Markdown>);

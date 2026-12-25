@@ -75,7 +75,8 @@ describe("Scorecard (M14 §14.1.5)", () => {
     expect((await screen.findByTestId("score-overall")).textContent).toBe("5.0 / 10");
     expect(screen.getAllByTestId("score-question")).toHaveLength(2);
     const pages = screen.getAllByTestId("score-page");
-    expect(pages[0].textContent).toBe("p. 2");
+    expect(pages[0].textContent).toBe("p. 2"); // stored 0-based (page 1) → read as p. 2
+    expect(pages[0].closest("a")?.getAttribute("href")).toMatch(/[?&]page=2(&|$)/); // the reader's page is 1-based
     expect(pages[0].getAttribute("title")).toContain("ran the backbone once per region");
     expect(screen.getByText("no page")).toBeTruthy();
     expect(screen.getByText("What you might be missing")).toBeTruthy();

@@ -164,6 +164,71 @@ def test_wrong_and_missing_points_carry_a_page_never_the_papers_words():
     assert pasted["page"] == 4
 
 
+def _missing(text: str, answer: str = "It is faster.", **kw) -> dict:
+    res = ps.apply(
+        out(questions=[{"n": 1, "score": 1, "missing": [{"text": text, **kw}]}]), items(answer), PASSAGES
+    )
+    return res["questions"][0]["missing"][0]
+
+
+def test_a_cut_point_keeps_its_own_reasoning_and_loses_only_the_copied_words():
+    p = _missing(
+        "You never say how big the gain is; the paper claims training is nine times faster than the "
+        "per-region baseline, so put a number on the speed-up you describe.",
+        passage=2,
+    )
+    assert p.get("trimmed") and "nine times faster than the per-region" not in p["text"]
+    assert "put a number on the speed-up" in p["text"] and "how big the gain is" in p["text"], p["text"]
+    assert "…" in p["text"] and p["page"] == 4
+
+
+def test_a_paraphrase_is_not_a_copy():
+    p = _missing(
+        "You leave out how much quicker training gets compared with running a network per region.", passage=2
+    )
+    assert not p.get("trimmed") and p["text"].startswith("You leave out"), p
+
+
+def test_quoting_the_learners_own_words_back_is_not_a_copy():
+    answer = "Training is nine times faster than the per-region baseline, which is the whole point."
+    p = _missing(
+        "You wrote that training is nine times faster than the per-region baseline but not why the grid makes "
+        "that possible.",
+        answer=answer,
+        passage=2,
+    )
+    assert not p.get("trimmed") and "nine times faster" in p["text"], p
+
+
+def test_a_point_that_is_only_the_papers_words_falls_back_to_where_to_look_with_a_page():
+    p = _missing("Training is nine times faster than the per-region baseline.")
+    assert p.get("trimmed") and p["text"].startswith("Look at p. 5"), p
+    assert p["page"] == 4, "no passage named: the page comes from where the copied words are"
+
+
+@pytest.mark.parametrize(
+    ("text", "want", "page"),
+    [
+        ("You miss the cost of the grid; see passage 2.", "see p. 5", 4),
+        ("Check passages 1 and 2 for the claim.", "pp. 3, 5", 2),
+        ("Look at passage 9 again.", "the paper", None),
+    ],
+)
+def test_passage_numbers_become_pages(text, want, page):
+    p = _missing(text)
+    assert want in p["text"] and "passage" not in p["text"].lower(), p
+    assert p.get("page") == page
+
+
+def test_passage_numbers_become_pages_on_right_points_too():
+    res = ps.apply(
+        out(questions=[{"n": 1, "score": 3, "right": [{"text": "Good, as passage 1 says.", "passage": 1}]}]),
+        items("Grids."),
+        PASSAGES,
+    )
+    assert res["questions"][0]["right"][0]["text"] == "Good, as p. 3 says."
+
+
 def test_the_hash_moves_with_any_answer_question_or_path_change():
     base = items("a", "b")
     h = ps.answers_hash(1, None, base)
