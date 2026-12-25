@@ -14,6 +14,7 @@ import { HabitPrefs } from "./routes/prefs/HabitPrefs";
 import { Providers } from "./routes/prefs/Providers";
 import { Roles } from "./routes/prefs/Roles";
 import { SpikeB } from "./routes/SpikeB";
+import { passesSearch } from "./lib/passesSearch";
 
 // Routes are spelled out (not built by a helper) so TanStack Router keeps literal paths and <Link to> is type-checked.
 function NotFound() {
@@ -69,12 +70,7 @@ const passesPage = createRoute({
   getParentRoute: () => root,
   path: "/read/$paperId/passes",
   component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
-  validateSearch: (s: Record<string, unknown>): { path?: string; pass?: number; thread?: string; about?: number } => ({
-    ...(typeof s.path === "string" && s.path ? { path: s.path.slice(0, 40) } : {}),
-    ...([1, 2, 3, 4, 5].includes(Number(s.pass)) ? { pass: Number(s.pass) } : {}),
-    ...(typeof s.thread === "string" && s.thread ? { thread: s.thread.slice(0, 64) } : {}),
-    ...([1, 2, 3, 4, 5].includes(Number(s.about)) ? { about: Number(s.about) } : {}),
-  }),
+  validateSearch: passesSearch,
 });
 // The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
 // Research (M11): the Board of questions, the journal and discussions, in one place.

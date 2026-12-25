@@ -66,6 +66,8 @@ export interface Thread {
   annotation_id: string | null;
   page: number | null;
   quote: string | null;
+  /** A pass review's pass (1–5); null for other threads. */
+  pass_no: number | null;
   turns: Turn[];
   running: string | null;
 }

@@ -31,6 +31,7 @@ export function Composer({
   mentions,
   footer,
   onDraft,
+  initial = "",
   label = "Question",
 }: {
   onSend: (text: string) => void;
@@ -43,9 +44,11 @@ export function Composer({
   mentions?: MentionOption[];
   footer?: ReactNode;
   onDraft?: (text: string) => void;
+  /** Text to start with (a draft kept across a remount). */
+  initial?: string;
   label?: string;
 }) {
-  const [v, setV] = useState("");
+  const [v, setV] = useState(initial);
   const [caret, setCaret] = useState(0);
   const [idx, setIdx] = useState(0);
   const [closed, setClosed] = useState(false);

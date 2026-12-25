@@ -144,7 +144,7 @@ def test_an_explain_is_kept_pinned_to_its_passage_and_continues_in_that_thread(
     assert t.status_code == 200 and t.json()["thread_id"] == tid, t.text
     assert len(lib_client.get(f"/api/papers/{paper}/threads").json()) == 1
     th = lib_client.get(f"/api/threads/{tid}").json()
-    assert [x["role"] for x in th["turns"]] == ["user", "assistant"]
+    assert [x["role"] for x in th["turns"]] == ["user", "assistant"] and th["pass_no"] is None
     assert th["turns"][0]["quote"].startswith("GridPool divides every region")
     assert th["turns"][1]["refs"][0]["kind"] == "section" and th["turns"][1]["model"] == "tutor"
 
@@ -799,7 +799,7 @@ def test_discussing_a_pass_is_a_review_thread_with_the_learners_answers(
     done = wait_for(events, r.json()["run_id"])
     assert done["type"] == "qa.done", done
     th = lib_client.get(f"/api/threads/{done['thread_id']}").json()
-    assert th["title"].startswith("Pass 1 review")
+    assert th["title"].startswith("Pass 1 review") and th["pass_no"] == 1  # the wide view's header reads it
     assert "Socratic reviewer, not an answer key" in seen[0]["instructions"]
     assert "Pooling needs fixed-size inputs." in seen[0]["user"] and "<learner_answers>" in seen[0]["user"]
     assert "What problem are the authors solving?" in seen[0]["user"]

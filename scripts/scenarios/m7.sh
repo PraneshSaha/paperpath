@@ -170,9 +170,18 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
     await waitFor(()=>!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop"),30000); const a=q("aside[data-testid=wide-discussion]");
     return [!!a && !a.closest("[role=dialog]") && /\/passes$/.test(location.pathname) && /thread=/.test(location.search) && /about=5/.test(location.search) && !!q("[data-testid=wide-p5]") && /Discussing pass 5/.test(a.innerText) && !q("[data-testid=wide-discussion] [aria-label=\"All threads\"]"), location.pathname+location.search];'
   shot W10-discuss-column
+  check W10b "…the pass's Discuss button now reads Review open and goes to the review instead of starting a second one" '
+    const n0=(await api("/papers/'"$PID"'/threads")).body.length; const b=q("[data-testid=discuss-5]"); const label=norm(b.innerText); b.click(); await sleep(1200);
+    const n1=(await api("/papers/'"$PID"'/threads")).body.length; const inCol=!!document.activeElement?.closest("aside[data-testid=wide-discussion]");
+    return [label==="Review open" && n1===n0 && inCol, label+", threads "+n0+"→"+n1+", focus in review "+inCol];'
   js 'const t=qa("[data-testid=wide-p5] textarea")[1]; setVal(t,"I disagree that the proposals are free."); t.blur(); return "ok";' >/dev/null; sleep 2
   check W11 "…the answer boxes stay editable while the review is open (the answer saves)" '
     const d=(await api("/papers/'"$PID"'/passes")).body; return [/proposals are free/.test(d.answers["p5.disagree"]||"") && !!q("aside[data-testid=wide-discussion]"), (d.answers["p5.disagree"]||"").slice(0,60)];'
+  js 'const t=q("aside[data-testid=wide-discussion] textarea[aria-label=Question]"); setVal(t,"Which assumption breaks first?"); await sleep(200); q("aside[data-testid=wide-discussion] button[aria-label=Send]").click(); return "ok";' >/dev/null; sleep 1
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
+  check W11b "…a follow-up asked in the review streams in beside the pass and is saved to the thread (still on the wide view)" '
+    const id=new URLSearchParams(location.search).get("thread"); const t=await waitFor(async()=>{const x=(await api("/threads/"+id)).body; return x.turns.length>=4 && x.turns.at(-1).role==="assistant" ? x : null;}, 20000);
+    const a=q("aside[data-testid=wide-discussion]"); return [!!t && /Which assumption breaks first/.test(a.innerText) && /\/passes$/.test(location.pathname) && !q("[data-testid=thread-streaming] .stream-caret"), t ? t.turns.length+" turns" : "no answer saved"];'
   go "$(js 'return location.pathname+location.search;')"; sleep 2.5
   check W12 "…a reload keeps the review open with its conversation; it is the same thread as the reader's" '
     await waitFor(()=>qa("[data-testid=wide-discussion] [aria-label=Conversation] p").length>0); const id=new URLSearchParams(location.search).get("thread"); const t=(await api("/papers/'"$PID"'/threads")).body;
@@ -190,7 +199,44 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
     return [!!d && !!d.querySelector("[data-testid=wide-discussion]") && r.width>=innerWidth-1 && /\/passes$/.test(location.pathname) && /Discussing pass 5/.test(d.innerText) && document.documentElement.scrollWidth<=innerWidth+1, r ? Math.round(r.width)+" of "+innerWidth : "no drawer"];'
   shot W15-discuss-drawer-390
   $AB press Escape >/dev/null 2>&1; sleep 0.8
-  check W15 "…Esc closes the drawer and drops the thread from the URL" 'return [!q("[role=dialog]") && !/thread=/.test(location.search), location.search];'
+  check W15b "…Esc closes the drawer and drops the thread from the URL" 'return [!q("[role=dialog]") && !/thread=/.test(location.search), location.search];'
+  # the breakpoint: a column from 1200px, a (modal) drawer below it
+  $AB set viewport 1200 860 >/dev/null 2>&1; sleep 0.8
+  js 'await waitFor(()=>!qa("[role=status]").length, 8000); const b=q("[data-testid=discuss-5]"); b.scrollIntoView({block:"center"}); await sleep(300); b.click(); return "ok";' >/dev/null
+  waitJs 40 'q("[data-testid=wide-discussion] [aria-label=Conversation] p")'
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
+  check W18 "at 1200px the review is a column beside the pass, and the pass card keeps room to write" '
+    const a=q("aside[data-testid=wide-discussion]"), c=q("[data-testid=wide-p5]"); const w=c?.getBoundingClientRect().width||0;
+    return [!!a && !a.closest("[role=dialog]") && w>=360 && document.documentElement.scrollWidth<=innerWidth+1, "pass card "+Math.round(w)+"px, review "+Math.round(a?.getBoundingClientRect().width||0)+"px"];'
+  $AB set viewport 1100 860 >/dev/null 2>&1; sleep 1
+  check W19 "at 1100px the same review is in a drawer over the pass (modal), the thread still in the URL" '
+    const d=await waitFor(()=>q("[role=dialog] [data-testid=wide-discussion]")); return [!!d && !q("aside[data-testid=wide-discussion]") && /thread=/.test(location.search) && qa(".fixed.inset-0").some(e=>!e.closest("[role=dialog]")), location.search];'
+  js 'q("[role=dialog] [aria-label=\"Rename thread\"]").click(); await waitFor(()=>q("[role=dialog] input[aria-label=\"Thread title\"]"),3000); q("[role=dialog] input[aria-label=\"Thread title\"]").focus(); return "ok";' >/dev/null
+  $AB press Escape >/dev/null 2>&1; sleep 0.6
+  check W19b "…Esc in the thread's title box cancels the rename but keeps the drawer open" 'return [!!q("[role=dialog] [data-testid=wide-discussion]") && !q("[role=dialog] input[aria-label=\"Thread title\"]"), "drawer "+!!q("[role=dialog]")+", title box "+!!q("input[aria-label=\"Thread title\"]")];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.8
+  js 'const t=qa("[data-testid=wide-p5] textarea")[0]; setVal(t,"I learned the proposals cost nothing extra here."); t.blur(); return "ok";' >/dev/null; sleep 2
+  check W11c "…below 1200px the drawer closes with Esc and the answer boxes are editable again (the answer saves)" '
+    const d=(await api("/papers/'"$PID"'/passes")).body; return [!q("[role=dialog]") && /cost nothing extra/.test(d.answers["p5.learned"]||""), (d.answers["p5.learned"]||"").slice(0,60)];'
+  # deleting the thread closes the review; its id in an old URL (or another paper's thread) closes with a note
+  $AB set viewport 1280 860 >/dev/null 2>&1; sleep 0.6
+  js 'await waitFor(()=>!qa("[role=status]").length, 8000); const b=q("[data-testid=discuss-5]"); b.scrollIntoView({block:"center"}); await sleep(300); b.click(); return "ok";' >/dev/null
+  waitJs 40 'q("aside[data-testid=wide-discussion] [aria-label=Conversation] p")'
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
+  gone=$(js 'return new URLSearchParams(location.search).get("thread");')
+  js 'q("aside[data-testid=wide-discussion] [aria-label=\"Delete thread\"]").click(); await sleep(300); btnByText("Delete", q("aside[data-testid=wide-discussion]")).click(); return "ok";' >/dev/null; sleep 1.5
+  check W20 "deleting the thread from the review closes it (the URL drops it; the thread is gone)" '
+    const t=(await api("/papers/'"$PID"'/threads")).body; return [!q("[data-testid=wide-discussion]") && !/thread=/.test(location.search) && !t.some(x=>x.id==="'"$gone"'"), location.search];'
+  go "/read/$PID/passes?path=$(PATHID)&pass=5&thread=$gone&about=5"; sleep 0.3
+  check W21 "an old link to that deleted review opens the pass with a note instead of a dead review" '
+    const s=await waitFor(()=>/no longer exists/.test(norm(qa("[role=status]").map(e=>e.innerText).join(" "))), 8000);
+    return [!!s && !q("[data-testid=wide-discussion]") && !/thread=/.test(location.search) && !!q("[data-testid=wide-p5]"), location.search];'
+  OTHER=$(sql "select paper_id from path_nodes where path_id='$(PATHID)' and paper_id<>$PID limit 1")
+  foreign=$(js 'const r=await api("/qa/ask",{method:"POST",json:{paper_id:'"$OTHER"',mode:"thread",question:"What is the main claim?"}}); return r.body.thread_id||"";')
+  go "/read/$PID/passes?path=$(PATHID)&pass=5&thread=$foreign&about=5"; sleep 0.3
+  check W22 "another paper's thread in the URL isn't shown under this paper: a note, and no review" '
+    const s=await waitFor(()=>/belongs to another paper/.test(norm(qa("[role=status]").map(e=>e.innerText).join(" "))), 8000);
+    return [!!s && !q("[data-testid=wide-discussion]") && !/thread=/.test(location.search), "'"$foreign"' · "+location.search];'
   $AB set viewport 1280 860 >/dev/null 2>&1; sleep 0.6
   js 'await waitFor(()=>!qa("[role=status]").length, 8000); const b=q("[data-testid=discuss-5]"); b.scrollIntoView({block:"center"}); await sleep(300); b.click(); return "ok";' >/dev/null
   waitJs 40 'q("aside[data-testid=wide-discussion] [aria-label=Conversation]") && qa("aside[data-testid=wide-discussion] [aria-label=Conversation] p").length>0'
@@ -212,7 +258,13 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
   shot W17-in-reader
   js 'q("[aria-label=\"All threads\"]")?.click(); return "ok";' >/dev/null; sleep 0.8
   go "/read/$PID/passes?path=$(PATHID)&pass=5"; sleep 2
+  js 'await waitFor(()=>!qa("[role=status]").length, 8000); const b=q("[data-testid=discuss-5]"); b.scrollIntoView({block:"center"}); await sleep(300); b.click(); return "ok";' >/dev/null
+  waitJs 40 'q("[data-testid=wide-discussion] [aria-label=Conversation] p")'
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
   js 'btnByText("Back to the paper").click(); return "ok";' >/dev/null; sleep 2.5
+  check W23 "a review started in the wide view leaves the reader's panel as it was (its passes, no review opened in it)" '
+    await waitFor(()=>q("nav[aria-label=Panel]")); await sleep(500); const on=norm(q("nav[aria-label=Panel] button.on")?.innerText);
+    return [!q("aside[aria-label=\"Reader panel\"] [aria-label=Conversation]") && (!/^Passes/.test(on) || !!q("[data-testid=passes]")), "panel: "+on+", review in panel "+!!q("aside[aria-label=\"Reader panel\"] [aria-label=Conversation]")];'
   js 'if(!q("[data-testid=passes]")) q("[data-testid=passes-button]")?.click(); return "ok";' >/dev/null; sleep 1.5
   check W8 "the answer typed in the wide view is in the reader's Passes tab (same answers, no reload)" '
     await waitFor(()=>q("[data-testid=passes]")); const t=q("[data-answer=\"p3.assumptions\"]");

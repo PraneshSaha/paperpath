@@ -6,7 +6,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { bank, dimKey, passes, type Dimension, type ItemKind, type PaperPasses, type PassSpec } from "../../lib/passes";
 import { startAsk } from "../../routes/reader/ask";
-import { useReader } from "../../routes/reader/store";
+import { useReader, type ThreadRun } from "../../routes/reader/store";
 import { useToast } from "../toast";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
@@ -120,18 +120,28 @@ function ToBank({ data, k, text, anchor, onClose }: { data: PaperPasses; k: stri
 /** Where a pass review opens: the reader's Passes tab (default), or the host's own place (the wide view, §7.9). */
 export type OpenReview = (threadId: string, runId: string, pass: number) => void;
 
-/** Discuss this pass: a new review thread, shown in the reader's Passes tab unless `onOpen` takes it. */
-export function useDiscuss(data: PaperPasses, onOpen?: OpenReview) {
+/** A pass review in the reader: its Passes tab shows the thread (with the run answering in it, if any); from
+ * anywhere else, go to the reader first. Discuss's default and the wide view's "Open in the reader" (§7.9). */
+export function useOpenPassThreadInReader() {
   const navigate = useNavigate();
+  return (paperId: number, threadId: string, run?: ThreadRun) => {
+    useReader.getState().openPassThread(threadId, run, paperId);
+    if (location.pathname !== `/read/${paperId}`) void navigate({ to: "/read/$paperId", params: { paperId: String(paperId) } });
+  };
+}
+
+/** Discuss this pass: a new review thread, shown in the reader's Passes tab unless `onOpen` takes it. `onOpen`
+ * belongs to the wide view: if the learner has left that page before the thread exists, the reader shows it. */
+export function useDiscuss(data: PaperPasses, onOpen?: OpenReview) {
   const qc = useQueryClient();
+  const inReader = useOpenPassThreadInReader();
   return useMutation({
     mutationFn: (passNo: number) => startAsk({ paper_id: data.paper_id, mode: "thread", pass_review: passNo, path_id: data.path?.id }),
     onSuccess: (r, passNo) => {
       void qc.invalidateQueries({ queryKey: ["threads", data.paper_id] });
       if (!r.thread_id) return;
-      if (onOpen) return onOpen(r.thread_id, r.run_id, passNo);
-      useReader.getState().openPassThread(r.thread_id, { runId: r.run_id });
-      if (!location.pathname.match(/^\/read\/\d+$/)) void navigate({ to: "/read/$paperId", params: { paperId: String(data.paper_id) } });
+      if (onOpen && location.pathname === `/read/${data.paper_id}/passes`) return onOpen(r.thread_id, r.run_id, passNo);
+      inReader(data.paper_id, r.thread_id, { runId: r.run_id });
     },
   });
 }
@@ -149,17 +159,36 @@ export function useDone(data: PaperPasses) {
   });
 }
 
-/** Discuss / Mark done for one pass. */
-export function PassActions({ data, n, discussLabel = "Discuss this pass", onDiscuss }: { data: PaperPasses; n: number; discussLabel?: string; onDiscuss?: OpenReview }) {
+/** Discuss / Mark done for one pass. `onShowReview`: this pass's review is already open beside it (the wide
+ * view), so the button goes to it instead of starting a second one. */
+export function PassActions({
+  data,
+  n,
+  discussLabel = "Discuss this pass",
+  onDiscuss,
+  onShowReview,
+}: {
+  data: PaperPasses;
+  n: number;
+  discussLabel?: string;
+  onDiscuss?: OpenReview;
+  onShowReview?: () => void;
+}) {
   const discuss = useDiscuss(data, onDiscuss);
   const done = useDone(data);
   const isDone = data.done.includes(n);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button size="sm" onClick={() => discuss.mutate(n)} disabled={discuss.isPending} data-testid={`discuss-${n}`}>
-          {discussLabel}
-        </Button>
+        {onShowReview ? (
+          <Button size="sm" variant="ghost" onClick={onShowReview} data-testid={`discuss-${n}`} data-review-open>
+            Review open
+          </Button>
+        ) : (
+          <Button size="sm" onClick={() => discuss.mutate(n)} disabled={discuss.isPending} data-testid={`discuss-${n}`}>
+            {discussLabel}
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={() => done.mutate({ n, done: !isDone })} disabled={done.isPending} data-testid={`done-${n}`}>
           {isDone ? "Reopen" : "Mark done"}
         </Button>

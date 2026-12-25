@@ -1,11 +1,11 @@
 /** A primary paper's five passes, wide (docs/phases/M7.md §7.2, §7.8, §7.9): a rail of the five passes, the chosen
  * one beside it, and a pass review (Discuss) beside that or in a drawer. The same parts as the reader's Passes tab, so the answers are the same answers; the same
  * lock rule (passOrder.ts): on a primary paper a pass opens once the one before it is done. */
-import { useMutation } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download, ExternalLink, X } from "lucide-react";
-import { DimensionsEditor, PassActions, PassBody, StartFromPass4, type OpenReview } from "../../components/path/Passes";
+import { DimensionsEditor, PassActions, PassBody, StartFromPass4, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
 import { isPassLocked, shownPass } from "../../components/path/passOrder";
 import { PassDots, PrimaryControl } from "../../components/path/Primary";
 import { useToast } from "../../components/toast";
@@ -15,11 +15,13 @@ import { Card, CardHeader } from "../../components/ui/card";
 import { Drawer } from "../../components/ui/drawer";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
+import { ApiError } from "../../lib/api";
 import { passes, usePaperPasses, type PaperPasses } from "../../lib/passes";
+import { qa } from "../../lib/qa";
 import { useSteps } from "../../lib/steps";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { cn } from "../../lib/utils";
-import { ThreadView } from "../reader/ask";
+import { keepEscInThreadHeader, ThreadView } from "../reader/ask";
 import { useReader } from "../reader/store";
 
 const STATE_WORD = { done: "done", started: "started", open: "open" } as const;
@@ -51,7 +53,21 @@ export function PassesPage() {
     void navigate({ search: (s) => ({ ...s, thread: threadId, about: n }), replace: true });
   };
   const closeReview = () => void navigate({ search: ({ thread: _t, about: _a, ...s }) => s, replace: true });
-  const wide = useMediaQuery("(min-width: 1100px)");
+  const wide = useMediaQuery("(min-width: 1200px)");
+  const column = useRef<HTMLElement>(null);
+  const review = useReviewThread(thread, id, closeReview);
+  // the pass the open review is about: the thread's own once loaded (the URL's `about` until then)
+  const reviewPass = review?.pass_no ?? about;
+  // ✕ in the column: back to the pass's Discuss button (the drawer gives focus back itself)
+  const closeColumn = () => {
+    closeReview();
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid=discuss-${shown}]`)?.focus());
+  };
+  const showReview = () => {
+    const el = column.current ?? document.querySelector<HTMLElement>("[role=dialog] [data-testid=wide-discussion]");
+    el?.scrollIntoView({ block: "nearest" });
+    el?.querySelector<HTMLElement>("textarea")?.focus();
+  };
   return (
     <div className="wrap">
       <QueryState pending={q.isPending || steps.isPending} error={q.error}>
@@ -77,15 +93,15 @@ export function PassesPage() {
               {d.path && <PrimaryControl pathId={d.path.id} paperId={id} state={d.path.state} />}
             </header>
             {!d.path && <Callout>This paper isn't on a path you've marked it primary on, so Pass 2 has no dimensions yet. The other passes work anyway.</Callout>}
-            <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1100px]:grid-cols-[230px_minmax(0,1fr)_minmax(320px,400px)]")}>
+            <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1200px]:grid-cols-[230px_minmax(0,1fr)_minmax(300px,0.7fr)]")}>
               <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
-              <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} />
+              <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} onShowReview={thread && reviewPass === shown ? showReview : undefined} />
               {thread && wide && (
-                <aside aria-label="Discussion" data-testid="wide-discussion" className="sticky top-3 flex max-h-[calc(100vh-24px)] min-w-0 flex-col rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow)]">
+                <aside ref={column} aria-label="Discussion" data-testid="wide-discussion" className="sticky top-3 flex max-h-[calc(100vh-24px)] min-w-0 flex-col rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow)]">
                   <div className="flex items-center gap-1 border-b border-line px-3 py-2">
-                    <h2 className="min-w-0 flex-1 truncate text-[13.5px]">{reviewTitle(d, about)}</h2>
+                    <h2 className="min-w-0 flex-1 truncate text-[13.5px]">{reviewTitle(d, reviewPass)}</h2>
                     <OpenInReader paperId={id} thread={thread} />
-                    <Button size="sm" variant="ghost" aria-label="Close discussion" onClick={closeReview}>
+                    <Button size="sm" variant="ghost" aria-label="Close discussion" onClick={closeColumn}>
                       <X size={15} strokeWidth={1.7} />
                     </Button>
                   </div>
@@ -96,7 +112,7 @@ export function PassesPage() {
               )}
             </div>
             {thread && !wide && (
-              <Drawer open onOpenChange={(v) => !v && closeReview()} title={reviewTitle(d, about)} footer={<OpenInReader paperId={id} thread={thread} />}>
+              <Drawer open onOpenChange={(v) => !v && closeReview()} onEscapeKeyDown={keepEscInThreadHeader} title={reviewTitle(d, reviewPass)} footer={<OpenInReader paperId={id} thread={thread} />}>
                 <div className="flex min-h-[60vh] flex-1 flex-col" data-testid="wide-discussion">
                   <Review paperId={id} thread={thread} onClose={closeReview} />
                 </div>
@@ -151,7 +167,7 @@ function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: 
 }
 
 /** One pass: the same parts as the reader's accordion. Pass 2 edits the path's dimensions; pass 5 exports. */
-function PassCard({ data, n, dimsOnly, onDiscuss }: { data: PaperPasses; n: number; dimsOnly: boolean; onDiscuss: OpenReview }) {
+function PassCard({ data, n, dimsOnly, onDiscuss, onShowReview }: { data: PaperPasses; n: number; dimsOnly: boolean; onDiscuss: OpenReview; onShowReview?: () => void }) {
   const toast = useToast((s) => s.show);
   const notes = useMutation({ mutationFn: () => passes.saveNotes(data.paper_id), onSuccess: (name) => toast(`Saved ${name}`), onError: (e) => toast(e.message) });
   const ps = data.passes[n - 1];
@@ -174,7 +190,7 @@ function PassCard({ data, n, dimsOnly, onDiscuss }: { data: PaperPasses; n: numb
       {dimsOnly && <Callout>Pass 2 opens once pass 1 is done. You can set this path's dimensions now; the answers come with pass 2.</Callout>}
       {ps.dimensions && data.path ? <DimensionsEditor data={data} answers={!dimsOnly} /> : <PassBody data={data} ps={ps} />}
       {!dimsOnly && <div className="flex flex-wrap items-start justify-between gap-2">
-        <PassActions data={data} n={n} discussLabel={critique ? "Discuss the critique" : undefined} onDiscuss={onDiscuss} />
+        <PassActions data={data} n={n} discussLabel={critique ? "Discuss the critique" : undefined} onDiscuss={onDiscuss} onShowReview={onShowReview} />
         {ps.key === "p4" && <StartFromPass4 data={data} />}
         {critique && (
           <Button size="sm" onClick={() => notes.mutate()} disabled={notes.isPending} data-testid="notes-export">
@@ -186,10 +202,26 @@ function PassCard({ data, n, dimsOnly, onDiscuss }: { data: PaperPasses; n: numb
   );
 }
 
-/** "Discussing pass N · <title>" (the pass the review was started from; a reloaded URL without it: the thread's own). */
-function reviewTitle(d: PaperPasses, about?: number): string {
-  const ps = about ? d.passes[about - 1] : undefined;
-  return ps ? `Discussing pass ${about} · ${ps.title}` : "Discussing this paper's passes";
+/** "Discussing pass N · <title>" (the thread's pass; "this paper's passes" until it's known). */
+function reviewTitle(d: PaperPasses, n?: number | null): string {
+  const ps = n ? d.passes[n - 1] : undefined;
+  return ps ? `Discussing pass ${n} · ${ps.title}` : "Discussing this paper's passes";
+}
+
+/** The review open in the URL, checked: a thread that no longer exists (deleted elsewhere, an old bookmark) or
+ * belongs to another paper (a hand-edited URL) closes with a note rather than showing a dead or foreign thread.
+ * The same query as ThreadView's, so it's one request. */
+function useReviewThread(thread: string | undefined, paperId: number, close: () => void) {
+  const toast = useToast((s) => s.show);
+  const q = useQuery({ queryKey: ["thread", thread], queryFn: () => qa.thread(thread!), enabled: Boolean(thread) });
+  const gone = q.error instanceof ApiError && q.error.status === 404;
+  const foreign = Boolean(q.data && q.data.paper_id !== paperId);
+  useEffect(() => {
+    if (!thread || !(gone || foreign)) return;
+    toast(gone ? "That discussion no longer exists" : "That discussion belongs to another paper");
+    close();
+  }, [thread, gone, foreign]);
+  return thread && q.data && !foreign ? q.data : undefined;
 }
 
 /** The reader's thread view, in the wide view: page links open the reader at that page; deleting closes it. */
@@ -210,18 +242,9 @@ function Review({ paperId, thread, onClose }: { paperId: number; thread: string;
 
 /** Take the review to the reader (the old behaviour): the reader with the thread in its Passes tab. */
 function OpenInReader({ paperId, thread }: { paperId: number; thread: string }) {
-  const navigate = useNavigate();
+  const inReader = useOpenPassThreadInReader();
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      data-testid="review-in-reader"
-      title="Take this thread to the reader"
-      onClick={() => {
-        useReader.getState().openPassThread(thread);
-        void navigate({ to: "/read/$paperId", params: { paperId: String(paperId) } });
-      }}
-    >
+    <Button size="sm" variant="ghost" data-testid="review-in-reader" title="Take this thread to the reader" onClick={() => inReader(paperId, thread)}>
       Open in the reader <ExternalLink size={13} strokeWidth={1.7} />
     </Button>
   );

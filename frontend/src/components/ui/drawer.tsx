@@ -14,6 +14,7 @@ export function Drawer({
   description,
   children,
   footer,
+  onEscapeKeyDown,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -21,12 +22,14 @@ export function Drawer({
   description?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  /** Esc before Radix closes the drawer: preventDefault keeps it open (an input inside that handles Esc itself). */
+  onEscapeKeyDown?: (e: KeyboardEvent) => void;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[80] bg-black/25" />
-        <Dialog.Content className="fixed inset-y-0 right-0 z-[81] flex w-[min(560px,100vw)] flex-col border-l border-line bg-bg shadow-[var(--shadow)] focus:outline-none">
+        <Dialog.Content onEscapeKeyDown={onEscapeKeyDown} className="fixed inset-y-0 right-0 z-[81] flex w-[min(560px,100vw)] flex-col border-l border-line bg-bg shadow-[var(--shadow)] focus:outline-none">
           <div className="flex items-start justify-between gap-3 border-b border-line bg-surface px-5 py-4">
             <div className="flex min-w-0 flex-col gap-0.5">
               <Dialog.Title className="text-[16px] font-semibold">{title}</Dialog.Title>

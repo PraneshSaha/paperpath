@@ -1,7 +1,7 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, ListTree, Maximize2, MessagesSquare, Minimize2, Minus, NotebookPen, Plus, TextCursor } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Dots, PaperSteps, PrimarySteps, type StepId } from "../../components/path/PaperSteps";
 import { BeforeFinish } from "./steps";
@@ -39,6 +39,8 @@ export function Reader() {
   const id = Number(paperId);
   const qc = useQueryClient();
   const boot = useQuery({ queryKey: ["reader", id], queryFn: () => reader.boot(id) });
+  // a pass review left open in the Passes tab belongs to its paper: opening another paper drops it (before paint)
+  useLayoutEffect(() => useReader.getState().enterPaper(id), [id]);
   // re-check while the paper is still being processed
   useSSE(() => void qc.invalidateQueries({ queryKey: ["reader", id] }), ["library.changed"]);
   return (

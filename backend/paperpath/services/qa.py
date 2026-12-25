@@ -484,7 +484,7 @@ class QAService:
     async def get_thread(self, thread_id: str) -> dict[str, Any]:
         with self.rt.db.read() as c:
             t = c.execute(
-                "SELECT t.id, t.paper_id, t.title, t.annotation_id, t.conversation_id, a.page, a.quote_exact "
+                "SELECT t.id, t.paper_id, t.title, t.annotation_id, t.conversation_id, a.page, a.quote_exact, t.pass_no "
                 "FROM threads t LEFT JOIN annotations a ON a.id = t.annotation_id WHERE t.id = ?",
                 (thread_id,),
             ).fetchone()
@@ -504,6 +504,7 @@ class QAService:
             "annotation_id": t[3],
             "page": t[5],
             "quote": t[6],
+            "pass_no": t[7],  # a pass review's pass (M7 "Discuss this pass"); null for other threads
             "turns": turns_from_entries(entries, refs),
             "running": next((r.run_id for r in self.runs.values() if r.thread_id == thread_id), None),
         }

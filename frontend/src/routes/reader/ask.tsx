@@ -287,10 +287,26 @@ export function ThreadView({
         )}
         <div ref={end} />
       </div>
-      <Composer onSend={(text) => send.mutate(text)} onStop={() => runId && void qa.cancel(runId)} running={streaming || send.isPending} disabled={Boolean(reason)} disabledReason={reason} autoFocus />
+      <Composer
+        onSend={(text) => send.mutate(text)}
+        onStop={() => runId && void qa.cancel(runId)}
+        running={streaming || send.isPending}
+        disabled={Boolean(reason)}
+        disabledReason={reason}
+        autoFocus
+        initial={useReader.getState().drafts[id] ?? ""}
+        onDraft={(text) => useReader.getState().setDraft(id, text)}
+      />
       <ErrorText error={send.error} />
     </div>
   );
+}
+
+/** For a dialog hosting a thread (the wide view's drawer): Esc in the thread header's title box cancels the
+ * rename only, not the whole dialog. */
+export function keepEscInThreadHeader(e: KeyboardEvent): void {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest?.("[data-thread-header]") && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) e.preventDefault();
 }
 
 function ThreadHeader({ thread, id, paperId, onBack, onJumpPage, hideBack }: { thread?: Thread; id: string; paperId: number; onBack: () => void; onJumpPage: (p: number) => void; hideBack: boolean }) {
@@ -315,7 +331,7 @@ function ThreadHeader({ thread, id, paperId, onBack, onJumpPage, hideBack }: { t
     },
   });
   return (
-    <div className="flex flex-col gap-1.5 border-b border-line pb-2">
+    <div className="flex flex-col gap-1.5 border-b border-line pb-2" data-thread-header>
       <div className="flex items-center gap-1">
         {!hideBack && (
           <Button size="sm" variant="ghost" aria-label="All threads" onClick={onBack}>
@@ -337,9 +353,16 @@ function ThreadHeader({ thread, id, paperId, onBack, onJumpPage, hideBack }: { t
           </form>
         ) : (
           <>
-            <h2 className="min-w-0 flex-1 truncate text-[13.5px] font-semibold" title={thread?.title}>
-              {thread?.title ?? "…"}
-            </h2>
+            {/* hosted (the wide view): the host's header is the heading; the title is a plain line under it */}
+            {hideBack ? (
+              <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted" title={thread?.title}>
+                {thread?.title ?? "…"}
+              </span>
+            ) : (
+              <h2 className="min-w-0 flex-1 truncate text-[13.5px] font-semibold" title={thread?.title}>
+                {thread?.title ?? "…"}
+              </h2>
+            )}
             <Button
               size="sm"
               variant="ghost"
