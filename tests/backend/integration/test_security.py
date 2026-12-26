@@ -117,3 +117,15 @@ def test_spa_path_traversal_blocked(client, path):
     assert all(r.content != b and b[:200] not in r.content for b in secret_files)
     if r.status_code == 200:
         assert f'name="paperpath-token" content="{TOKEN}"' in r.text  # the SPA shell, not a file
+
+
+def test_a_separate_frontend_build_can_be_served(settings, tmp_path, monkeypatch):
+    """Scenario servers point PAPERPATH_STATIC_DIR at their own build; the package's static/ isn't read."""
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html><head></head><body>scenario-build</body></html>")
+    (tmp_path / "assets" / "a.js").write_text("console.log(1)")
+    monkeypatch.setenv("PAPERPATH_STATIC_DIR", str(tmp_path))
+    with TestClient(create_guarded_app(settings, token=TOKEN), base_url="http://127.0.0.1:7878") as c:
+        page = c.get("/journal/x", headers=GOOD)
+        assert "scenario-build" in page.text and TOKEN in page.text
+        assert c.get("/assets/a.js", headers=GOOD).text == "console.log(1)"

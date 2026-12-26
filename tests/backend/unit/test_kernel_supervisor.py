@@ -218,3 +218,70 @@ def test_kcli_poll_is_state_plus_new_bytes_in_one_call(tmp_path, monkeypatch):
     v = json.load(io.BytesIO(p.stdout))
     assert v["state"]["gen"] == 0 and base64.b64decode(v["out"][0][3]) == b'{"b":2}\n'
     assert subprocess.run([*cli, "poll", k], input=b"[[0, 0, -1]]", capture_output=True).returncode != 0
+
+
+# ---- pip guards (docs/phases/M9b.md §9b.12) -----------------------------------------------------------
+def _stderr(out: list[dict]) -> str:
+    return "".join(o.get("text", "") for o in out if o.get("t") == "stream")
+
+
+def _says_requirements(out: list[dict]) -> bool:
+    t = _stderr(out)
+    return "requirements.txt" in t and "stop" in t
+
+
+def test_pip_in_the_kernel_says_to_use_requirements_and_installs_nothing(tmp_path, monkeypatch):
+    """Under zsh (whose ~/.zshenv may reorder PATH): `!pip`, `!pip3`, `!pip3.N`, `!python -m pip`, `x = !pip`,
+    `%pip` and `%uv` each say the sentence; nothing is installed; the kernel lives on."""
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    k = start(tmp_path)
+    try:
+        minor = sys.version_info.minor
+        cmds = [
+            "!pip install pp-not-a-real-package",
+            "!pip3 install pp-not-a-real-package",
+            f"!pip3.{minor} install pp-not-a-real-package",
+            "!python -m pip install pp-not-a-real-package",
+            "out = !pip install pp-not-a-real-package",
+            "%pip install pp-not-a-real-package",
+            "%uv pip install pp-not-a-real-package",
+        ]
+        for i, code in enumerate(cmds):
+            ex(k, i, code)
+            out = done(k, 0, i)
+            assert out[-1]["status"] == "ok", (code, out)
+            assert _says_requirements(out), (code, out)
+            assert "Collecting" not in _stderr(out) and "Successfully installed" not in _stderr(out)
+        n = len(cmds)
+        # a command that isn't pip still runs, and so does the kernel's own code
+        ex(k, n, "!echo still-a-shell\nimport json\nprint(json.dumps({'ok': 1}))")
+        out = done(k, 0, n)
+        assert "still-a-shell" in _stderr(out) and '{"ok": 1}' in _stderr(out)
+        # a subprocess (no IPython in between) meets the PATH shim
+        ex(
+            k,
+            n + 1,
+            "import subprocess\nr = subprocess.run(['pip3', 'install', 'x'], capture_output=True, text=True)\nprint(r.returncode, 'requirements.txt' in r.stderr)",
+        )
+        assert "1 True" in _stderr(done(k, 0, n + 1))
+    finally:
+        stop(k)
+
+
+def test_guards_are_written_once_first_on_path_and_survive_restart(tmp_path):
+    k = start(tmp_path)
+    try:
+        names = {"pip", "pip3", f"pip3.{sys.version_info.minor}"}
+        assert names <= {p.name for p in (k / "bin").iterdir()}
+        for n in names:
+            assert (k / "bin" / n).stat().st_mode & 0o777 == 0o755
+        before = (k / "bin" / "pip").stat().st_mtime_ns
+        ex(k, 0, "import os\nprint(os.environ['PATH'].split(os.pathsep)[0])")
+        assert str(k / "bin") in _stderr(done(k, 0, 0))
+        kcli.ctl(str(k), "restart")
+        assert wait(lambda: (s := kcli.state(str(k))) and s["gen"] == 1 and s["ready"], 60)
+        assert (k / "bin" / "pip").stat().st_mtime_ns == before  # not rewritten per generation
+        ex(k, 0, "%pip install x", gen=1)
+        assert _says_requirements(done(k, 1, 0))  # the startup file runs in every generation
+    finally:
+        stop(k)

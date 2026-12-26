@@ -179,3 +179,46 @@ def test_a_kernel_attaches_volumes_and_keeps_what_it_wrote(app_client, settings)
     v2 = vol.version_dir(settings.home, v["id"], 2)
     assert (v2 / "w.txt").read_text() == "from the kernel" and (v2 / "seed.txt").is_file()
     assert not (vol.version_dir(settings.home, v["id"], 1) / "w.txt").exists()
+
+
+def test_a_changed_requirements_file_flags_the_live_kernel_and_a_new_start_installs_first(
+    app_client, settings
+):
+    """§9b.12: Restart keeps the env, so saving requirements.txt under a live kernel says "stop and start";
+    starting again goes through the install gate for the new env, never around it."""
+    c = app_client
+    e, rel, ids = setup_nb(c, settings, ["!pip install pp-not-a-real-package"])
+    assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
+    k = kernel_is(c, e, rel, "idle")
+    assert k and k["reqs_changed"] is False
+    # pip in a cell says what to do, through the API like the page
+    c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[0]]})
+    cell = wait(lambda: (cl := nb(c, e, rel)["cells"][0]) and cl.get("outputs") and cl)
+    assert cell and "requirements.txt" in text(cell)
+
+    rt = c.app.app.state.runtime
+    got: list[tuple[str, dict]] = []
+    original = rt.bus.publish
+    rt.bus.publish = lambda t, **d: (got.append((t, d)), original(t, **d))[1]
+    try:
+        r = c.put(f"/api/experiments/{e}/file", json={"path": "requirements.txt", "text": "opencv-python\n"})
+        c.put(f"/api/experiments/{e}/file", json={"path": "main.py", "text": "print(1)\n"})
+    finally:
+        rt.bus.publish = original
+    assert r.status_code == 200
+    changed = [d for t, d in got if t == "journal.changed"]
+    assert changed and all(d.get("experiment_id") == e for d in changed)
+    assert len(changed) == 1  # saving main.py isn't announced: only requirements.txt changes the env
+    k = nb(c, e, rel)["kernel"]
+    assert k["reqs_changed"] is True
+    c.post(f"/api/experiments/{e}/notebook/kernel/restart", params={"path": rel})
+    assert kernel_is(c, e, rel, "idle")["reqs_changed"] is True  # a restart doesn't install it
+    assert c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
+    assert wait(
+        lambda: (
+            nb(c, e, rel)["kernel"] is None
+            or nb(c, e, rel)["kernel"]["status"] not in ("idle", "busy", "starting")
+        )
+    )
+    r = c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel})
+    assert r.status_code == 409 and "Install" in r.json()["detail"]  # the new env isn't installed yet

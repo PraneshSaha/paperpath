@@ -55,6 +55,8 @@ export interface KernelView {
   started_at?: string;
   end_reason?: string;
   ended_at?: string;
+  /** a live kernel whose env no longer matches requirements.txt: Restart keeps the old env (§9b.12) */
+  reqs_changed?: boolean;
 }
 export type CellMark = "queued" | "running" | "aborted" | "stale";
 export interface NotebookView {

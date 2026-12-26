@@ -158,6 +158,15 @@ export function NotebookEditor({
   const toast = useToast((s) => s.show);
   const exp = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
   useSSE(() => void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] }), ["impl.env"]);
+  // requirements.txt saved (here or in another tab): the kernel bar may need to say "stop and start" (§9b.12)
+  useSSE(
+    (ev) => {
+      if ((ev as { experiment_id?: string }).experiment_id !== expId) return;
+      void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
+      void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
+    },
+    ["journal.changed"],
+  );
   const nb = useNotebook(expId, path);
   const [sel, setSel] = useState<string | null>(null);
   const [mdEdit, setMdEdit] = useState<string | null>(null);
@@ -257,6 +266,20 @@ export function NotebookEditor({
       void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
     },
   });
+  /** requirements.txt changed under a live kernel: stop it, then the usual Start drawer on the same machine
+   * (the install step and, for a paid machine, its confirmation are never skipped) */
+  const stopAndStart = async () => {
+    if (!kernel) return;
+    setMachine(kernel.runner_id);
+    try {
+      await op.mutateAsync("stop");
+    } catch {
+      return;
+    }
+    void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
+    void qc.invalidateQueries({ queryKey: nbKey(expId, path) }); // the bar shows it stopped, not the old kernel
+    setPicking({ runAll: false });
+  };
   const push = useMutation({
     mutationFn: () => send(flush()).then(() => notebooks.push(expId, path)),
     onSuccess: (r) => toast(r.files.length ? `Pushed ${r.files.length} changed file${r.files.length === 1 ? "" : "s"} (${files(r.files)})` : "Nothing changed since the last push"),
@@ -383,6 +406,7 @@ export function NotebookEditor({
           onPush={() => push.mutate()}
           onPull={() => pull.mutate()}
         />
+        {live && kernel?.reqs_changed && <ReqsChanged busy={op.isPending || start.isPending} onStopAndStart={() => void stopAndStart()} />}
         {kernel?.status === "idle" && idleLeft != null && idleLeft < 300 && (
           <div data-testid="nb-idle">
             <Callout tone="info">
@@ -543,6 +567,24 @@ export function NotebookEditor({
           )}
         </div>
       </Drawer>
+    </div>
+  );
+}
+
+/** requirements.txt changed since this kernel started (§9b.12). */
+export function ReqsChanged({ busy, onStopAndStart }: { busy: boolean; onStopAndStart: () => void }) {
+  return (
+    <div data-testid="nb-reqs-changed">
+      <Callout tone="info">
+        <span className="flex flex-wrap items-center justify-between gap-2.5">
+          <span>
+            <code>requirements.txt</code> changed since this kernel started. Stop and start the kernel to install it.
+          </span>
+          <Button size="sm" variant="primary" onClick={onStopAndStart} disabled={busy} data-testid="nb-stop-start">
+            Stop and start
+          </Button>
+        </span>
+      </Callout>
     </div>
   );
 }

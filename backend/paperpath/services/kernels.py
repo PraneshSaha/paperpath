@@ -103,6 +103,14 @@ def session_reqs(home: Path, eid: str) -> list[str]:
     return envs.normalise([*reqs, *KERNEL_PINS])
 
 
+def reqs_changed(home: Path, eid: str, s: dict[str, Any] | None) -> bool:
+    """A live session whose env no longer matches requirements.txt (§9b.12): Restart keeps the env it started
+    with, so only stopping and starting again installs the change."""
+    if not s or s["status"] == "ended" or not s.get("env_hash"):
+        return False
+    return bool(envs.env_hash(session_reqs(home, eid)) != s["env_hash"])
+
+
 def session_env(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
     from paperpath.services import impl
 

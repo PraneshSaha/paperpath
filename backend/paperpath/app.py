@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,6 +19,13 @@ from paperpath.security import LocalhostGuard, new_launch_token
 
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def static_dir() -> Path:
+    """The built frontend: the package's own, or `PAPERPATH_STATIC_DIR` (scenario servers serve a separate build
+    so testing never swaps the frontend under a running PaperPath)."""
+    return Path(os.environ.get("PAPERPATH_STATIC_DIR") or STATIC_DIR)
+
 
 _PLACEHOLDER = """<!doctype html><html><head><meta charset="utf-8"><title>PaperPath</title>
 <meta name="paperpath-token" content="{token}"></head>
@@ -53,7 +61,8 @@ def create_app(settings: Settings | None = None, *, token: str | None = None) ->
 
     register_routers(app)
 
-    index = STATIC_DIR / "index.html"
+    static = static_dir()
+    index = static / "index.html"
 
     def _index_html() -> str:
         meta = f'<meta name="paperpath-token" content="{html.escape(token)}">'
@@ -61,18 +70,18 @@ def create_app(settings: Settings | None = None, *, token: str | None = None) ->
             return index.read_text(encoding="utf-8").replace("<head>", "<head>" + meta, 1)
         return _PLACEHOLDER.format(token=html.escape(token))
 
-    if (STATIC_DIR / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+    if (static / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=static / "assets"), name="assets")
 
     @app.get("/{spa_path:path}", include_in_schema=False)
     async def spa(spa_path: str) -> Response:
         if spa_path.startswith("api/"):
             return Response(status_code=404)
-        candidate = (STATIC_DIR / spa_path).resolve()
+        candidate = (static / spa_path).resolve()
         if (
             spa_path
             and candidate.is_file()
-            and candidate.is_relative_to(STATIC_DIR.resolve())
+            and candidate.is_relative_to(static.resolve())
             and candidate != index
         ):
             from fastapi.responses import FileResponse

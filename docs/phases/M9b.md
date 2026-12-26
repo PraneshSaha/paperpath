@@ -642,6 +642,23 @@ The user ran `!pip3 install opencv-python` in a notebook: the kernel env (uv, no
   the kernel stays alive; `import numpy` still works. Headed: one m9b check that a `!pip3` cell shows the
   message.
 
+**Status (2026-12-26): built.** As planned with the review log's 8 items:
+- `_pp_kernel.py` writes `bin/pip`, `bin/pip3`, `bin/pip3.<minor>` (0755) and `pp_startup.py` once per
+  supervisor; `bin/` is first on the kernel's PATH; the startup file goes in through
+  `--IPKernelApp.exec_files` (the user's `~/.ipython` is untouched) and wraps `ip.system`/`ip.getoutput`
+  (bare `pip`, `pip3`, `pip3.N`, `python[3[.N]] -m pip`) and replaces `%pip` and `%uv`. One sentence
+  (`PIP_MSG`) for all of them, "stop the kernel and start it again".
+- `kernels.reqs_changed` compares the current requirements' env hash with the live session's `env_hash`;
+  the notebook's kernel view carries `reqs_changed`; saving `requirements.txt` publishes `journal.changed`
+  (only that file); the bar shows the approved notice and **Stop and start** (stop, then the usual Start
+  drawer on the same machine, with the install step and any paid confirmation).
+- Also: `PAPERPATH_STATIC_DIR` (`app.static_dir()`) and `make build-frontend-to OUT=…`, so scenario servers
+  serve their own build and a test build never replaces the frontend under the running app.
+- Tests: `test_kernel_supervisor.py` (pip guards under zsh, shims once/first on PATH/survive restart),
+  `test_reqs_changed.py`, `test_kernels_api.py` (the flag, restart keeps it, stop then start hits the
+  install gate, the event), `test_security.py` (a separate build served), `ReqsChanged.test.tsx`; m9b
+  section G (G1–G8).
+
 ## §R Review log
 Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags

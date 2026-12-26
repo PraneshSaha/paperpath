@@ -36,6 +36,14 @@ CLOCK = time.monotonic if CFG.get("clock", "monotonic") == "monotonic" else time
 CELL_CAP = int(CFG.get("cell_cap") or 5 * 1024 * 1024)
 FLUSH_S = 0.2
 HEARTBEAT_S = float(CFG.get("heartbeat_s") or 10)
+# pip inside the kernel (docs/phases/M9b.md §9b.12): the env has no pip of its own (uv), so a bare `pip` would
+# reach some other Python; packages come from requirements.txt. One sentence, for the shims and the magics.
+PIP_MSG = (
+    "pip doesn't install into this notebook. Add the package to requirements.txt (one per line), then stop the "
+    "kernel and start it again: PaperPath installs it first, here and on remote machines."
+)
+GUARD_BIN = os.path.join(KDIR, "bin")
+STARTUP = os.path.join(KDIR, "pp_startup.py")
 
 lock = threading.RLock()
 st = {
@@ -79,12 +87,76 @@ def kernel_env() -> dict:
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.setdefault("LANG", "C.UTF-8")
     bindir = os.path.dirname(sys.executable)
-    env["PATH"] = os.pathsep.join([bindir, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    env["PATH"] = os.pathsep.join(
+        [GUARD_BIN, bindir, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    )
     env["PYTHONUNBUFFERED"] = "1"
     env["MPLBACKEND"] = "module://matplotlib_inline.backend_inline"
     # "{kdir}" in a value is this kernel dir (a remote volume's path is relative to it)
     env.update({str(k): str(v).replace("{kdir}", KDIR) for k, v in (CFG.get("env") or {}).items()})
     return env
+
+
+# ---- pip guards (§9b.12) ----------------------------------------------------------------------------
+# Runs as the kernel's startup file (IPKernelApp.exec_files): `!pip …`, `x = !pip …`, `!python -m pip …`,
+# `%pip` and `%uv` print the sentence and do nothing. A shell's own startup files can reorder PATH, so the
+# shell commands are caught here, before any shell; the shims on PATH are the second line.
+_STARTUP_SRC = """\
+def _pp_guard_pip():
+    import re
+    import sys
+
+    ip = get_ipython()
+    msg = %(msg)r
+    pip_cmd = re.compile(r"\\s*(?:pip(?:3(?:\\.\\d+)?)?|python(?:3(?:\\.\\d+)?)?\\s+-m\\s+pip)(?:\\s|$)")
+
+    def say(*_a, **_k):
+        print(msg, file=sys.stderr)
+
+    system, getoutput = ip.system, ip.getoutput
+
+    def guarded_system(cmd, *a, **k):
+        if pip_cmd.match(cmd):
+            say()
+            ip.user_ns["_exit_code"] = 1
+            return None
+        return system(cmd, *a, **k)
+
+    def guarded_getoutput(cmd, *a, **k):
+        if pip_cmd.match(cmd):
+            say()
+            from IPython.utils.text import SList
+
+            return SList([])
+        return getoutput(cmd, *a, **k)
+
+    ip.system = guarded_system
+    ip.getoutput = guarded_getoutput
+    for name in ("pip", "uv"):
+        ip.register_magic_function(say, "line", name)
+
+
+_pp_guard_pip()
+del _pp_guard_pip
+"""
+
+
+def install_guards() -> None:
+    """Once per supervisor (restarts reuse them): `bin/pip`, `bin/pip3`, `bin/pip3.<minor>` shims that say the
+    sentence and fail, and the kernel's startup file."""
+    os.makedirs(GUARD_BIN, exist_ok=True)
+    shim = f"#!/bin/sh\necho {_sh_quote(PIP_MSG)} >&2\nexit 1\n"
+    for name in ("pip", "pip3", f"pip3.{sys.version_info.minor}"):
+        path = os.path.join(GUARD_BIN, name)
+        with open(path, "w") as f:
+            f.write(shim)
+        os.chmod(path, 0o755)
+    with open(STARTUP, "w") as f:
+        f.write(_STARTUP_SRC % {"msg": PIP_MSG})
+
+
+def _sh_quote(text: str) -> str:
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 # ---- the kernel -----------------------------------------------------------------------------------
@@ -100,7 +172,7 @@ def start_kernel() -> None:
     os.makedirs(os.path.join(g, "in"), exist_ok=True)
     os.makedirs(os.path.join(g, "out"), exist_ok=True)
     km = KernelManager(kernel_name="python3", connection_file=os.path.join(g, "kernel.json"))
-    km.start_kernel(cwd=CWD, env=kernel_env())
+    km.start_kernel(cwd=CWD, env=kernel_env(), extra_arguments=[f"--IPKernelApp.exec_files={STARTUP}"])
     kc = km.client()
     kc.start_channels()
     kc.wait_for_ready(timeout=120)
@@ -364,6 +436,10 @@ def main() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     save()
     threading.Thread(target=heartbeat, daemon=True).start()
+    try:
+        install_guards()
+    except OSError as e:  # a guard that can't be written never stops the kernel
+        log(f"pip guards not written: {e}")
     try:
         start_kernel()
     except Exception as e:

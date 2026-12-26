@@ -277,6 +277,8 @@ async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
         svc.write_file(_home(rt), eid, body.path, body.text)
+    if body.path == "requirements.txt":  # the notebook env changed: an open kernel bar says so (§9b.12)
+        _changed(rt, eid)
     return {"ok": True}
 
 
@@ -340,6 +342,8 @@ def _decorate(rt: Any, eid: str, v: dict[str, Any]) -> dict[str, Any]:
         s = kernels.live(c, eid, v["path"]) or kernels.latest(c, eid, v["path"])
         live_id = s["id"] if s and s["status"] != "ended" else None
         k = kernels.kernel_view(c, s, _kernels(rt).view.get(s["id"]) if s else None)
+        if k is not None:
+            k["reqs_changed"] = kernels.reqs_changed(_home(rt), eid, s)
         lost = kernels.lost_sessions(c, {x.get("session") or "" for x in v["cells"]})
         v["marks"] = kernels.marks(c, live_id, lost, v["cells"])
     v["kernel"] = k

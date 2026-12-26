@@ -13,7 +13,8 @@
 # Section N (§9b.11): name a notebook on create, rename from the workspace pane's menu and from the title
 # pencil (M9a §9.11), the history follows, another client's rename is followed, a live kernel blocks it.
 # Runs after J and W.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J W N H P Q
+# Section G (§9b.12): pip in a cell says what to do; the requirements-changed notice and Stop and start.
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J G W N H P Q
 # The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
 # started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
 # PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}; Q with
@@ -265,6 +266,44 @@ J)  # Stop, and the journal keeps one entry per session
   shot J-journal-1280
   ;;
 
+G)  # §9b.12: pip in a cell says what to do; a changed requirements.txt says "stop and start", and Stop and
+    # start goes back through the install step. Runs after J (no kernel), on its own notebook.
+  E=$(EXP)
+  apiSh POST /experiments/$E/notebooks '{"name":"pipcheck"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=pipcheck.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  apiSh PATCH "/experiments/$E/notebook?path=pipcheck.ipynb" "{\"ops\":[{\"op\":\"set_source\",\"id\":\"$C0\",\"source\":\"!pip3 install opencv-python\"}]}" >/dev/null
+  go "/journal/$E/files?path=pipcheck.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1.2
+  check G1 "a kernel starts on this Mac (the env from K is installed)" '
+    const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;}); b?.click();
+    const ok=await waitFor(()=>kst()==="idle",60000); return [!!ok, kst()];'
+  js 'cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
+  check G2 "!pip3 install says to add it to requirements.txt and stop and start the kernel; nothing is installed" '
+    await waitFor(()=>/requirements\.txt/.test(outTxt(0)),30000); const t=outTxt(0);
+    return [/requirements\.txt/.test(t) && /stop/i.test(t) && !/Collecting|Successfully installed|already satisfied/.test(t) && kst()==="idle", t.slice(0,140)];'
+  check G3 "no notice while requirements.txt is unchanged" 'return [!q("[data-testid=nb-reqs-changed]"), "none"];'
+  apiSh PUT /experiments/$E/file '{"path":"requirements.txt","text":"numpy>=1\n"}' >/dev/null
+  check G4 "saving requirements.txt shows the notice with Stop and start" '
+    const n=await waitFor(()=>q("[data-testid=nb-reqs-changed]"),15000); const t=norm(n?.innerText);
+    return [!!n && /requirements\.txt changed since this kernel started/.test(t) && !!q("[data-testid=nb-stop-start]"), t.slice(0,120)];'
+  shot G-notice-1280
+  click '[data-testid=nb-stop-start]'
+  check G5 "Stop and start stops the kernel and opens Start on this Mac, with the new env to install first (Start disabled)" '
+    const d=await waitFor(()=>q("[data-testid=nb-start-drawer]"),20000); await waitFor(()=>q("[data-testid=env-confirm]"),15000); await waitFor(()=>kst()!=="idle",15000);
+    return [!!d && kst()!=="idle" && /This Mac/.test(norm(d?.innerText)) && !!q("[data-testid=env-confirm]") && q("[data-testid=nb-start]").disabled, kst()+" · "+norm(d?.innerText).slice(0,100)];'
+  js 'const b=[...document.querySelectorAll("[data-testid=env-confirm] button")].find(x=>/Install/.test(x.innerText)); b?.click(); return b?"ok":"none";' >/dev/null
+  H=$(apiSh GET /experiments/$E | python3 -c 'import json,sys; print(json.load(sys.stdin)["nb_env"]["hash"])')
+  for i in $(seq 1 120); do st=$(apiSh GET /impl/envs/$H | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null); [ "$st" = ready ] && break; [ "$st" = failed ] && break; sleep 2; done
+  shcheck G6 "the new env installs" $([ "$st" = ready ] && echo 1 || echo 0) "status=$st"
+  sleep 1.5
+  check G7 "starting again: Idle, and the notice is gone" '
+    const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;},20000); b?.click();
+    const ok=await waitFor(()=>kst()==="idle",60000); await sleep(800);
+    return [!!ok && !q("[data-testid=nb-reqs-changed]"), kst()+" · notice "+!!q("[data-testid=nb-reqs-changed]")];'
+  click '[data-testid=nb-stop]'
+  check G8 "stopped again (N and W start from no kernel)" 'await waitFor(()=>kst()==="none",20000); return [kst()==="none", kst()];'
+  ;;
+
 H)  # M9b-2b: a kernel on an SSH host; the runner's remote folder is under $WORK, never ~/.paperpath-remote
   : ${WORK:?}
   E=$(EXP)
@@ -498,7 +537,8 @@ N)  # §9b.11, §9.11: rename notebooks and files (the workspace pane's ⋯ menu
   check N5 "the journal's notebook sessions (from J) now link to trial.ipynb" '
     await waitFor(()=>qa("[data-testid=entry-session]").length>=2);
     const hs=qa("[data-testid=entry-session] a").map(a=>a.getAttribute("href")||"").filter(h=>/files\?path=/.test(h));
-    return [hs.length>=2 && hs.every(h=>/path=trial\.ipynb/.test(h)), hs.join(" ")];'
+    const run=hs.filter(h=>/path=(run|trial)\.ipynb/.test(h));  // the pipcheck session (G) is its own
+    return [run.length>=2 && run.every(h=>/path=trial\.ipynb/.test(h)), hs.join(" ")];'
   check N5b "the Files card lists trial.ipynb as a notebook opening in the workspace" '
     const a=await waitFor(()=>qa("[data-testid=nb-link]").find(x=>/trial\.ipynb/.test(x.innerText)));
     return [!!a && /\/files\?path=trial\.ipynb/.test(a.getAttribute("href")||""), a?.getAttribute("href")];'
