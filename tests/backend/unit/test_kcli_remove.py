@@ -78,3 +78,38 @@ def test_the_cli_as_a_host_runs_it_from_stdin(tmp_path):
     r = subprocess.run([sys.executable, "-", "remove", str(kernels), SID], input=src, capture_output=True)
     assert r.returncode == 0 and r.stdout == b"removed" and not (kernels / SID).exists()
     assert os.listdir(kernels) == []
+
+
+# ---- remove_overlay (docs/phases/M9b.md §9b.13): an ended session's overlay on this Mac -----------------------
+def test_remove_overlay_removes_only_the_overlay(tmp_path):
+    kernels, outside = make(tmp_path)
+    ov = kernels / SID / "overlay" / "pkg"
+    ov.mkdir(parents=True)
+    (ov / "__init__.py").write_text("")
+    (kernels / SID / "overlay" / "out").symlink_to(outside)  # a link inside is removed, not followed
+    assert kcli.remove_overlay(str(kernels), SID) == "removed"
+    assert not (kernels / SID / "overlay").exists()
+    assert (kernels / SID / "work" / "outputs" / "r.txt").read_text() == "result"  # the rest stays
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert kcli.remove_overlay(str(kernels), SID) == "gone"
+
+
+def test_remove_overlay_refuses_a_planted_link_a_bad_id_and_a_fake_parent(tmp_path):
+    kernels, outside = make(tmp_path)
+    (kernels / SID / "overlay").symlink_to(outside)  # overlay → somewhere precious
+    with pytest.raises(ValueError):
+        kcli.remove_overlay(str(kernels), SID)
+    assert (outside / "keep.txt").read_text() == "keep"
+    for bad in ("nbs-XYZ", "../x", "nbs-0123456789ab/..", ""):
+        with pytest.raises(ValueError):
+            kcli.remove_overlay(str(kernels), bad)
+    fake = tmp_path / "notkernels"
+    (fake / SID / "overlay").mkdir(parents=True)
+    with pytest.raises(ValueError):
+        kcli.remove_overlay(str(fake), SID)
+    linked = tmp_path / "elsewhere" / "kernels"
+    linked.parent.mkdir()
+    linked.symlink_to(fake)  # named kernels, but really another folder
+    with pytest.raises(ValueError):
+        kcli.remove_overlay(str(linked), SID)
+    assert (fake / SID / "overlay").is_dir()

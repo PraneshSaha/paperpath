@@ -11,8 +11,11 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.backend.fixtures import ppzq_wheels
 
 from paperpath.runners import _pp_kcli as kcli
+from paperpath.runners import _pp_pkgs as pkgs
+from paperpath.services.kernels import KERNEL_FILES
 
 SRC = Path(kcli.__file__).parent
 pytest.importorskip("ipykernel")
@@ -21,7 +24,7 @@ pytest.importorskip("ipykernel")
 def start(tmp: Path, **cfg) -> Path:
     k = tmp / "k"
     k.mkdir()
-    for f in ("_pp_kernel.py", "_pp_kcli.py"):
+    for f in KERNEL_FILES:
         shutil.copy(SRC / f, k / f)
     work = tmp / "work"
     work.mkdir(exist_ok=True)
@@ -220,55 +223,109 @@ def test_kcli_poll_is_state_plus_new_bytes_in_one_call(tmp_path, monkeypatch):
     assert subprocess.run([*cli, "poll", k], input=b"[[0, 0, -1]]", capture_output=True).returncode != 0
 
 
-# ---- pip guards (docs/phases/M9b.md §9b.12) -----------------------------------------------------------
-def _stderr(out: list[dict]) -> str:
+# ---- installs into the running kernel (docs/phases/M9b.md §9b.13) ------------------------------------------
+UV = shutil.which("uv")
+needs_uv = pytest.mark.skipif(not UV, reason="uv isn't installed")
+
+
+def _text(out: list[dict]) -> str:
     return "".join(o.get("text", "") for o in out if o.get("t") == "stream")
 
 
-def _says_requirements(out: list[dict]) -> bool:
-    t = _stderr(out)
-    return "requirements.txt" in t and "stop" in t
+def _results(out: list[dict]) -> list[dict]:
+    """The live-install results a request emitted (not the "installing" ones)."""
+    return [
+        o["data"][pkgs.MIME]
+        for o in out
+        if o.get("t") == "display" and pkgs.MIME in o.get("data", {}) and "items" in o["data"][pkgs.MIME]
+    ]
 
 
-def test_pip_in_the_kernel_says_to_use_requirements_and_installs_nothing(tmp_path, monkeypatch):
-    """Under zsh (whose ~/.zshenv may reorder PATH): `!pip`, `!pip3`, `!pip3.N`, `!python -m pip`, `x = !pip`,
-    `%pip` and `%uv` each say the sentence; nothing is installed; the kernel lives on."""
+def _offline(tmp: Path) -> dict:
+    wheels = ppzq_wheels.build(tmp / "wheels")
+    return {"uv": UV, "uv_env": ppzq_wheels.offline_env(wheels, tmp / "uvcache")}
+
+
+@needs_uv
+def test_every_pip_spelling_installs_into_the_kernel_and_the_next_cell_imports_it(tmp_path, monkeypatch):
+    """Under zsh (whose ~/.zshenv may reorder PATH): `%pip`, `!pip3`, `!python -m pip`, `!{sys.executable} -m
+    pip`, `%uv pip` and `x = !pip` each install and report; a pip line mixed with shell operators is told to
+    use `%pip`; the next request, a child python and the next generation all see what went in."""
     monkeypatch.setenv("SHELL", "/bin/zsh")
-    k = start(tmp_path)
+    k = start(tmp_path, **_offline(tmp_path))
     try:
-        minor = sys.version_info.minor
         cmds = [
-            "!pip install pp-not-a-real-package",
-            "!pip3 install pp-not-a-real-package",
-            f"!pip3.{minor} install pp-not-a-real-package",
-            "!python -m pip install pp-not-a-real-package",
-            "out = !pip install pp-not-a-real-package",
-            "%pip install pp-not-a-real-package",
-            "%uv pip install pp-not-a-real-package",
+            ("%pip install ppzq-dep", "ppzq-dep"),
+            ("!pip3 install ppzq-tool", "ppzq-tool"),
+            ("!python -m pip install ppzq-reg", "ppzq-reg"),
+            ("import sys\n!{sys.executable} -m pip install ppzq-new", "ppzq-new"),
+            ("%uv pip install ppzq-sub", "ppzq-sub"),
         ]
-        for i, code in enumerate(cmds):
+        for i, (code, req) in enumerate(cmds):
             ex(k, i, code)
-            out = done(k, 0, i)
+            out = done(k, 0, i, 120)
             assert out[-1]["status"] == "ok", (code, out)
-            assert _says_requirements(out), (code, out)
-            assert "Collecting" not in _stderr(out) and "Successfully installed" not in _stderr(out)
+            (res,) = _results(out)
+            assert [(it["req"], it["status"]) for it in res["items"]] == [(req, "installed")], (code, res)
         n = len(cmds)
-        # a command that isn't pip still runs, and so does the kernel's own code
-        ex(k, n, "!echo still-a-shell\nimport json\nprint(json.dumps({'ok': 1}))")
-        out = done(k, 0, n)
-        assert "still-a-shell" in _stderr(out) and '{"ok": 1}' in _stderr(out)
-        # a subprocess (no IPython in between) meets the PATH shim
-        ex(
-            k,
-            n + 1,
-            "import subprocess\nr = subprocess.run(['pip3', 'install', 'x'], capture_output=True, text=True)\nprint(r.returncode, 'requirements.txt' in r.stderr)",
-        )
-        assert "1 True" in _stderr(done(k, 0, n + 1))
+        ex(k, n, "x = !pip install ppzq-dep\nprint(type(x).__name__, _exit_code, len(x) >= 0)")
+        out = done(k, 0, n, 120)
+        assert _results(out)[0]["items"][0]["status"] == "already" and "SList 0 True" in _text(out)
+        ex(k, n + 1, "!pip install ppzq-dep && echo echo-marker")
+        out = done(k, 0, n + 1)
+        assert "%pip install" in _text(out) and not _results(out) and "echo-marker" not in _text(out)
+        code = "import ppzq_dep, ppzqreg.sub\nprint('in-kernel', ppzq_dep.OK)\n"
+        code += "!python -c 'import ppzq_dep; print(\"child-ok\")'\n!ppzq-tool"
+        ex(k, n + 2, code)
+        t = _text(done(k, 0, n + 2))
+        assert "in-kernel True" in t and "child-ok" in t and "ppzq-tool ran" in t
+        assert not (tmp_path / "work" / "ppzq_dep").exists()  # nothing landed in the working folder
+        kcli.ctl(str(k), "restart")
+        assert wait(lambda: (s := kcli.state(str(k))) and s["gen"] == 1 and s["ready"], 60)
+        ex(k, 0, "import os, ppzq_dep\nprint('gen1', ppzq_dep.OK, os.environ.get('PPZQ_PTH'))", gen=1)
+        assert "gen1 True 1" in _text(done(k, 1, 0))  # the overlay stays, and its .pth ran at the start
+        # a subprocess (no IPython in between) meets the PATH shim, which points at %pip
+        code = "import subprocess\nr = subprocess.run(['pip3', 'install', 'x'], capture_output=True, text=True)\n"
+        code += "print(r.returncode, '%pip install' in r.stderr)"
+        ex(k, 1, code, gen=1)
+        assert "1 True" in _text(done(k, 1, 1))
     finally:
         stop(k)
 
 
-def test_guards_are_written_once_first_on_path_and_survive_restart(tmp_path):
+@needs_uv
+def test_a_notice_install_runs_its_lines_and_a_queued_one_can_be_withdrawn(tmp_path):
+    k = start(tmp_path, **_offline(tmp_path))
+    try:
+        kcli.put(
+            str(k), 0, {"seq": 0, "batch": "i0", "cell_id": "pp:install", "code": "", "pkgs": ["ppzq-tool"]}
+        )
+        out = done(k, 0, 0, 120)
+        assert out[-1]["status"] == "ok" and _results(out)[0]["items"][0]["status"] == "installed"
+        assert json.loads((k / "pkgs-in" / "0-0.json").read_text()) == ["ppzq-tool"]  # the lines, never code
+        # one behind a running cell, withdrawn while it waits
+        ex(k, 1, "import time\ntime.sleep(4)\nprint('slept')")
+        kcli.put(
+            str(k), 0, {"seq": 2, "batch": "i2", "cell_id": "pp:install", "code": "", "pkgs": ["ppzq-dep"]}
+        )
+        time.sleep(0.5)
+        kcli.ctl(str(k), "withdraw")
+        out = done(k, 0, 2, 3)  # answered before the cell in front of it finishes
+        assert out[-1]["status"] == "aborted"
+        assert "slept" in _text(done(k, 0, 1))
+        ex(k, 3, "import importlib.util\nprint('dep', importlib.util.find_spec('ppzq_dep') is None)")
+        assert "dep True" in _text(done(k, 0, 3))  # never installed
+        with pytest.raises(ValueError):
+            kcli.put(
+                str(k),
+                0,
+                {"seq": 4, "batch": "x", "cell_id": "pp:install", "code": "", "pkgs": ["x; touch pwned"]},
+            )
+    finally:
+        stop(k)
+
+
+def test_shims_and_startup_are_written_once_first_on_path_and_survive_restart(tmp_path):
     k = start(tmp_path)
     try:
         names = {"pip", "pip3", f"pip3.{sys.version_info.minor}"}
@@ -276,12 +333,14 @@ def test_guards_are_written_once_first_on_path_and_survive_restart(tmp_path):
         for n in names:
             assert (k / "bin" / n).stat().st_mode & 0o777 == 0o755
         before = (k / "bin" / "pip").stat().st_mtime_ns
-        ex(k, 0, "import os\nprint(os.environ['PATH'].split(os.pathsep)[0])")
-        assert str(k / "bin") in _stderr(done(k, 0, 0))
+        ex(k, 0, "import os\nprint(os.environ['PATH'].split(os.pathsep)[:2], os.environ['PYTHONPATH'])")
+        t = _text(done(k, 0, 0))
+        assert str(k / "bin") in t and str(k / "overlay" / "bin") in t and str(k / "overlay") in t
+        assert json.loads((k / "pkgs.json").read_text())["overlay"] == str(k / "overlay")
         kcli.ctl(str(k), "restart")
         assert wait(lambda: (s := kcli.state(str(k))) and s["gen"] == 1 and s["ready"], 60)
         assert (k / "bin" / "pip").stat().st_mtime_ns == before  # not rewritten per generation
-        ex(k, 0, "%pip install x", gen=1)
-        assert _says_requirements(done(k, 1, 0))  # the startup file runs in every generation
+        ex(k, 0, "print('_pp_pkgs' in __import__('sys').modules)", gen=1)
+        assert "True" in _text(done(k, 1, 0))  # the startup file runs in every generation
     finally:
         stop(k)

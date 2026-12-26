@@ -39,6 +39,7 @@ export const EVENT_TYPES = [
   "steps.changed",
   "compute.changed",
   "journal.changed",
+  "experiment.requirements", // a live install added lines to requirements.txt (M9b §9b.13): {experiment_id, added}
   "agents.changed",
   "discussion.delta",
   "discussion.turn",

@@ -825,6 +825,7 @@ class NotebookSessions(SQLModel, table=True):
     started_at: str
     ended_at: str | None = Field(default=None)
     stdin_index: int | None = Field(default=None)
+    overlay_json: str | None = Field(default=None)
 
 
 class NotebookRequests(SQLModel, table=True):

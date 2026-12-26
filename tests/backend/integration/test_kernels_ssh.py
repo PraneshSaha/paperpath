@@ -217,3 +217,53 @@ class app_client_db:
 
     def __exit__(self, *a: object) -> None:
         self.db.close()
+
+
+# ---- installs into the running kernel (docs/phases/M9b.md §9b.13) ------------------------------------------
+def test_pip_in_a_cell_installs_into_a_host_kernel_and_stop_clears_it(
+    app_client, settings, tmp_path, monkeypatch
+):
+    """The host's uv is pointed at hand-built wheels, offline (sshd's SetEnv reaches the supervisor), and the
+    host's session env is this test's python (nothing is installed from anywhere)."""
+    import sys
+
+    from tests.backend.fixtures import ppzq_wheels
+
+    wheels = ppzq_wheels.build(tmp_path / "wheels")
+    d = tmp_path / "sshd"
+    sshd.start(d, env=ppzq_wheels.offline_env(wheels, tmp_path / "uvcache"))
+    monkeypatch.setenv("PAPERPATH_SSH_CONFIG", str(d / "ssh_config"))
+    monkeypatch.setattr(kernels, "HEARTBEAT_S", 1.0)
+    monkeypatch.setattr(kernels.SshLink, "delays", (0.3, 1.0, 1.5))
+    try:
+        c = app_client
+        remote_dir = tmp_path / "remote"
+        box = c.post(
+            "/api/runners/ssh", json={"host": sshd.ALIAS, "name": "Box", "remote_dir": str(remote_dir)}
+        ).json()
+        e, rel, ids = setup_nb(
+            c, settings, ["%pip install ppzq-dep", "import ppzq_dep\nprint('ok', ppzq_dep.OK)"]
+        )
+        h = c.get(f"/api/experiments/{e}").json()["nb_env"]["hash"]
+        env = remote_dir / "envs" / h
+        (env / "bin").mkdir(parents=True)
+        (env / "bin" / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        (env / "bin" / "python").chmod(0o755)
+        (env / ".ok").touch()  # the session env is "there"
+        sid = start(c, e, rel, box["id"])
+        assert kernel_is(c, e, rel, "idle", 120), nb(c, e, rel)["kernel"]
+        run(c, e, rel, ids[0])
+        v = wait(
+            lambda: (v := nb(c, e, rel)) and v["cells"][0]["execution_count"] and not v["marks"] and v, 120
+        )
+        pip = [o for o in v["cells"][0]["outputs"] if o["k"] == "pip"]
+        assert pip and pip[0]["items"][0]["status"] == "installed", v["cells"][0]["outputs"]
+        assert (remote_dir / "kernels" / sid / "overlay" / "ppzq_dep").is_dir()
+        assert "ppzq-dep" in (settings.home / "experiments" / e / "requirements.txt").read_text()
+        run(c, e, rel, ids[1])
+        assert wait(lambda: "ok True" in text(nb(c, e, rel)["cells"][1]), 60)
+        assert c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
+        assert wait(lambda: not (remote_dir / "kernels" / sid).exists(), 60)  # cleared, overlay and all
+    finally:
+        sshd.stop(d)
+        with_master_gone()

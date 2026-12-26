@@ -26,6 +26,11 @@ follows it again (`boot`). Each step (poll, put, ctl) is one function of a *link
   (`_pp_mbridge.py`), each recorded first in `notebook_outbox` and sent again until the bridge acknowledges
   it; output and state come back as files on the sessions Volume, read through Modal's API into a mirror of
   the kernel folder here, which the same reader follows. Output arrives in steps of several seconds.
+- Packages go into a running kernel (§9b.13) with `_pp_pkgs`, in the kernel, on its machine: `%pip install`
+  in a cell, or the requirements notice's Install (a request with the reserved cell id `pp:install` and the
+  lines in `pkgs`, never in code). They land in `<kernel dir>/overlay` (Stop removes it), the result comes back
+  as an output, and `apply_install` checks it, records the lines the overlay satisfies (`overlay_json`) and
+  adds them to requirements.txt.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.runners import _pp_kcli as kcli
+from paperpath.runners import _pp_pkgs as pkgs
 from paperpath.runners import base, envs, modal_client, remote, runpod
 from paperpath.runners.proc import scrubbed_env
 from paperpath.services import experiments as ex
@@ -57,6 +63,8 @@ from paperpath.services import remote_runs, volume_sync, volumes
 log = logging.getLogger(__name__)
 
 KERNEL_PINS = ("ipykernel==7.4.0", "jupyter_client==8.10.0")
+KERNEL_FILES = ("_pp_kernel.py", "_pp_kcli.py", "_pp_pkgs.py")  # copied into every kernel folder
+INSTALL_CELL = "pp:install"  # the notice's install request: outside notebooks._CELL_ID, so no cell has it
 SID = re.compile(r"^nbs-[0-9a-f]{12}$")
 IDLE_S = int(os.environ.get("PAPERPATH_NB_IDLE_S", str(2 * 3600)))  # scenario runs shorten it
 DEADLINE_S = int(os.environ.get("PAPERPATH_NB_DEADLINE_S", str(12 * 3600)))  # an SSH session's hard end
@@ -103,12 +111,71 @@ def session_reqs(home: Path, eid: str) -> list[str]:
     return envs.normalise([*reqs, *KERNEL_PINS])
 
 
-def reqs_changed(home: Path, eid: str, s: dict[str, Any] | None) -> bool:
-    """A live session whose env no longer matches requirements.txt (§9b.12): Restart keeps the env it started
-    with, so only stopping and starting again installs the change."""
+def reqs_delta(
+    c: sqlite3.Connection, home: Path, eid: str, s: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """How requirements.txt differs from what a live session has (§9b.13), by canonical name: `add` (new
+    names), `change` (same name, other line), `remove` (gone), and `installable` (the `add` lines a live
+    install takes). A line the session's overlay satisfies counts as there. None when nothing differs."""
     if not s or s["status"] == "ended" or not s.get("env_hash"):
-        return False
-    return bool(envs.env_hash(session_reqs(home, eid)) != s["env_hash"])
+        return None
+    row = c.execute("SELECT packages_json FROM impl_envs WHERE hash = ?", (s["env_hash"],)).fetchone()
+    try:
+        had = json.loads(row[0]) if row else None
+        overlay = json.loads(s.get("overlay_json") or "{}")
+    except ValueError:
+        return None
+    if not isinstance(had, list):
+        return None
+    overlay = overlay if isinstance(overlay, dict) else {}
+    before = {pkgs.canon(pkgs.name_of(x)): x for x in had if isinstance(x, str)}
+    now = {pkgs.canon(pkgs.name_of(x)): x for x in session_reqs(home, eid)}
+
+    def met(n: str, x: str) -> bool:
+        v = overlay.get(n)
+        return isinstance(v, str) and pkgs.same(v, x)
+
+    add = [x for n, x in now.items() if n not in before and not met(n, x)]
+    change = [x for n, x in now.items() if n in before and not pkgs.same(before[n], x) and not met(n, x)]
+    remove = [x for n, x in before.items() if n not in now]
+    if not (add or change or remove):
+        return None
+    return {"add": add, "change": change, "remove": remove, "installable": [x for x in add if pkgs.is_req(x)]}
+
+
+def apply_install(
+    c: sqlite3.Connection, home: Path, eid: str, sid: str, payload: Any, carried: list[str]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """A finished install's result (one function for a cell's `%pip` and the notice's Install), in the
+    caller's write. The kernel wrote it, so only items for a requirement the request itself carried are
+    believed. Lines installed, to restart, or already there are recorded as satisfied by the overlay and,
+    unless `--no-save`, added to requirements.txt. Returns (the checked result, the lines that changed the
+    file)."""
+    res = nbs.pip_output(payload)
+    if res is None or res["running"]:
+        return None, []
+    asked = {" ".join(x.split()) for x in carried}
+    items = [it for it in res["items"] if pkgs.is_req(it["req"]) and " ".join(it["req"].split()) in asked]
+    res = {**res, "items": items}
+    keep = [" ".join(it["req"].split()) for it in items if it["status"] in pkgs.SAVED]
+    if not keep:
+        return res, []
+    row = c.execute("SELECT overlay_json FROM notebook_sessions WHERE id = ?", (sid,)).fetchone()
+    try:
+        ov = json.loads(row[0]) if row and row[0] else {}
+    except ValueError:
+        ov = {}
+    ov = ov if isinstance(ov, dict) else {}
+    for line in keep:
+        ov[pkgs.canon(pkgs.name_of(line))] = line
+    c.execute("UPDATE notebook_sessions SET overlay_json = ? WHERE id = ?", (json.dumps(ov), sid))
+    added = ex.add_requirements(home, eid, keep) if res["save"] else []
+    return res, added
+
+
+def cell_reqs(source: str | None) -> list[str]:
+    """The requirement tokens in a cell's own code: what its `%pip install` may report on."""
+    return [t for t in re.split(r"[\s'\"]+", source or "") if t and pkgs.is_req(t)]
 
 
 def session_env(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
@@ -489,7 +556,7 @@ Link = LocalLink | SshLink | ModalLink
 # ---- reading ------------------------------------------------------------------------------------------
 _COLS = (
     "id, experiment_id, notebook, runner_id, kind, status, end_reason, env_hash, idle_timeout_s, gen, "
-    "started_at, ended_at, last_activity_at, ref_json, deadline_at, price_per_hr, cost_actual"
+    "started_at, ended_at, last_activity_at, ref_json, deadline_at, price_per_hr, cost_actual, overlay_json"
 )
 
 
@@ -572,8 +639,8 @@ def marks(
     if sid:
         gen = c.execute("SELECT gen FROM notebook_sessions WHERE id = ?", (sid,)).fetchone()
         for cell_id, state in c.execute(
-            "SELECT cell_id, state FROM notebook_requests WHERE session_id = ? AND gen = ? ORDER BY seq",
-            (sid, gen[0] if gen else 0),
+            "SELECT cell_id, state FROM notebook_requests WHERE session_id = ? AND gen = ? AND cell_id != ? ORDER BY seq",
+            (sid, gen[0] if gen else 0, INSTALL_CELL),
         ):
             if state in ("queued", "running", "aborted"):
                 out[cell_id] = state
@@ -606,6 +673,9 @@ class Kernels:
         self.wake: dict[str, asyncio.Event] = {}  # sid → set when cells are sent, to cut the follower's wait
         self._costed: dict[str, float] = {}  # sid → when its cost so far was last written
         self.modal: dict[str, ModalSide] = {}  # sid → what's kept about a Modal session between polls
+        # sid → the notice's install: {state: waiting|installing|done, line, result, gen, seq, pkgs}. Memory
+        # only (never in `view`, which _update and _unreachable replace); rebuilt from the open request
+        self.installs: dict[str, dict[str, Any]] = {}
 
     def modal_side(self, sid: str) -> ModalSide:
         return self.modal.setdefault(sid, ModalSide())
@@ -628,6 +698,11 @@ class Kernels:
             log.info("following notebook kernel %s again (%s/%s)", s["id"], s["experiment_id"], s["notebook"])
             self._follow(s["id"], s["experiment_id"], s["notebook"])
         self.sweep_later()  # ended SSH sessions' folders left on hosts
+
+        async def overlays() -> None:
+            await asyncio.to_thread(self.sweep_overlays)
+
+        self.tasks["overlays"] = asyncio.create_task(overlays())
 
     async def shutdown(self) -> None:
         self.closing = True  # a start cut off here is ended `failed` at the next boot (and its pod released)
@@ -786,18 +861,22 @@ class Kernels:
 
     def _config(
         self, cwd: str, extra_env: dict[str, str], sid: str, deadline_at: float | None = None,
-        idle_s: int = IDLE_S,
+        idle_s: int = IDLE_S, *, uv: str = "", uv_env: dict[str, str] | None = None,
     ) -> bytes:  # fmt: skip
+        """`uv` and `uv_env`: where uv is on the kernel's machine and the settings it gets (filtered again by
+        the supervisor into pkgs.json), for installs into the running kernel (§9b.13)."""
         cfg = {"cwd": cwd, "idle_s": idle_s, "clock": "monotonic", "heartbeat_s": HEARTBEAT_S,
-               "deadline_at": deadline_at, "env": {"PAPERPATH_SESSION": sid, **extra_env}}  # fmt: skip
+               "deadline_at": deadline_at, "env": {"PAPERPATH_SESSION": sid, **extra_env},
+               "uv": uv, "uv_env": pkgs.uv_env_from(uv_env or {})}  # fmt: skip
         return json.dumps(cfg).encode()
 
     def _spawn(self, eid: str, sid: str, h: str, extra_env: dict[str, str] | None = None) -> None:
         k = kdir(self.home, eid, sid)
         k.mkdir(parents=True)
-        for f in ("_pp_kernel.py", "_pp_kcli.py"):
+        for f in KERNEL_FILES:
             shutil.copy2(_SRC / f, k / f)
-        (k / "config.json").write_bytes(self._config(str(ex.folder(self.home, eid)), extra_env or {}, sid))
+        (k / "config.json").write_bytes(self._config(str(ex.folder(self.home, eid)), extra_env or {}, sid,
+                                                     uv=envs.uv_binary() or "", uv_env=envs.uv_settings()))  # fmt: skip
         env_dir = envs.env_dir(self.home, h)
         with (k / "supervisor.out").open("ab") as out:
             subprocess.Popen(
@@ -889,10 +968,12 @@ class Kernels:
         t = await be.acquire(sid, spec, runner, ref, ref.get("confirm") or {}, asyncio.Event())
         self._step(sid, eid, notebook, "Copying the experiment to Modal…")
         k = await asyncio.to_thread(self._stage, eid, sid)
-        for f in ("_pp_kernel.py", "_pp_kcli.py", "_pp_mbridge.py"):
+        for f in (*KERNEL_FILES, "_pp_mbridge.py"):
             shutil.copy2(_SRC / f, k / f)
         deadline = time.time() + int(t.ref["timeout"]) - modal_client.MARGIN_S
-        (k / "config.json").write_bytes(self._config("work", {}, sid, deadline, int(s["idle_timeout_s"])))
+        (k / "config.json").write_bytes(
+            self._config("work", {}, sid, deadline, int(s["idle_timeout_s"]), uv=modal_client.IMAGE_UV)
+        )
         await asyncio.to_thread(_save_pushed, k, _hashes(k / "work"))
         install = t.ref["install"]
         await be.call(be.cl().upload, f"{install}-sessions", k, f"{sid}/boot", ("session.log", "pushed.json"))
@@ -917,16 +998,17 @@ class Kernels:
         self._step(sid, eid, notebook, f"Getting the environment ready on {t.host}…")
         reqs = session_reqs(self.home, eid)
         await remote.ensure_env(t, s["env_hash"], reqs, envs.PYTHON_VERSION, lambda x: self.line(sid, x))
+        uv = await remote.uv_path(t)  # the host's uv (its own settings reach it through the supervisor's env)
         self._step(sid, eid, notebook, f"Copying the experiment to {t.host}…")
         k = await asyncio.to_thread(self._stage, eid, sid)
-        for f in ("_pp_kernel.py", "_pp_kcli.py"):
+        for f in KERNEL_FILES:
             shutil.copy2(_SRC / f, k / f)
         vol_env = await self._vols().attach(t, sid, s["runner_id"], direct=s["kind"] == "runpod")
         # a volume's path is relative to the run folder ({run}); a kernel's folder is as deep
         vol_env = {n: v.replace("{run}", "{kdir}") for n, v in vol_env.items()}
         deadline = datetime.fromisoformat(s["deadline_at"]).timestamp()
         (k / "config.json").write_bytes(
-            self._config("work", vol_env, sid, deadline, int(s["idle_timeout_s"]))
+            self._config("work", vol_env, sid, deadline, int(s["idle_timeout_s"]), uv=uv)
         )
         await remote.push_tree(t, k, f"kernels/{sid}", excludes=("session.log",))
         link = SshLink(t, s["env_hash"], sid)
@@ -1016,6 +1098,86 @@ class Kernels:
         self._publish(eid, notebook, None)
         self._poke(s["id"])  # the follower may be in its idle wait: the first output shouldn't wait for it
         return len(reqs)
+
+    async def install(self, eid: str, notebook: str) -> dict[str, Any]:
+        """The notice's Install into this kernel (§9b.13): requirements.txt's new `REQ` lines as one request
+        (cell id `pp:install`, its own batch, the lines in `pkgs`), queued behind a running cell. A second
+        call while it's still queued withdraws it; once it runs it can only be interrupted."""
+        s = self._live(eid, notebook)
+        sid = s["id"]
+        if s["kind"] != "local" and not _ref(s).get("spawned"):
+            raise KernelError("The kernel is still starting.", 409)
+        link = self._link(s)
+        with self.rt.db.read() as c:
+            open_ = c.execute("SELECT gen, seq, state FROM notebook_requests WHERE session_id = ? AND cell_id = ? "
+                              "AND state IN ('queued','running')", (sid, INSTALL_CELL)).fetchone()  # fmt: skip
+        st = (await self._reach(link, s))["state"] or {}
+        if open_:
+            g, q, state = open_
+            running = state == "running" or (st.get("busy") and st.get("gen") == g and st.get("seq") == q)
+            if running:
+                raise KernelError("An install is already running in this kernel.", 409)
+            try:
+                await link.ctl("withdraw")
+            except remote.RemoteError as e:
+                raise KernelError(f"Can't reach the kernel: {e}", 502) from None
+            return {"withdrawn": True}
+        if not st.get("ready"):
+            raise KernelError("The kernel is still starting.", 409)
+        with self.rt.db.read() as c:
+            delta = reqs_delta(c, self.home, eid, self._live(eid, notebook))
+        lines = list((delta or {}).get("installable") or [])[: pkgs.MAX_ITEMS]
+        if not lines:
+            raise KernelError("requirements.txt has nothing new that can go into this kernel.", 409)
+        gen = int(st.get("gen", s["gen"]))
+        async with self.rt.db.write() as c:
+            top = c.execute(
+                "SELECT MAX(seq) FROM notebook_requests WHERE session_id = ? AND gen = ?", (sid, gen)
+            ).fetchone()
+            seq = (top[0] + 1) if top and top[0] is not None else 0
+            req = {"seq": seq, "batch": f"pp-install-{uuid.uuid4().hex[:8]}", "cell_id": INSTALL_CELL, "code": "",
+                   "pkgs": lines}  # fmt: skip
+            kcli.encode(req)
+            c.execute(
+                "INSERT INTO notebook_requests(session_id, gen, seq, batch, cell_id, state, created_at) VALUES (?,?,?,?,?,?,?)",
+                (sid, gen, seq, req["batch"], INSTALL_CELL, "queued", _now()),
+            )
+            if s["kind"] == "modal":
+                outbox_add(c, sid, [{"kind": "execute", "gen": gen, **req}])
+            c.execute("UPDATE notebook_sessions SET gen = ? WHERE id = ?", (gen, sid))
+        await asyncio.to_thread(_save_install, kdir(self.home, eid, sid), gen, seq, lines)
+        self.installs[sid] = {
+            "state": "waiting",
+            "line": "",
+            "result": None,
+            "gen": gen,
+            "seq": seq,
+            "pkgs": lines,
+        }
+        try:
+            await link.put(gen, [req])
+        except remote.RemoteError as e:
+            async with self.rt.db.write() as c:
+                c.execute("UPDATE notebook_requests SET state = 'aborted', finished_at = ? WHERE session_id = ? AND gen = ? "
+                          "AND seq = ? AND state = 'queued'", (_now(), sid, gen, seq))  # fmt: skip
+            self.installs.pop(sid, None)
+            raise KernelError(str(e), 502) from None
+        self._publish(eid, notebook, self.view.get(sid))
+        self._poke(sid)
+        return {"queued": lines}
+
+    def install_view(self, sid: str) -> dict[str, Any] | None:
+        """The notice's install as the page sees it."""
+        i = self.installs.get(sid)
+        if not i:
+            return None
+        return {
+            "state": i["state"],
+            "line": i["line"],
+            "result": i["result"],
+            "seq": i["seq"],
+            "pkgs": i["pkgs"],
+        }
 
     async def _reach(self, link: Link, s: dict[str, Any]) -> Polled:
         try:
@@ -1393,13 +1555,23 @@ class Kernels:
             if status not in ("ok", "error", "aborted", "running"):
                 status = "error"
             count = done.get("execution_count") if done else None
+            if done:
+                bufs.pop((gen, seq), None)
+            if cell_id == INSTALL_CELL:  # the notice's install: never a cell's outputs
+                await self._install_progress(sid, eid, notebook, gen, seq, state, status, outs, done)
+                continue
             res = None
+            src = None
+            payload = nbs.last_pip(outs) if done and status in ("ok", "error") else None
             if status != "aborted":
                 async with nbs.lock(self.home, eid, notebook):
                     res = await asyncio.to_thread(
                         nbs.set_outputs, self.home, eid, notebook, cell_id, outs,
                         count if isinstance(count, int) else None, {"session": sid, "gen": gen, "seq": seq},
                     )  # fmt: skip
+                    if payload is not None:
+                        src = await asyncio.to_thread(nbs.source_of, self.home, eid, notebook, cell_id)
+            added: list[str] = []
             if status != state or done:
                 async with self.rt.db.write() as c:
                     c.execute(
@@ -1408,13 +1580,78 @@ class Kernels:
                     )  # fmt: skip
                     if done and status in ("ok", "error"):
                         self._ticks(c, eid, notebook, status, res[1] if res else None)
-            if done:
-                bufs.pop((gen, seq), None)
+                    if payload is not None:  # a `%pip install` in the cell (§9b.13)
+                        added = self._apply_install(c, eid, sid, payload, cell_reqs(src))
             if res:
                 self.rt.bus.publish("notebook.changed", experiment_id=eid, path=notebook, rev=res[0])
             elif done:
                 self._publish(eid, notebook, None)
+            self._requirements_changed(eid, added)
         return bool(grown)
+
+    def _apply_install(
+        self, c: sqlite3.Connection, eid: str, sid: str, payload: Any, carried: list[str]
+    ) -> list[str]:
+        try:
+            _res, added = apply_install(c, self.home, eid, sid, payload, carried)
+        except ex.ExperimentError as e:  # requirements.txt over its limit: the install still happened
+            log.warning("notebook kernel %s: requirements.txt not updated: %s", sid, e)
+            return []
+        return added
+
+    def _requirements_changed(self, eid: str, added: list[str]) -> None:
+        if added:
+            self.rt.bus.publish("experiment.requirements", experiment_id=eid, added=added)
+            self.rt.bus.publish("journal.changed", experiment_id=eid)
+
+    async def _install_progress(
+        self, sid: str, eid: str, notebook: str, gen: int, seq: int, state: str, status: str, outs: list[Any],
+        done: dict[str, Any] | None,
+    ) -> None:  # fmt: skip
+        """The notice's install from its output lines: the last uv line while it runs; at the end, its result
+        checked and applied (as a cell's is), or gone when it was withdrawn or cut off."""
+        i = self.installs.get(sid)
+        if i is None or (i["gen"], i["seq"]) != (gen, seq):  # PaperPath restarted: rebuilt from the request
+            i = {"state": "waiting", "line": "", "result": None, "gen": gen, "seq": seq,
+                 "pkgs": await asyncio.to_thread(_load_install, kdir(self.home, eid, sid), gen, seq)}  # fmt: skip
+            self.installs[sid] = i
+        text = "".join(str(o.get("text", "")) for o in outs if o.get("output_type") == "stream")
+        last = next((ln for ln in reversed(text.splitlines()) if ln.strip()), "")
+        added: list[str] = []
+        if done is None:
+            i.update(state="installing", line=last[:300])
+            if state != "running":
+                async with self.rt.db.write() as c:
+                    c.execute("UPDATE notebook_requests SET state = 'running' WHERE session_id = ? AND gen = ? AND seq = ?",
+                              (sid, gen, seq))  # fmt: skip
+        else:
+            payload = nbs.last_pip(outs) if status in ("ok", "error") else None
+            async with self.rt.db.write() as c:
+                c.execute("UPDATE notebook_requests SET state = ?, finished_at = ? WHERE session_id = ? AND gen = ? AND seq = ?",
+                          (status, _now(), sid, gen, seq))  # fmt: skip
+                result = None
+                if payload is not None:
+                    try:
+                        result, added = apply_install(c, self.home, eid, sid, payload, i["pkgs"])
+                    except ex.ExperimentError as e:
+                        log.warning("notebook kernel %s: requirements.txt not updated: %s", sid, e)
+                        result = nbs.pip_output(payload)
+            if status == "aborted":
+                self.installs.pop(sid, None)  # withdrawn, or the kernel restarted or ended: offered again
+            else:
+                if result is None:  # the kernel raised instead of answering
+                    err = next((o for o in outs if o.get("output_type") == "error"), None)
+                    why = (
+                        f"{err.get('ename')}: {err.get('evalue')}"
+                        if err
+                        else "The install didn't report back."
+                    )
+                    result = {"running": False, "save": False, "items": [
+                        {"req": x, "name": pkgs.name_of(x), "status": "failed", "version": None, "loaded": None,
+                         "message": why[:500]} for x in i["pkgs"]]}  # fmt: skip
+                i.update(state="done", line=last[:300], result=result)
+        self._publish(eid, notebook, self.view.get(sid))
+        self._requirements_changed(eid, added)
 
     def _ticks(self, c: sqlite3.Connection, eid: str, notebook: str, status: str, edited: str | None) -> None:
         from paperpath.services import research
@@ -1470,8 +1707,8 @@ class Kernels:
                 (_now(), sid),
             )
             (ran,) = c.execute(
-                "SELECT COUNT(*) FROM notebook_requests WHERE session_id = ? AND state IN ('ok','error')",
-                (sid,),
+                "SELECT COUNT(*) FROM notebook_requests WHERE session_id = ? AND state IN ('ok','error') AND cell_id != ?",
+                (sid, INSTALL_CELL),
             ).fetchone()
             if ran:  # the counts are read live (experiments.entries); the body is for your notes
                 c.execute(
@@ -1481,11 +1718,13 @@ class Kernels:
                 )  # fmt: skip
             s = session(c, sid)
         self.view.pop(sid, None)
+        self.installs.pop(sid, None)
         log.info("notebook kernel %s ended: %s", sid, reason)
         self._publish(eid, notebook, None)
         if s is not None and s["kind"] != "local":
             await self._wrap_up(s)
         else:
+            await asyncio.to_thread(self._remove_overlay, eid, sid)
             try:  # a read-write volume's clone becomes its next version (M9c-1)
                 await volumes.release_local(self.rt.db, self.home, sid)
             except Exception:
@@ -1580,6 +1819,30 @@ class Kernels:
         self.line(sid, f"Cleared its folder on {t.host}.")
         return True
 
+    def _remove_overlay(self, eid: str, sid: str) -> bool:
+        """This Mac: an ended session's `overlay/` goes (the next Start builds from requirements.txt); the
+        rest of its folder stays, as before. `_pp_kcli.remove_overlay` checks the target first."""
+        try:
+            return kcli.remove_overlay(str(kdir(self.home, eid, sid).parent), sid) == "removed"
+        except (ValueError, OSError) as e:
+            log.warning("notebook kernel %s: its overlay wasn't removed: %s", sid, e)
+            return False
+
+    def sweep_overlays(self) -> int:
+        """At boot: overlays left by ended sessions on this Mac (PaperPath closed before it could remove them)."""
+        with self.rt.db.read() as c:
+            rows = c.execute(
+                "SELECT id, experiment_id FROM notebook_sessions WHERE kind = 'local' AND status = 'ended'"
+            ).fetchall()
+        n = 0
+        for sid, eid in rows:
+            try:
+                if (kdir(self.home, eid, sid) / "overlay").exists() and self._remove_overlay(eid, sid):
+                    n += 1
+            except (ValueError, ex.ExperimentError, OSError):
+                continue
+        return n
+
     def sweep_later(self, runner_id: str | None = None) -> None:
         """In the background: `sweep_hosts` for one SSH runner (on attach) or all of them (at boot)."""
         key = f"sweep:{runner_id or '*'}"
@@ -1631,6 +1894,19 @@ class Kernels:
 
     def _publish(self, eid: str, notebook: str, kernel: dict[str, Any] | None) -> None:
         self.rt.bus.publish("notebook.kernel", experiment_id=eid, path=notebook, kernel=kernel)
+
+
+def _save_install(k: Path, gen: int, seq: int, lines: list[str]) -> None:
+    """The lines a notice install carried, kept here: only items for them are believed (also after a restart)."""
+    kcli.atomic_write(str(k / "pp-installs" / f"{int(gen)}-{int(seq)}.json"), json.dumps(lines).encode())
+
+
+def _load_install(k: Path, gen: int, seq: int) -> list[str]:
+    try:
+        v = json.loads((k / "pp-installs" / f"{int(gen)}-{int(seq)}.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [x for x in v if isinstance(x, str) and pkgs.is_req(x)] if isinstance(v, list) else []
 
 
 def _hashes(work: Path) -> dict[str, str]:

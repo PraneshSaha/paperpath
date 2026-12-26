@@ -103,7 +103,7 @@ CREATE TABLE notebook_sessions (
   last_activity_at TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT
-, stdin_index INTEGER);
+, stdin_index INTEGER, overlay_json TEXT);
 
 CREATE TABLE volume_attachments (
   id TEXT PRIMARY KEY,

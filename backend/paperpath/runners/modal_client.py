@@ -248,6 +248,11 @@ USES: dict[str, tuple[str, ...]] = {
 }
 
 
+# where Image.uv_pip_install puts uv in an image (modal `_image.py`, UV_ROOT): a session kernel installs
+# packages into itself with it (docs/phases/M9b.md §9b.13)
+IMAGE_UV = "/.uv/uv"
+
+
 class ModalClient:
     """The real adapter: one `modal.Client` from your token, passed to every call."""
 

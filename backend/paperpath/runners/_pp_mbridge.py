@@ -147,7 +147,7 @@ def apply(m: dict) -> None:
     global pulled, dirty
     kind = m.get("kind")
     if kind == "execute":
-        req = {k: m.get(k) for k in ("seq", "batch", "cell_id", "code")}
+        req = {k: m.get(k) for k in ("seq", "batch", "cell_id", "code", "pkgs")}
         gen = m.get("gen")
         try:
             gen, seq = kcli._int(gen, "gen"), kcli._int(req["seq"], "seq")

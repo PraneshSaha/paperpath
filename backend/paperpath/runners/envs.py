@@ -84,15 +84,19 @@ def uv_binary() -> str | None:
     return os.environ.get("PAPERPATH_UV") or shutil.which("uv")
 
 
-def _uv_env() -> dict[str, str]:
-    # uv needs the network and its cache; proxies and certificates pass through, nothing else
-    extra = {
+def uv_settings() -> dict[str, str]:
+    """This process's uv settings (UV_*, proxies, certificates): what reaches uv on top of a scrubbed env."""
+    return {
         k: v
         for k, v in os.environ.items()
         if k.startswith("UV_")
         or k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "XDG_CACHE_HOME")
     }
-    return scrubbed_env(None, extra)
+
+
+def _uv_env() -> dict[str, str]:
+    # uv needs the network and its cache; proxies and certificates pass through, nothing else
+    return scrubbed_env(None, uv_settings())
 
 
 class InstallError(RuntimeError):

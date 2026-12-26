@@ -13,8 +13,14 @@
 # Section N (§9b.11): name a notebook on create, rename from the workspace pane's menu and from the title
 # pencil (M9a §9.11), the history follows, another client's rename is followed, a live kernel blocks it.
 # Runs after J and W.
-# Section G (§9b.12): pip in a cell says what to do; the requirements-changed notice and Stop and start.
-# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J G W N H P Q
+# Section G (§9b.12, §9b.13): pip that removes a package is refused in the cell; a changed line in
+# requirements.txt shows the notice with Stop and start only, and Stop and start reinstalls.
+# Section T (§9b.13): packages installed into the running kernel, from a cell and from the notice, with the
+# hand-built ppzq wheels only: its server must be started with UV_OFFLINE=1, a fresh UV_CACHE_DIR and
+# UV_FIND_LINKS=$WORK/wheels (T builds the wheels there first: start the server after `m9b.sh Tw`).
+# H, P and Q each install one package from a cell; their hosts' uv reads $WORK/wheels offline (the test
+# sshd's SetEnv; the server's environment for FakeModal).
+# Usage: m9b.sh <section>   run order: S F E M O X L K R I A D J G (Tw) T W N H P Q
 # The 1b sections need the server started with PAPERPATH_NB_IDLE_S=330 PAPERPATH_NB_LOST_S=8; H and P need it
 # started with PAPERPATH_SSH_CONFIG=$WORK/sshd/ssh_config (the file is made by H/P); P also with
 # PAPERPATH_RUNPOD_API=http://127.0.0.1:7992/v2 PAPERPATH_RUNPOD_REMOTE_DIR=$WORK/pods/{pod}; Q with
@@ -46,6 +52,10 @@ apiSh() {  # apiSh METHOD PATH [json]
   local t=$(tokcurl)
   if [ $# -ge 3 ]; then curl -s -X $1 -H "x-paperpath-token: $t" -H 'content-type: application/json' -d "$3" $BASE/api$2
   else curl -s -X $1 -H "x-paperpath-token: $t" $BASE/api$2; fi
+}
+runCell() {  # runCell <index>: select the cell, then press its Run button (two steps, as a person would)
+  js "sel($1); return 'ok';" >/dev/null; sleep 0.6
+  js "cellEl($1).querySelector('[aria-label=\"Run cell\"]').click(); return 'ok';" >/dev/null
 }
 EXP() { sqlite3 "$DB" "select id from experiments order by created_at limit 1"; }
 nbjson() {  # nbjson FILE 'python expression over nb'
@@ -266,26 +276,26 @@ J)  # Stop, and the journal keeps one entry per session
   shot J-journal-1280
   ;;
 
-G)  # §9b.12: pip in a cell says what to do; a changed requirements.txt says "stop and start", and Stop and
-    # start goes back through the install step. Runs after J (no kernel), on its own notebook.
+G)  # §9b.12/§9b.13: pip that removes a package is refused; a changed line in requirements.txt says "stop and
+    # start", and Stop and start goes back through the install step. Runs after J (no kernel), on its own notebook.
   E=$(EXP)
   apiSh POST /experiments/$E/notebooks '{"name":"pipcheck"}' >/dev/null
   C0=$(apiSh GET "/experiments/$E/notebook?path=pipcheck.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
-  apiSh PATCH "/experiments/$E/notebook?path=pipcheck.ipynb" "{\"ops\":[{\"op\":\"set_source\",\"id\":\"$C0\",\"source\":\"!pip3 install opencv-python\"}]}" >/dev/null
+  apiSh PATCH "/experiments/$E/notebook?path=pipcheck.ipynb" "{\"ops\":[{\"op\":\"set_source\",\"id\":\"$C0\",\"source\":\"!pip3 uninstall -y numpy\"}]}" >/dev/null
   go "/journal/$E/files?path=pipcheck.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1.2
   check G1 "a kernel starts on this Mac (the env from K is installed)" '
     const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;}); b?.click();
     const ok=await waitFor(()=>kst()==="idle",60000); return [!!ok, kst()];'
   js 'cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
-  check G2 "!pip3 install says to add it to requirements.txt and stop and start the kernel; nothing is installed" '
-    await waitFor(()=>/requirements\.txt/.test(outTxt(0)),30000); const t=outTxt(0);
-    return [/requirements\.txt/.test(t) && /stop/i.test(t) && !/Collecting|Successfully installed|already satisfied/.test(t) && kst()==="idle", t.slice(0,140)];'
+  check G2 "!pip3 uninstall is refused in the cell (a fresh kernel is needed); nothing changes" '
+    const r=await waitFor(()=>cellEl(0).querySelector("[data-testid=nb-pip]"),30000); const t=outTxt(0);
+    return [r?.dataset.state==="refused" && r?.dataset.tone==="warn" && /fresh kernel/.test(t) && /Stop and start/.test(t) && !/Uninstalled|Successfully/.test(t) && kst()==="idle", (r?.dataset.state||"none")+" · "+t.slice(0,140)];'
   check G3 "no notice while requirements.txt is unchanged" 'return [!q("[data-testid=nb-reqs-changed]"), "none"];'
   apiSh PUT /experiments/$E/file '{"path":"requirements.txt","text":"numpy>=1\n"}' >/dev/null
-  check G4 "saving requirements.txt shows the notice with Stop and start" '
+  check G4 "saving a changed line into requirements.txt shows the warn notice: a fresh kernel, Stop and start only" '
     const n=await waitFor(()=>q("[data-testid=nb-reqs-changed]"),15000); const t=norm(n?.innerText);
-    return [!!n && /requirements\.txt changed since this kernel started/.test(t) && !!q("[data-testid=nb-stop-start]"), t.slice(0,120)];'
+    return [n?.dataset.state==="fresh" && /changes numpy>=1/.test(t) && /fresh kernel/.test(t) && !!q("[data-testid=nb-stop-start]") && !q("[data-testid=nb-install]"), (n?.dataset.state||"none")+" · "+t.slice(0,120)];'
   shot G-notice-1280
   click '[data-testid=nb-stop-start]'
   check G5 "Stop and start stops the kernel and opens Start on this Mac, with the new env to install first (Start disabled)" '
@@ -304,10 +314,136 @@ G)  # §9b.12: pip in a cell says what to do; a changed requirements.txt says "s
   check G8 "stopped again (N and W start from no kernel)" 'await waitFor(()=>kst()==="none",20000); return [kst()==="none", kst()];'
   ;;
 
+Tw)  # T's setup, before its server starts: the hand-built wheels (names that can't exist on PyPI)
+  : ${WORK:?}
+  (cd $ROOT && uv run python -m tests.backend.fixtures.ppzq_wheels $WORK/wheels) >/dev/null
+  shcheck T0 "setup: the ppzq wheels are built in the scratch folder" $(ls $WORK/wheels/ppzq_dep-1.0-py3-none-any.whl >/dev/null 2>&1 && echo 1 || echo 0) "$(ls $WORK/wheels | wc -l | tr -d ' ') wheels"
+  ;;
+
+T)  # §9b.13: install into the running kernel (the mock's tabs), offline from $WORK/wheels. Runs after G (no kernel).
+  : ${WORK:?}
+  E=$(EXP)
+  REQ0=$(cat $HOMEDIR/experiments/$E/requirements.txt)
+  apiSh POST /experiments/$E/notebooks '{"name":"live"}' >/dev/null
+  C0=$(apiSh GET "/experiments/$E/notebook?path=live.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
+  OPS=$(C0=$C0 python3 -c '
+import json,os
+c0=os.environ["C0"]
+src=["import ppzq_dep, os\nprint(\"dep\", ppzq_dep.OK)", "%pip install ppzq-base==1.0", "import ppzq_base\nprint(\"base\", ppzq_base.__version__)", "!ppzq-tool", "%pip install ppzq-dpe", "%pip install ppzq-reg"]
+ops=[{"op":"set_source","id":c0,"source":"%pip install ppzq-dep"}]; prev=c0
+for i,t in enumerate(src):
+    ops.append({"op":"insert","after":prev,"type":"code","id":"t%d"%(i+1),"source":t}); prev="t%d"%(i+1)
+print(json.dumps({"ops":ops}))')
+  apiSh PATCH "/experiments/$E/notebook?path=live.ipynb" "$OPS" >/dev/null
+  go "/journal/$E/files?path=live.ipynb"; sleep 2.5
+  click '[data-testid=nb-pick]'; sleep 1.2
+  check T1 "a kernel starts on this Mac (the env from G is installed)" '
+    const b=await waitFor(()=>{const x=q("[data-testid=nb-start]"); return x&&!x.disabled?x:null;}); b?.click();
+    const ok=await waitFor(()=>kst()==="idle",60000); return [!!ok, kst()];'
+  GEN0=$(sqlite3 "$DB" "select gen from notebook_sessions where notebook='live.ipynb' order by started_at desc limit 1")
+  runCell 0
+  waitJs 20 'qa(".nb-cell")[0]?.querySelector("[data-testid=nb-pip]")' && js 'window.__ppSpun=!!qa(".nb-cell")[0].querySelector("[data-testid=nb-pip]"); return "ok";' >/dev/null
+  waitJs 120 'qa(".nb-cell")[0]?.querySelector("[data-testid=nb-pip][data-state=installed]")'
+  check T2 "%pip install ppzq-dep: a spinner while it runs, then ready in this kernel and added to requirements.txt" '
+    const spun=window.__ppSpun; const r=cellEl(0).querySelector("[data-testid=nb-pip][data-state=installed]"); const t=outTxt(0);
+    return [!!spun && !!r && r.dataset.tone==="good" && /ppzq-dep 1\.0/.test(t) && /ready in this kernel/.test(t) && /added to requirements\.txt/.test(t), t.slice(0,160)];'
+  shot T-installed-1280
+  runCell 1
+  waitJs 30 '/dep True/.test(norm(qa(".nb-cell")[1]?.querySelector("[data-testid=nb-outputs]")?.innerText||""))'
+  GEN1=$(sqlite3 "$DB" "select gen from notebook_sessions where notebook='live.ipynb' order by started_at desc limit 1")
+  check T2b "the next cell imports it, in the same kernel (no restart)" "
+    return [/dep True/.test(outTxt(1)) && '$GEN0'==='$GEN1' && kst()==='idle', outTxt(1)+' · gen $GEN0→$GEN1'];"
+  shcheck T2c "requirements.txt has the line" $(grep -qx 'ppzq-dep' $HOMEDIR/experiments/$E/requirements.txt && echo 1 || echo 0) "$(tr '\n' ' ' < $HOMEDIR/experiments/$E/requirements.txt)"
+  check T4 "no notice: what the kernel has matches requirements.txt" 'await sleep(800); return [!q("[data-testid=nb-reqs-changed]"), "notice "+!!q("[data-testid=nb-reqs-changed]")];'
+  # the Files editor, open on requirements.txt while a live install adds a line
+  go "/journal/$E/files?path=requirements.txt"; sleep 2.5
+  check T3 "the Files editor shows the installed line" '
+    await waitFor(()=>ed() && /ppzq-dep/.test(ed().getValue()),10000); return [/ppzq-dep/.test(ed()?.getValue()||""), norm(ed()?.getValue()||"")];'
+  apiSh POST "/experiments/$E/notebook/run?path=live.ipynb" '{"cells":["t6"]}' >/dev/null
+  waitJs 120 '/ppzq-reg/.test(window.__ppEditor?.getValue()||"")'
+  check T3b "an install while the editor is open: the line appears there without a reload" '
+    await waitFor(()=>/ppzq-reg/.test(ed()?.getValue()||""),5000); return [/ppzq-reg/.test(ed()?.getValue()||""), norm(ed()?.getValue()||"")];'
+  js 'const e=ed(); e.focus(); const m=e.getModel(); e.setPosition({lineNumber:m.getLineCount(),column:m.getLineMaxColumn(m.getLineCount())}); e.trigger("keyboard","type",{text:"\n# kept"}); return "ok";' >/dev/null
+  sleep 2.5
+  shcheck T3c "a keystroke after it saves both: the installed lines and what was typed" $(grep -qx 'ppzq-reg' $HOMEDIR/experiments/$E/requirements.txt && grep -qx '# kept' $HOMEDIR/experiments/$E/requirements.txt && grep -qx 'ppzq-dep' $HOMEDIR/experiments/$E/requirements.txt && echo 1 || echo 0) "$(tr '\n' ' ' < $HOMEDIR/experiments/$E/requirements.txt)"
+  # the notice: a new line saved into requirements.txt, installed from the notice
+  go "/journal/$E/files?path=live.ipynb"; sleep 2.5
+  apiSh PUT /experiments/$E/file "{\"path\":\"requirements.txt\",\"text\":$(python3 -c 'import json,sys; t=open(sys.argv[1]).read(); print(json.dumps(t+("" if t.endswith("\n") else "\n")+"ppzq-tool\n"))' $HOMEDIR/experiments/$E/requirements.txt)}" >/dev/null
+  check T5 "saving ppzq-tool into requirements.txt: the notice offers Install into this kernel and Stop and start" '
+    const n=await waitFor(()=>q("[data-testid=nb-reqs-changed][data-state=new]"),15000); const t=norm(n?.innerText);
+    return [!!n && /1 new package/.test(t) && /ppzq-tool/.test(t) && !!q("[data-testid=nb-install]") && !!q("[data-testid=nb-stop-start]"), t.slice(0,140)];'
+  shot T-notice-1280
+  BUSY=$(js 'q("[data-testid=nb-install]").click();
+    return await waitFor(()=>{const n=q("[data-testid=nb-reqs-changed]"); const s=n?.dataset.state; if(s==="installing"||s==="waiting"){const bs=[...n.querySelectorAll("button")]; return s==="waiting" || (bs.length===1 && bs[0].disabled) ? s : null;} return s==="installed"?"fast":null;},15000) || "none";')
+  waitJs 120 'q("[data-testid=nb-reqs-changed][data-state=installed]")'
+  check T5b "Install: while it runs only the disabled Install button, then the good callout" "
+    const done=q('[data-testid=nb-reqs-changed][data-state=installed]');
+    return ['$BUSY'!=='none' && !!done && /ppzq-tool/.test(norm(done?.innerText)), '$BUSY · '+norm(done?.innerText).slice(0,100)];"
+  shot T-notice-done-1280
+  click '[data-testid=nb-reqs-dismiss]'
+  check T5c "Dismiss clears it, and no cell gained an output from the notice" '
+    await sleep(500); return [!q("[data-testid=nb-reqs-changed]") && outTxt(4)==="", "notice "+!!q("[data-testid=nb-reqs-changed]")];'
+  runCell 4
+  waitJs 30 '/ppzq-tool ran/.test(norm(qa(".nb-cell")[4]?.querySelector("[data-testid=nb-outputs]")?.innerText||""))'
+  check T5d "!ppzq-tool runs (its console script is on the kernel PATH)" '
+    await waitFor(()=>/ppzq-tool ran/.test(outTxt(4)),3000); return [/ppzq-tool ran/.test(outTxt(4)), outTxt(4)];'
+  # already loaded: a cell imports ppzq_base (2.0, from ppzq-dep), then installs 1.0
+  runCell 3
+  waitJs 30 '/base 2\.0/.test(norm(qa(".nb-cell")[3]?.querySelector("[data-testid=nb-outputs]")?.innerText||""))'
+  runCell 2
+  waitJs 120 'qa(".nb-cell")[2]?.querySelector("[data-testid=nb-pip]:not([data-state=running])")'
+  check T6 "ppzq_base is already loaded: %pip install ppzq-base==1.0 says restart to use it, with Restart" '
+    const r=cellEl(2).querySelector("[data-testid=nb-pip][data-state=restart]"); const t=outTxt(2);
+    return [!!r && r.dataset.tone==="warn" && /already loaded/.test(t) && !!cellEl(2).querySelector("[data-testid=nb-pip-restart]"), t.slice(0,160)];'
+  shot T-restart-1280
+  shcheck T6b "requirements.txt has the pinned line" $(grep -qx 'ppzq-base==1.0' $HOMEDIR/experiments/$E/requirements.txt && echo 1 || echo 0) "$(tr '\n' ' ' < $HOMEDIR/experiments/$E/requirements.txt)"
+  js 'cellEl(2).querySelector("[data-testid=nb-pip-restart]").click(); return "ok";' >/dev/null
+  waitJs 60 'q("[data-testid=nb-pip][data-state=restarted]") && q("[data-testid=kernel]")?.dataset.status==="idle"'
+  runCell 3
+  waitJs 30 '/base 1\.0/.test(norm(qa(".nb-cell")[3]?.querySelector("[data-testid=nb-outputs]")?.innerText||""))'
+  check T6c "Restart: the card says 1.0 is in use, and importing gives 1.0" '
+    await waitFor(()=>/base 1\.0/.test(outTxt(3)),3000); const r=cellEl(2).querySelector("[data-testid=nb-pip]");
+    return [r?.dataset.state==="restarted" && r?.dataset.tone==="good" && /ppzq-base 1\.0 is in use/.test(outTxt(2)) && /base 1\.0/.test(outTxt(3)) && !q("[data-testid=nb-pip-restart]"), outTxt(2).slice(0,80)+" · "+outTxt(3)];'
+  # a misspelt name
+  BEFORE=$(shasum $HOMEDIR/experiments/$E/requirements.txt | cut -c1-12)
+  runCell 5
+  waitJs 120 'qa(".nb-cell")[5]?.querySelector("[data-testid=nb-pip]:not([data-state=running])")'
+  check T8 "a misspelt name: failed, nothing installed" '
+    const r=cellEl(5).querySelector("[data-testid=nb-pip][data-state=failed]"); const t=outTxt(5);
+    return [!!r && r.dataset.tone==="bad" && /ppzq-dpe/.test(t), t.slice(0,180)];'
+  shcheck T8b "requirements.txt is unchanged by the failed install" $([ "$(shasum $HOMEDIR/experiments/$E/requirements.txt | cut -c1-12)" = "$BEFORE" ] && echo 1 || echo 0) "$BEFORE"
+  shot T-failed-1280
+  # a removed line needs a fresh kernel
+  apiSh PUT /experiments/$E/file "{\"path\":\"requirements.txt\",\"text\":$(python3 -c 'import json,sys; print(json.dumps("".join(l for l in open(sys.argv[1]) if not l.startswith("numpy"))))' $HOMEDIR/experiments/$E/requirements.txt)}" >/dev/null
+  check T7 "deleting the kernel's numpy line from requirements.txt: the warn notice, Stop and start only" '
+    const n=await waitFor(()=>q("[data-testid=nb-reqs-changed][data-state=fresh]"),15000); const t=norm(n?.innerText);
+    return [!!n && /no longer lists numpy/.test(t) && !!q("[data-testid=nb-stop-start]") && !q("[data-testid=nb-install]"), t.slice(0,140)];'
+  shot T-fresh-1280
+  $AB set viewport 390 900 >/dev/null 2>&1; sleep 1
+  check T10 "390 px: the notice and the install cards fit, no horizontal page scroll" '
+    const n=q("[data-testid=nb-reqs-changed]")?.getBoundingClientRect(); const c=qa("[data-testid=nb-pip]").map(x=>x.getBoundingClientRect().right);
+    return [document.documentElement.scrollWidth<=window.innerWidth+1 && !!n && n.right<=window.innerWidth+1 && c.every(r=>r<=window.innerWidth+1), document.documentElement.scrollWidth+" vs "+window.innerWidth];'
+  shot T-fresh-390
+  js 'cellEl(2).scrollIntoView(); return "ok";' >/dev/null; sleep 0.5; shot T-cards-390
+  $AB set viewport 1280 900 >/dev/null 2>&1; sleep 0.5
+  SID=$(sqlite3 "$DB" "select id from notebook_sessions where notebook='live.ipynb' order by started_at desc limit 1")
+  KD=$HOMEDIR/experiments/$E/.paperpath/kernels/$SID
+  shcheck T9a "the overlay is in the kernel's folder while it runs" $([ -d $KD/overlay/ppzq_dep ] && echo 1 || echo 0) "$SID"
+  click '[data-testid=nb-stop]'
+  check T9 "Stop ends the kernel" 'await waitFor(()=>kst()==="none",30000); return [kst()==="none", kst()];'
+  sleep 2
+  shcheck T9b "and its overlay is gone" $([ -n "$SID" ] && [ ! -e $KD/overlay ] && echo 1 || echo 0) "$KD"
+  shcheck T11 "no page errors during the run" $([ "$(page_errors)" -eq 0 ] && echo 1 || echo 0) "errors=$(page_errors)"
+  # later sections start kernels from the env G installed: requirements.txt goes back to G's
+  apiSh PUT /experiments/$E/file "{\"path\":\"requirements.txt\",\"text\":$(printf '%s\n' "$REQ0" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')}" >/dev/null
+  ;;
+
 H)  # M9b-2b: a kernel on an SSH host; the runner's remote folder is under $WORK, never ~/.paperpath-remote
   : ${WORK:?}
   E=$(EXP)
-  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd) >/dev/null
+  (cd $ROOT && uv run python -m tests.backend.fixtures.ppzq_wheels $WORK/wheels) >/dev/null
+  UVW=(UV_OFFLINE=1 UV_FIND_LINKS=$WORK/wheels)  # the host's uv: the ppzq wheels, offline (§9b.13)
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd $UVW) >/dev/null
   BOX=$(apiSh POST /runners/ssh "{\"host\":\"pp-test\",\"name\":\"Box\",\"remote_dir\":\"$WORK/remote\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
   shcheck H0 "setup: the test sshd and an SSH runner Box with its folder in the scratch dir" $([ -n "$BOX" ] && [ -f $WORK/sshd/port ] && echo 1 || echo 0) "runner=$BOX port=$(cat $WORK/sshd/port 2>/dev/null)"
   apiSh PUT /experiments/$E/file '{"path":"helper.py","text":"X = 1\n"}' >/dev/null
@@ -317,7 +453,8 @@ H)  # M9b-2b: a kernel on an SSH host; the runner's remote folder is under $WORK
 import json,os
 c0=os.environ["C0"]
 print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, helper\nimportlib.reload(helper)\nprint(\"helper\", helper.X)"},
- {"op":"insert","after":c0,"type":"code","id":"h1","source":"import pathlib\npathlib.Path(\"outputs/plot.txt\").write_text(\"ok\")\nprint(\"wrote outputs/plot.txt\")"}]}))')
+ {"op":"insert","after":c0,"type":"code","id":"h1","source":"import pathlib\npathlib.Path(\"outputs/plot.txt\").write_text(\"ok\")\nprint(\"wrote outputs/plot.txt\")"},
+ {"op":"insert","after":"h1","type":"code","id":"h2","source":"%pip install --no-save ppzq-dep"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=remote.ipynb" "$OPS" >/dev/null
   go "/journal/$E/files?path=remote.ipynb"; sleep 2.5
   click '[data-testid=nb-pick]'; sleep 1
@@ -351,6 +488,11 @@ print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, 
   check H6 "a cell writes outputs/plot.txt on the host; Pull outputs brings it back and says so" '
     const t=await waitFor(()=>/Pulled outputs/.test(toastTxt()) && toastTxt(),15000);
     return [/wrote/.test(outTxt(1)) && /plot\.txt/.test(t||""), outTxt(1)+" · "+(t||"no toast").slice(0,90)];'
+  runCell 2
+  waitJs 120 'qa(".nb-cell")[2]?.querySelector("[data-testid=nb-pip]:not([data-state=running])")'
+  check H6b "%pip install in a cell installs into the host's kernel (§9b.13)" '
+    const r=cellEl(2).querySelector("[data-testid=nb-pip]:not([data-state=running])"); const t=outTxt(2);
+    return [r?.dataset.state==="installed" && /ppzq-dep 1\.0/.test(t) && /not saved/.test(t), (r?.dataset.state||"none")+" · "+t.slice(0,140)];'
   shcheck H7 "the pulled file is in the experiment's sessions/<id>/outputs/" $(ls $HOMEDIR/experiments/$E/sessions/nbs-*/outputs/plot.txt >/dev/null 2>&1 && echo 1 || echo 0) "$(ls $HOMEDIR/experiments/$E/sessions 2>/dev/null | head -1)"
   # the host goes away (sshd down and the shared connection closed, as a dropped network would)
   (cd $ROOT && uv run python -m tests.backend.fixtures.sshd stop $WORK/sshd)
@@ -359,7 +501,7 @@ print(json.dumps({"ops":[{"op":"set_source","id":c0,"source":"import importlib, 
   check H8 "the host stops answering: Can't reach the kernel, with the band saying it may still be running" '
     const b=q("[data-testid=nb-unreachable]"); return [kst()==="unreachable" && /Can.t reach Box/.test(norm(b?.innerText)) && /may still be running/.test(norm(b?.innerText)) && /Can.t reach the kernel/.test(txt("[data-testid=kernel]")) && q("[data-testid=nb-push]")?.disabled, kst()+" · "+norm(b?.innerText).slice(0,100)];'
   shot H-unreachable-1280
-  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd $(cat $WORK/sshd/port)) >/dev/null
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd $(cat $WORK/sshd/port) $UVW) >/dev/null
   waitJs 60 'q("[data-testid=kernel]")?.dataset.status==="idle"'
   check H9 "the host answers again: the kernel is Idle and the band goes" '
     return [kst()==="idle" && !q("[data-testid=nb-unreachable]") && /helper 2/.test(outTxt(0)), kst()];'
@@ -388,7 +530,8 @@ P)  # M9b-2c: a kernel on RunPod (the fakes); nothing here talks to RunPod
   : ${WORK:?}
   E=$(EXP)
   mkdir -p $WORK/pods
-  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd) >/dev/null
+  (cd $ROOT && uv run python -m tests.backend.fixtures.ppzq_wheels $WORK/wheels) >/dev/null
+  (cd $ROOT && uv run python -m tests.backend.fixtures.sshd start $WORK/sshd UV_OFFLINE=1 UV_FIND_LINKS=$WORK/wheels) >/dev/null
   (cd $ROOT && PAPERPATH_DEV=1 nohup uv run paperpath dev fake-runpod $WORK/sshd $WORK/pods --port 7992 >> $WORK/fake.log 2>&1 & echo $! > $WORK/fake.pid)
   for i in $(seq 1 30); do curl -s http://127.0.0.1:7992/__calls >/dev/null && break; sleep 0.5; done
   apiSh PUT /runners/runpod '{"api_key":"rp_fake_test_key","budget":2,"monthly_cap":20}' >/dev/null
@@ -396,7 +539,8 @@ P)  # M9b-2c: a kernel on RunPod (the fakes); nothing here talks to RunPod
   C0=$(apiSh GET "/experiments/$E/notebook?path=pod.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
   OPS=$(C0=$C0 python3 -c '
 import json,os
-print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/pod.txt\").write_text(\"ok\")\nprint(\"on the pod\", 6*7)"}]}))')
+print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/pod.txt\").write_text(\"ok\")\nprint(\"on the pod\", 6*7)"},
+ {"op":"insert","after":os.environ["C0"],"type":"code","id":"p1","source":"%pip install --no-save ppzq-dep"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=pod.ipynb" "$OPS" >/dev/null
   shcheck P0 "setup: the test sshd, the fake RunPod on 7992 and its key saved" $(curl -s http://127.0.0.1:7992/__calls >/dev/null && [ -f $WORK/sshd/port ] && echo 1 || echo 0) "port=$(cat $WORK/sshd/port 2>/dev/null)"
   go "/journal/$E/files?path=pod.ipynb"; sleep 2.5
@@ -422,6 +566,11 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
   js 'sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
   check P5 "a cell runs on the pod" '
     await waitFor(()=>/on the pod 42/.test(outTxt(0)),40000); return [/on the pod 42/.test(outTxt(0)), outTxt(0)];'
+  runCell 1
+  waitJs 120 'qa(".nb-cell")[1]?.querySelector("[data-testid=nb-pip]:not([data-state=running])")'
+  check P5b "%pip install in a cell installs into the pod's kernel (§9b.13)" '
+    const r=cellEl(1).querySelector("[data-testid=nb-pip]:not([data-state=running])"); const t=outTxt(1);
+    return [r?.dataset.state==="installed" && /ppzq-dep 1\.0/.test(t), (r?.dataset.state||"none")+" · "+t.slice(0,140)];'
   go /runs; sleep 2.5
   check P6 "Runs lists the live session as a notebook on RunPod · RTX A4000, running, with Stop" '
     const r=await waitFor(()=>qa("[data-testid=run-row]").find(x=>/pod\.ipynb/.test(x.innerText)),15000); const t=norm(r?.innerText);
@@ -468,7 +617,8 @@ Q)  # M9b-3: a kernel on Modal (FakeModal); nothing here talks to Modal
   C0=$(apiSh GET "/experiments/$E/notebook?path=sandbox.ipynb" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cells"][0]["id"])')
   OPS=$(C0=$C0 python3 -c '
 import json,os
-print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/sb.txt\").write_text(\"ok\")\nprint(\"in the sandbox\", 6*7)"}]}))')
+print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"import pathlib\npathlib.Path(\"outputs/sb.txt\").write_text(\"ok\")\nprint(\"in the sandbox\", 6*7)"},
+ {"op":"insert","after":os.environ["C0"],"type":"code","id":"q1","source":"%pip install --no-save ppzq-dep"}]}))')
   apiSh PATCH "/experiments/$E/notebook?path=sandbox.ipynb" "$OPS" >/dev/null
   shcheck Q0 "setup: the fake Modal token saved" $(apiSh GET /runners | python3 -c 'import json,sys; print(1 if json.load(sys.stdin)["modal"]["has_token"] else 0)') ""
   go "/journal/$E/files?path=sandbox.ipynb"; sleep 2.5
@@ -491,6 +641,11 @@ print(json.dumps({"ops":[{"op":"set_source","id":os.environ["C0"],"source":"impo
   js 'sel(0); cellEl(0).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
   check Q4 "a cell runs in the sandbox" '
     await waitFor(()=>/in the sandbox 42/.test(outTxt(0)),60000); return [/in the sandbox 42/.test(outTxt(0)), outTxt(0)];'
+  runCell 1
+  waitJs 180 'qa(".nb-cell")[1]?.querySelector("[data-testid=nb-pip]:not([data-state=running])")'
+  check Q4b "%pip install in a cell installs into the sandbox's kernel, over Modal's stdin (§9b.13)" '
+    const r=cellEl(1).querySelector("[data-testid=nb-pip]:not([data-state=running])"); const t=outTxt(1);
+    return [r?.dataset.state==="installed" && /ppzq-dep 1\.0/.test(t), (r?.dataset.state||"none")+" · "+t.slice(0,140)];'
   click '[data-testid=nb-pull]'
   check Q5 "Pull outputs brings outputs/sb.txt home" '
     const t=await waitFor(()=>/Pulled outputs\/: sb\.txt/.test(toastTxt()) && toastTxt(),90000); return [!!t, t||toastTxt()];'

@@ -658,6 +658,8 @@ The user ran `!pip3 install opencv-python` in a notebook: the kernel env (uv, no
   `test_reqs_changed.py`, `test_kernels_api.py` (the flag, restart keeps it, stop then start hits the
   install gate, the event), `test_security.py` (a separate build served), `ReqsChanged.test.tsx`; m9b
   section G (G1–G8).
+- Superseded by §9b.13 (2026-12-26): the refusal and `reqs_changed` were replaced outright by live installs
+  and `reqs_delta`.
 
 ## 9b.13 Install packages into a running kernel (2026-12-26)
 The user: "We need a way to install packages without having to always stop and start my notebook - that's
@@ -1041,6 +1043,58 @@ pip in a cell, Already loaded, Edited requirements.txt, Removed a line, Install 
 - Making the shared envs read-only on disk.
 - Runs (`impl_runs`) using an overlay: they build from requirements.txt, which already has the line.
 - `%conda`.
+
+**Status (2026-12-26): built.** As planned (§9b.13 and its review log), with these deviations:
+- **Resolution.** The plan pinned every installed dist as a requirement. uv then needs every one of them
+  findable, which fails offline with the project venv's ~200 dists. Instead, the requested lines and the
+  installed dependents of the requested names go in as pinned requirements. Every other installed dist is a
+  constraint (`-c`), which uv only consults when the package enters the graph. The installed versions of
+  the requested names are written as preferences into the `-o` file, so a bare `ppzq-base` stays
+  "already". `-U` adds `--upgrade-package`. The result is the same: nothing that isn't asked for moves, and
+  a clash fails with the sentence. Checked offline with uv 0.11.10.
+- **Line equality.** Lines are compared with `_pp_pkgs.same()` (canonical name plus the normalised rest), so
+  `Pillow` vs `pillow` and `ruamel_yaml` vs `ruamel.yaml` are no change. This applies in
+  `add_requirements` and `reqs_delta`.
+- **The cell's output.** A cell's install first emits a "running" pip output `{v:1, state:"running", reqs}`
+  (the spinner), then the result. Only the last pip output of a cell is kept. Cells carry `gen` in the view,
+  so "Kernel restarted · X v is in use" shows once `kernel.gen > cell.gen`.
+- **Notice installs after a restart.** The lines a notice install carried are saved in
+  `<kdir>/pp-installs/<gen>-<seq>.json`, so a server restart can still check that install's result. This is
+  in addition to the memory-only `installs`.
+- **The open editor.** With nothing unsaved, an open requirements.txt reloads on `experiment.requirements`.
+  With an edit pending, the added lines are appended to it and it's saved.
+- **UI.**
+  - While waiting behind a running cell, the notice's button reads **Cancel install**; pressing it withdraws
+    the install.
+  - The info tone stays the design system's grey rather than the mock's accent-weak.
+  - `Callout` gains `good`.
+- **Test plumbing.**
+  - FakeModal passes the server's allowed uv settings (`uv_env_from`) to the sandbox.
+  - The test sshd takes `SetEnv` pairs (`sshd.py start <dir> [port] [K=V …]`).
+  - The fixture CLI builds the wheels (`python -m tests.backend.fixtures.ppzq_wheels <dir>`).
+- **m9b scenario.**
+  - G2 checks `!pip3 uninstall` being refused in the cell, and G4 checks the "fresh" (warn) notice.
+  - T6 installs `ppzq-base==1.0` over the loaded 2.0 (`ppzq-dep` brought 2.0, so `==2.0` would be
+    "already").
+  - T3 also checks a line arriving while the editor is open.
+  - H, P and Q use `%pip install --no-save ppzq-dep`, so requirements.txt stays as later steps expect.
+  - Section T has a setup step `Tw` that builds the wheels before T's server starts.
+
+Tests:
+- Backend: 1517 passed (full suite), perf 57 passed. ruff and mypy are clean.
+- New or changed backend tests: `test_pp_pkgs.py` (19), `test_kernel_supervisor.py` (every pip spelling
+  under zsh, notice install and withdraw, shims), `test_kcli_remove.py` (`remove_overlay`),
+  `test_reqs_delta.py` (renamed from `test_reqs_changed.py`), and `test_kernels_api.py`,
+  `test_kernels_ssh.py` and `test_kernels_modal.py` (one install each, offline from the ppzq wheels).
+- vitest: 201 passed, including the new `PipResult.test.tsx`, the rewritten `ReqsChanged.test.tsx` and the
+  `experiment.requirements` cases in `FileView.test.tsx`.
+- Headed scenario runs:
+  - m9b 132/132, all sections: S F E M O X L K R I A D J G Tw T W N H P Q. T's server ran with
+    `UV_OFFLINE=1`, a fresh cache and the wheels only. H, P and Q ran with uv offline at the wheel folder.
+  - m9a 60/60 and m9c 65/65 (the workspace editor changed).
+
+Live check left to the user: one `%pip install` in a real Modal session (it confirms `/.uv/uv` is in the
+session image and the sandbox reaches PyPI).
 
 **Review log** (§R… Fable, 2026-12-26, §9b.13, read-only against the code and uv 0.11.10; 15 findings, all
 taken)

@@ -12,15 +12,45 @@ export type Output =
   | { k: "html"; srcdoc: string }
   | { k: "markdown"; text: string; cut: boolean }
   | { k: "text"; text: string; cut: boolean }
-  | { k: "note"; text: string };
+  | { k: "note"; text: string }
+  /** a live install (§9b.13): while it runs, what it installs; then one line per package */
+  | { k: "pip"; running: true; reqs: string[] }
+  | { k: "pip"; running: false; save: boolean; items: PipItem[] };
+export type PipStatus = "installed" | "restart" | "stop_start" | "already" | "failed" | "refused";
+export interface PipItem {
+  req: string;
+  name: string;
+  status: PipStatus;
+  version: string | null;
+  /** the version already imported (a `restart`) */
+  loaded: string | null;
+  message: string;
+}
+/** how requirements.txt differs from what the live kernel has (§9b.13); installable: the additions that can go in live */
+export interface ReqsDelta {
+  add: string[];
+  change: string[];
+  remove: string[];
+  installable: string[];
+}
+/** the notice's install into the running kernel */
+export interface InstallView {
+  state: "waiting" | "installing" | "done";
+  /** uv's last line while it runs */
+  line: string;
+  result: { running: false; save: boolean; items: PipItem[] } | null;
+  seq: number;
+  pkgs: string[];
+}
 export interface Cell {
   id: string;
   type: CellType;
   source: string;
   execution_count?: number | null;
   outputs?: Output[];
-  /** the kernel session that produced the outputs */
+  /** the kernel session that produced the outputs, and its generation (a Restart starts the next one) */
   session?: string | null;
+  gen?: number | null;
 }
 /** unreachable: a host that hasn't answered for 20 s (the kernel may be fine); failed: it never started */
 export type KernelStatus = "starting" | "idle" | "busy" | "lost" | "unreachable" | "failed";
@@ -30,7 +60,7 @@ export interface KernelView {
   /** "This Mac", the SSH runner's name, or "RunPod" */
   runner: string;
   runner_id: string;
-  kind: "local" | "ssh" | "runpod";
+  kind: "local" | "ssh" | "runpod" | "modal";
   /** a paid machine (M9b-2c): billed while it's on; the page counts the cost so far from the rate */
   paid?: boolean;
   machine?: string | null;
@@ -55,8 +85,9 @@ export interface KernelView {
   started_at?: string;
   end_reason?: string;
   ended_at?: string;
-  /** a live kernel whose env no longer matches requirements.txt: Restart keeps the old env (§9b.12) */
-  reqs_changed?: boolean;
+  /** a live kernel: what requirements.txt has that it doesn't (or no longer has), and the notice's install (§9b.13) */
+  reqs?: ReqsDelta | null;
+  install?: InstallView | null;
 }
 export type CellMark = "queued" | "running" | "aborted" | "stale";
 export interface NotebookView {
@@ -96,6 +127,8 @@ export const notebooks = {
   /** these cells, in order (one batch when several), or every code cell when `cells` is omitted */
   run: (eid: string, path: string, cells?: string[]) => post<{ queued: number }>(`/experiments/${enc(eid)}/notebook/run${q(path)}`, cells ? { cells } : {}),
   kernel: (eid: string, path: string, op: KernelOp) => post<{ ok: boolean }>(`/experiments/${enc(eid)}/notebook/kernel/${op}${q(path)}`, {}),
+  /** requirements.txt's new lines into the running kernel; pressed again while it's still queued, it's withdrawn */
+  install: (eid: string, path: string) => post<{ queued?: string[]; withdrawn?: boolean }>(`/experiments/${enc(eid)}/notebook/kernel/install${q(path)}`, {}),
 };
 
 export const nbKey = (eid: string, path: string) => ["notebook", eid, path] as const;

@@ -8,7 +8,8 @@
   view says so (`external`), and operations still merge by cell id.
 - Outputs are untrusted. The view renders them into a small allowlist: text and errors (ANSI stripped,
   capped), PNG/JPEG/SVG images (base64 checked), HTML inside a CSP'd srcdoc (no scripts, no network
-  loads), Markdown (rendered by the app's Markdown, which never renders raw HTML). Anything else is a note.
+  loads), Markdown (rendered by the app's Markdown, which never renders raw HTML), and a live install's
+  result (§9b.13, shape-checked; only the last one in a cell is shown). Anything else is a note.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from typing import Any
 
 import nbformat as _nbformat
 
+from paperpath.runners import _pp_pkgs as pkgs
 from paperpath.services import experiments as ex
 
 nbformat: Any = _nbformat  # untyped library: one typed handle for this module
@@ -200,6 +202,8 @@ def _cell(c: Any) -> dict[str, Any]:
         out["outputs"] = render_outputs(c.get("outputs") or [])
         run = (c.get("metadata") or {}).get("paperpath") or {}
         out["session"] = run.get("session") if isinstance(run, dict) else None  # which kernel produced them
+        gen = run.get("gen") if isinstance(run, dict) else None
+        out["gen"] = gen if isinstance(gen, int) and not isinstance(gen, bool) else None  # and its generation
     return out
 
 
@@ -241,7 +245,38 @@ def wrap_html(html: str) -> str:
     )
 
 
+def _short(v: Any, n: int = 100) -> str | None:
+    return str(v)[:n] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
+
+
+def pip_output(data: Any) -> dict[str, Any] | None:
+    """A live install's output (`_pp_pkgs.MIME`, written by the kernel, so untrusted): its shape checked and
+    cut to size, or None. Running: {running, reqs}; done: {save, items: [{req, name, status, version, loaded,
+    message}]}."""
+    if not isinstance(data, dict) or data.get("v") != 1:
+        return None
+    if data.get("state") == "running":
+        reqs = data.get("reqs")
+        ok = [r for r in reqs if isinstance(r, str) and pkgs.is_req(r)] if isinstance(reqs, list) else []
+        return {"running": True, "reqs": ok[: pkgs.MAX_ITEMS]}
+    items = data.get("items")
+    if not isinstance(items, list):
+        return None
+    out = []
+    for it in items[: pkgs.MAX_ITEMS]:
+        if not isinstance(it, dict) or it.get("status") not in pkgs.STATUSES:
+            continue
+        out.append({"req": str(it.get("req") or "")[: pkgs.MAX_REQ], "name": str(it.get("name") or "")[:200],
+                    "status": it["status"], "version": _short(it.get("version")), "loaded": _short(it.get("loaded")),
+                    "message": str(it.get("message") or "")[:2000]})  # fmt: skip
+    return {"running": False, "save": data.get("save") is True, "items": out}
+
+
 def _bundle(data: dict[str, Any]) -> dict[str, Any]:
+    if pkgs.MIME in data:
+        pip = pip_output(data[pkgs.MIME])
+        if pip is not None:
+            return {"k": "pip", **pip}
     for mime in _IMAGES:
         if mime in data:
             v = _b64(data[mime], MAX_IMAGE)
@@ -272,7 +307,10 @@ def _bundle(data: dict[str, Any]) -> dict[str, Any]:
 def render_outputs(outputs: list[Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     total = 0
-    for o in outputs:
+    last_pip = max((i for i, o in enumerate(outputs) if _is_pip(o)), default=-1)
+    for i, o in enumerate(outputs):
+        if _is_pip(o) and i != last_pip:  # the "installing" output gives way to the result
+            continue
         t = o.get("output_type")
         if t == "stream":
             text, cut = _cap(_text(o.get("text")))
@@ -304,6 +342,19 @@ def render_outputs(outputs: list[Any]) -> list[dict[str, Any]]:
         total += size
         out.append(r)
     return out
+
+
+def _is_pip(o: Any) -> bool:
+    data = o.get("data") if isinstance(o, dict) else None
+    return o.get("output_type") == "display_data" and isinstance(data, dict) and pkgs.MIME in data
+
+
+def last_pip(outputs: list[Any]) -> Any:
+    """The data of a request's last live-install result (not the "installing" one), or None."""
+    for o in reversed(outputs):
+        if _is_pip(o) and isinstance(o["data"][pkgs.MIME], dict) and "items" in o["data"][pkgs.MIME]:
+            return o["data"][pkgs.MIME]
+    return None
 
 
 # ---- cell operations --------------------------------------------------------------------------------
@@ -481,6 +532,14 @@ def set_outputs(
             _write(p, nb)
             return int(nb.metadata["paperpath"]["rev"]), meta.get("paperpath_edited")
     return None
+
+
+def source_of(home: Path, eid: str, rel: str, cell_id: str) -> str | None:
+    """One cell's source now (call under `lock(...)`), or None."""
+    try:
+        return next((c["source"] for c in cells_of(home, eid, rel) if c["id"] == cell_id), None)
+    except ex.ExperimentError:
+        return None
 
 
 def cells_of(home: Path, eid: str, rel: str) -> list[dict[str, Any]]:

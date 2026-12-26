@@ -267,6 +267,15 @@
 .nb-out-html { width: 100%; min-height: 160px; border: 1px solid var(--line); border-radius: 6px; background: #fff; resize: vertical; }
 .nb-out-md { padding: 4px 10px; }
 .nb-note { font-size: 12.5px; color: var(--muted); padding: 2px 10px; }
+/* a live install's result in a cell (M9b §9b.13): one row per package, good / warn / bad */
+.nb-pip { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 2px 0; padding: 7px 10px; border-radius: var(--radius-control); font-size: 13px; color: var(--fg); }
+.nb-pip[data-tone="good"] { background: var(--good-weak); }
+.nb-pip[data-tone="warn"] { background: var(--warn-weak); }
+.nb-pip[data-tone="bad"] { background: var(--bad-weak); }
+.nb-pip > i { font-style: normal; flex: none; }
+.nb-pip[data-tone="good"] > i { color: var(--good); } .nb-pip[data-tone="warn"] > i { color: var(--warn); } .nb-pip[data-tone="bad"] > i { color: var(--bad); }
+.nb-pip-run { display: flex; gap: 8px; align-items: center; font: 12.5px/19px var(--f-mono); padding: 4px 10px; color: var(--code-fg); }
+.nb-pip-run .spin, .nb-reqs .spin { width: 11px; height: 11px; border-color: currentColor; border-top-color: transparent; }
 .nb-gut.run { color: var(--accent); }
 .nb-cell.stale .nb-outs, .nb-cell.stale .nb-gut { opacity: 0.5; }
 .stale-tag { font-size: 11px; color: var(--warn); font-weight: 600; }

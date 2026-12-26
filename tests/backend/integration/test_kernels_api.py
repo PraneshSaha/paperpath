@@ -5,6 +5,7 @@ is installed."""
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -14,6 +15,8 @@ import time
 import pytest
 
 pytest.importorskip("ipykernel")
+
+from tests.backend.fixtures import ppzq_wheels
 
 from paperpath.services import kernels
 
@@ -34,10 +37,12 @@ def wait(f, timeout=60.0, every=0.2):
     return None
 
 
-def setup_nb(client, settings, sources):
+def setup_nb(client, settings, sources, reqs: str | None = None):
     e = client.post("/api/experiments", json={"title": "Grid", "hypothesis": "", "paper_ids": []}).json()[
         "id"
     ]
+    if reqs is not None:  # what the kernel's env is built from
+        client.put(f"/api/experiments/{e}/file", json={"path": "requirements.txt", "text": reqs})
     rel = client.post(f"/api/experiments/{e}/notebooks", json={"name": "explore"}).json()["path"]
     v = client.get(f"/api/experiments/{e}/notebook", params={"path": rel}).json()
     first = v["cells"][0]["id"]
@@ -181,44 +186,155 @@ def test_a_kernel_attaches_volumes_and_keeps_what_it_wrote(app_client, settings)
     assert not (vol.version_dir(settings.home, v["id"], 1) / "w.txt").exists()
 
 
-def test_a_changed_requirements_file_flags_the_live_kernel_and_a_new_start_installs_first(
-    app_client, settings
-):
-    """§9b.12: Restart keeps the env, so saving requirements.txt under a live kernel says "stop and start";
-    starting again goes through the install gate for the new env, never around it."""
-    c = app_client
-    e, rel, ids = setup_nb(c, settings, ["!pip install pp-not-a-real-package"])
-    assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
-    k = kernel_is(c, e, rel, "idle")
-    assert k and k["reqs_changed"] is False
-    # pip in a cell says what to do, through the API like the page
-    c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[0]]})
-    cell = wait(lambda: (cl := nb(c, e, rel)["cells"][0]) and cl.get("outputs") and cl)
-    assert cell and "requirements.txt" in text(cell)
+# ---- installs into the running kernel (docs/phases/M9b.md §9b.13) ------------------------------------------
+UV = shutil.which("uv")
 
-    rt = c.app.app.state.runtime
+
+@pytest.fixture
+def offline_uv(tmp_path, monkeypatch):
+    """uv reaches only hand-built wheels (offline, a fresh cache): the server passes these to the kernel."""
+    if not UV:
+        pytest.skip("uv isn't installed")
+    wheels = ppzq_wheels.build(tmp_path / "wheels")
+    for k, v in ppzq_wheels.offline_env(wheels, tmp_path / "uvcache").items():
+        monkeypatch.setenv(k, v)
+
+
+def events(rt):
     got: list[tuple[str, dict]] = []
     original = rt.bus.publish
-    rt.bus.publish = lambda t, **d: (got.append((t, d)), original(t, **d))[1]
-    try:
-        r = c.put(f"/api/experiments/{e}/file", json={"path": "requirements.txt", "text": "opencv-python\n"})
-        c.put(f"/api/experiments/{e}/file", json={"path": "main.py", "text": "print(1)\n"})
-    finally:
-        rt.bus.publish = original
-    assert r.status_code == 200
-    changed = [d for t, d in got if t == "journal.changed"]
-    assert changed and all(d.get("experiment_id") == e for d in changed)
-    assert len(changed) == 1  # saving main.py isn't announced: only requirements.txt changes the env
-    k = nb(c, e, rel)["kernel"]
-    assert k["reqs_changed"] is True
-    c.post(f"/api/experiments/{e}/notebook/kernel/restart", params={"path": rel})
-    assert kernel_is(c, e, rel, "idle")["reqs_changed"] is True  # a restart doesn't install it
-    assert c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
-    assert wait(
-        lambda: (
-            nb(c, e, rel)["kernel"] is None
-            or nb(c, e, rel)["kernel"]["status"] not in ("idle", "busy", "starting")
+
+    def spy(t, **d):
+        got.append((t, d))
+        return original(t, **d)
+
+    rt.bus.publish = spy
+    return got
+
+
+def reqs_of(settings, e):
+    return (settings.home / "experiments" / e / "requirements.txt").read_text()
+
+
+def test_pip_in_a_cell_installs_live_and_requirements_follow(app_client, settings, offline_uv):
+    c = app_client
+    cells = [
+        "%pip install ppzq-dep",
+        "import ppzq_dep\nprint('imported', ppzq_dep.OK)",
+        "%pip install ppzq-tool --no-save",
+        "%pip install ppzq-not-there",
+        "import ppzq_base\n%pip install ppzq-base==1.0",
+    ]
+    e, rel, ids = setup_nb(c, settings, cells, reqs="numpy\nppzq-base\n")
+    got = events(c.app.app.state.runtime)
+    assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
+    k = kernel_is(c, e, rel, "idle")
+    assert k and k["reqs"] is None and k["install"] is None
+
+    def ran(i, n):
+        c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[i]]})
+        return wait(
+            lambda: (v := nb(c, e, rel)) and v["cells"][i]["execution_count"] == n and not v["marks"] and v,
+            120,
         )
-    )
+
+    v = ran(0, 1)
+    pip = [o for o in v["cells"][0]["outputs"] if o["k"] == "pip"]
+    assert len(pip) == 1 and pip[0]["running"] is False  # the "installing" output gave way to the result
+    assert pip[0]["items"][0]["status"] == "installed" and pip[0]["items"][0]["req"] == "ppzq-dep"
+    assert reqs_of(settings, e) == "numpy\nppzq-base\nppzq-dep\n"
+    added = [d for t, d in got if t == "experiment.requirements"]
+    assert added == [{"experiment_id": e, "added": ["ppzq-dep"]}]
+    assert any(t == "journal.changed" for t, _d in got)
+    assert nb(c, e, rel)["kernel"]["reqs"] is None  # the line is satisfied by the overlay
+    v = ran(1, 2)
+    assert "imported True" in text(v["cells"][1])
+    v = ran(2, 3)  # --no-save: installed, the file untouched
+    assert next(o for o in v["cells"][2]["outputs"] if o["k"] == "pip")["items"][0]["status"] == "installed"
+    assert "ppzq-tool" not in reqs_of(settings, e)
+    v = ran(3, 4)  # a failure changes nothing
+    assert next(o for o in v["cells"][3]["outputs"] if o["k"] == "pip")["items"][0]["status"] == "failed"
+    assert "ppzq-not-there" not in reqs_of(settings, e)
+    v = ran(4, 5)  # a pinned replacement of a loaded package: restart to use it; the line is replaced
+    it = next(o for o in v["cells"][4]["outputs"] if o["k"] == "pip")["items"][0]
+    assert it["status"] == "restart" and it["version"] == "1.0" and it["loaded"] == "2.0"
+    assert reqs_of(settings, e) == "numpy\nppzq-base==1.0\nppzq-dep\n"
+    assert nb(c, e, rel)["kernel"]["reqs"] is None
+    # a restart keeps the overlay and puts the replacement in use
+    c.post(f"/api/experiments/{e}/notebook/kernel/restart", params={"path": rel})
+    assert wait(lambda: (k := nb(c, e, rel)["kernel"]) and k["gen"] == 1 and k["status"] == "idle", 60)
+    c.patch(f"/api/experiments/{e}/notebook", params={"path": rel},
+            json={"ops": [{"op": "set_source", "id": ids[1], "source": "import ppzq_base\nprint('v', ppzq_base.__version__)"}]})  # fmt: skip
+    v = ran(1, 1)
+    assert "v 1.0" in text(v["cells"][1])
+    # Stop removes the overlay, and only it
+    sid = nb(c, e, rel)["kernel"]["id"]
+    kd = settings.home / "experiments" / e / ".paperpath" / "kernels" / sid
+    assert (kd / "overlay" / "ppzq_dep").is_dir()
+    assert c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
+    assert wait(lambda: nb(c, e, rel)["kernel"] is None, 30)
+    assert wait(lambda: not (kd / "overlay").exists(), 10) and (kd / "config.json").is_file()
+    # the next Start builds a new env with the saved lines, through the install gate
     r = c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel})
-    assert r.status_code == 409 and "Install" in r.json()["detail"]  # the new env isn't installed yet
+    assert r.status_code == 409 and "Install" in r.json()["detail"]
+    env = c.get(f"/api/experiments/{e}").json()["nb_env"]["state"]
+    lines = [x["req"] for x in env["packages"]]
+    assert "ppzq-dep" in lines and "ppzq-base==1.0" in lines
+
+
+def test_the_notice_installs_new_lines_without_touching_any_cell(
+    app_client, settings, offline_uv, monkeypatch
+):
+    c = app_client
+    ticks: list[str] = []
+    monkeypatch.setattr(
+        kernels.Kernels, "_ticks", lambda self, c_, eid, nb_, status, edited: ticks.append(status)
+    )
+    e, rel, ids = setup_nb(c, settings, ["import time\ntime.sleep(5)\nprint('slept')"], reqs="")
+    url = f"/api/experiments/{e}/notebook/kernel/install"
+    assert c.post(url, params={"path": rel}).status_code == 409  # no kernel
+    assert c.post(f"/api/experiments/{e}/notebook/kernel", params={"path": rel}).status_code == 200
+    assert kernel_is(c, e, rel, "idle")
+    assert c.post(url, params={"path": rel}).status_code == 409  # nothing to install
+    c.put(
+        f"/api/experiments/{e}/file",
+        json={"path": "requirements.txt", "text": "ppzq-tool\nx; os_name == 'nt'\n"},
+    )
+    reqs = nb(c, e, rel)["kernel"]["reqs"]
+    assert reqs["installable"] == ["ppzq-tool"] and "x; os_name == 'nt'" in reqs["add"]
+    r = c.post(url, params={"path": rel})
+    assert r.status_code == 200 and r.json() == {"queued": ["ppzq-tool"]}
+    k = wait(
+        lambda: (k := nb(c, e, rel)["kernel"]) and (k["install"] or {}).get("state") == "done" and k, 120
+    )
+    assert k and k["install"]["result"]["items"][0]["status"] == "installed"
+    assert k["reqs"]["installable"] == []  # only the line that can't go in live is left
+    v = nb(c, e, rel)
+    assert (
+        all(not cl.get("outputs") and cl.get("execution_count") is None for cl in v["cells"])
+        and not v["marks"]
+    )
+    assert ticks == []
+    # survives the follower's own updates
+    rt = c.app.app.state.runtime
+    with rt.db.read() as cc:
+        row = kernels.session(cc, k["id"])
+    rt.parts["kernels"]._unreachable(k["id"], e, rel, row, "x", "test")
+    assert nb(c, e, rel)["kernel"]["install"]["state"] == "done"
+
+    # one queued behind a running cell; pressing again withdraws it
+    c.put(f"/api/experiments/{e}/file", json={"path": "requirements.txt", "text": "ppzq-tool\nppzq-dep\n"})
+    c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[0]]})
+    wait(lambda: nb(c, e, rel)["marks"].get(ids[0]) == "running", 20)
+    assert c.post(url, params={"path": rel}).json() == {"queued": ["ppzq-dep"]}
+    assert nb(c, e, rel)["kernel"]["install"]["state"] == "waiting"
+    assert c.post(url, params={"path": rel}).json() == {"withdrawn": True}
+    assert wait(lambda: nb(c, e, rel)["kernel"]["install"] is None, 4)  # before the cell ends
+    assert nb(c, e, rel)["kernel"]["reqs"]["installable"] == ["ppzq-dep"]  # offered again
+    assert wait(lambda: "slept" in text(nb(c, e, rel)["cells"][0]), 20)
+    # the install requests never count as cells run: no session entry for a kernel that only installed
+    c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel})
+    assert wait(lambda: nb(c, e, rel)["kernel"] is None, 30)
+    j = c.get("/api/journal", params={"experiment_id": e}).json()["entries"]
+    (s,) = [x for x in j if x["kind"] == "session"]
+    assert s["session"]["cells"] == 1  # the sleeping cell only

@@ -3,13 +3,15 @@
  * Edits go to the server as cell operations (by cell id), so a change made in Jupyter isn't overwritten.
  * A kernel runs cells on this Mac (M9b-1b), an SSH host (M9b-2b), a RunPod pod (M9b-2c) or a Modal sandbox
  * (M9b-3; the paid ones confirmed in the paid drawer's session mode); it outlives the page and PaperPath, and is followed again. A remote kernel
- * works on a copy of the folder: Push files / Pull outputs. */
+ * works on a copy of the folder: Push files / Pull outputs. Packages go into a running kernel with `%pip install` in a cell or the
+ * requirements notice's Install (§9b.13): its result shows in the cell (PipResult) or in the notice. */
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Code2, Play, Trash2, Type } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Markdown } from "../../components/ai/markdown";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
+import { PipResult } from "../../components/journal/PipResult";
 import { PaidConfirmDrawer, usableRunners } from "../../components/impl/RunnerPicker";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -29,10 +31,12 @@ import {
   type Cell,
   type CellMark,
   type CellOp,
+  type InstallView,
   type KernelOp,
   type KernelView,
   type NotebookView,
   type Output,
+  type ReqsDelta,
 } from "../../lib/notebooks";
 import { money, useRunners, type Runner } from "../../lib/runners";
 import { useSSE } from "../../lib/sse";
@@ -67,8 +71,17 @@ function Highlighted({ text }: { text: string }) {
   return html !== null ? <div className="nb-ro" dangerouslySetInnerHTML={{ __html: html }} /> : <div className="nb-ro">{text || " "}</div>;
 }
 
-function OutputView({ o }: { o: Output }) {
+/** What a live install's output needs from its cell: is it running, has the kernel restarted since, Restart. */
+interface PipCtx {
+  running: boolean;
+  restarted: boolean;
+  onRestart: () => void;
+}
+
+function OutputView({ o, pip }: { o: Output; pip: PipCtx }) {
   switch (o.k) {
+    case "pip":
+      return <PipResult o={o} running={pip.running} restarted={pip.restarted} onRestart={pip.onRestart} />;
     case "stream":
       return (
         <pre className={cn("nb-out-text", o.name === "stderr" && "nb-stderr")}>
@@ -158,7 +171,7 @@ export function NotebookEditor({
   const toast = useToast((s) => s.show);
   const exp = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
   useSSE(() => void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] }), ["impl.env"]);
-  // requirements.txt saved (here or in another tab): the kernel bar may need to say "stop and start" (§9b.12)
+  // requirements.txt saved (here, in another tab, or by a live install): the notice shows what changed (§9b.13)
   useSSE(
     (ev) => {
       if ((ev as { experiment_id?: string }).experiment_id !== expId) return;
@@ -280,6 +293,19 @@ export function NotebookEditor({
     void qc.invalidateQueries({ queryKey: nbKey(expId, path) }); // the bar shows it stopped, not the old kernel
     setPicking({ runAll: false });
   };
+  /** the notice's Install into this kernel (§9b.13); pressed while it's still queued, it's withdrawn */
+  const [watching, setWatching] = useState(false); // this page pressed Install: show how it ended
+  const install = useMutation({
+    mutationFn: () => notebooks.install(expId, path),
+    onMutate: () => setWatching(true),
+    onSuccess: (r) => {
+      if (r.withdrawn) {
+        setWatching(false);
+        toast("Install withdrawn");
+      }
+      void qc.invalidateQueries({ queryKey: nbKey(expId, path) });
+    },
+  });
   const push = useMutation({
     mutationFn: () => send(flush()).then(() => notebooks.push(expId, path)),
     onSuccess: (r) => toast(r.files.length ? `Pushed ${r.files.length} changed file${r.files.length === 1 ? "" : "s"} (${files(r.files)})` : "Nothing changed since the last push"),
@@ -406,7 +432,21 @@ export function NotebookEditor({
           onPush={() => push.mutate()}
           onPull={() => pull.mutate()}
         />
-        {live && kernel?.reqs_changed && <ReqsChanged busy={op.isPending || start.isPending} onStopAndStart={() => void stopAndStart()} />}
+        {live && (kernel?.reqs || kernel?.install || install.error) && (
+          <ReqsChanged
+            reqs={kernel?.reqs ?? null}
+            install={kernel?.install ?? null}
+            watching={watching}
+            error={install.error}
+            busy={op.isPending || start.isPending || install.isPending}
+            onInstall={() => install.mutate()}
+            onStopAndStart={() => void stopAndStart()}
+            onDismiss={() => {
+              setWatching(false);
+              install.reset();
+            }}
+          />
+        )}
         {kernel?.status === "idle" && idleLeft != null && idleLeft < 300 && (
           <div data-testid="nb-idle">
             <Callout tone="info">
@@ -464,6 +504,11 @@ export function NotebookEditor({
               selected={sel === c.id}
               editingMd={mdEdit === c.id}
               cellPath={`nb/${expId}/${path}/${c.id}`}
+              pip={{
+                running: marks[c.id] === "running" || marks[c.id] === "queued",
+                restarted: !!kernel && live && c.session === kernel.id && kernel.gen > (c.gen ?? 0),
+                onRestart: () => op.mutate("restart"),
+              }}
               onSelect={() => setSel(c.id)}
               onEdit={(v) => edit(c.id, v)}
               onNext={() => next(c.id)}
@@ -571,21 +616,161 @@ export function NotebookEditor({
   );
 }
 
-/** requirements.txt changed since this kernel started (§9b.12). */
-export function ReqsChanged({ busy, onStopAndStart }: { busy: boolean; onStopAndStart: () => void }) {
-  return (
-    <div data-testid="nb-reqs-changed">
-      <Callout tone="info">
-        <span className="flex flex-wrap items-center justify-between gap-2.5">
-          <span>
-            <code>requirements.txt</code> changed since this kernel started. Stop and start the kernel to install it.
-          </span>
-          <Button size="sm" variant="primary" onClick={onStopAndStart} disabled={busy} data-testid="nb-stop-start">
-            Stop and start
-          </Button>
+const names = (xs: string[]) => xs.join(", ");
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** requirements.txt and the live kernel (§9b.13): new packages can be installed into it (or it's stopped and started); a removed,
+ * changed or not-installable line needs a fresh kernel; while an install runs, its progress; once one this page started ends, how
+ * it went (installed, with Dismiss; or why not, with Try again). */
+export function ReqsChanged({
+  reqs,
+  install,
+  watching,
+  error,
+  busy,
+  onInstall,
+  onStopAndStart,
+  onDismiss,
+}: {
+  reqs: ReqsDelta | null;
+  install: InstallView | null;
+  /** this page pressed Install: its end is shown until dismissed */
+  watching: boolean;
+  /** the install call failed (can't reach the kernel, …) */
+  error: unknown;
+  busy: boolean;
+  onInstall: () => void;
+  onStopAndStart: () => void;
+  onDismiss: () => void;
+}) {
+  const stopStart = (primary: boolean) => (
+    <Button size="sm" variant={primary ? "primary" : "default"} onClick={onStopAndStart} disabled={busy} data-testid="nb-stop-start">
+      Stop and start
+    </Button>
+  );
+  const row = (tone: "info" | "good" | "warn" | "bad", state: string, text: ReactNode, acts: ReactNode) => (
+    <div data-testid="nb-reqs-changed" data-state={state}>
+      <Callout tone={tone}>
+        <span className="nb-reqs flex flex-wrap items-center justify-between gap-2.5">
+          <span className="min-w-0">{text}</span>
+          {acts && <span className="flex flex-wrap gap-1.5">{acts}</span>}
         </span>
       </Callout>
     </div>
+  );
+  if (install && install.state !== "done") {
+    const waiting = install.state === "waiting";
+    return row(
+      "info",
+      waiting ? "waiting" : "installing",
+      <>
+        <span className="spin mr-1.5 align-[-1px]" aria-hidden="true" />
+        {waiting ? `Waiting for the running cell, then installing ${names(install.pkgs)} into this kernel…` : `Installing ${names(install.pkgs)} into this kernel…`}
+        {!waiting && install.line && <span className="block truncate font-mono text-[12px] text-muted">{install.line}</span>}
+      </>,
+      waiting ? (
+        <Button size="sm" onClick={onInstall} disabled={busy} data-testid="nb-install">
+          Cancel install
+        </Button>
+      ) : (
+        <Button size="sm" disabled data-testid="nb-install">
+          Install into this kernel
+        </Button>
+      ),
+    );
+  }
+  if (watching && install?.state === "done" && install.result) {
+    const items = install.result.items;
+    const bad = items.filter((it) => it.status === "failed" || it.status === "refused" || it.status === "stop_start");
+    if (!bad.length) {
+      return row(
+        "good",
+        "installed",
+        <>✓ {names(items.map((it) => it.name || it.req))} {items.length === 1 ? "is" : "are"} installed in this kernel.</>,
+        <Button size="sm" variant="ghost" aria-label="Dismiss" onClick={onDismiss} data-testid="nb-reqs-dismiss">
+          ✕
+        </Button>,
+      );
+    }
+    return row(
+      "bad",
+      "failed",
+      <>{bad[0].status === "stop_start" ? `${bad[0].name} was installed, but it can't load in this kernel: Stop and start to use it.` : bad[0].message || "Nothing was installed."}</>,
+      <>
+        {!!reqs?.installable.length && (
+          <Button size="sm" onClick={onInstall} disabled={busy} data-testid="nb-install">
+            Try again
+          </Button>
+        )}
+        {stopStart(false)}
+      </>,
+    );
+  }
+  if (error) {
+    return row(
+      "bad",
+      "error",
+      <>{error instanceof Error ? error.message : "Couldn't install into this kernel."}</>,
+      <>
+        {!!reqs?.installable.length && (
+          <Button size="sm" onClick={onInstall} disabled={busy} data-testid="nb-install">
+            Try again
+          </Button>
+        )}
+        {stopStart(false)}
+      </>,
+    );
+  }
+  if (!reqs) return null;
+  const stuck = reqs.add.filter((x) => !reqs.installable.includes(x));
+  const fresh = [
+    reqs.remove.length ? <>no longer lists <b>{names(reqs.remove)}</b></> : null,
+    reqs.change.length ? <>changes <b>{names(reqs.change)}</b></> : null,
+    stuck.length ? <>has <b>{names(stuck)}</b>, which can't go into a running kernel</> : null,
+  ].filter(Boolean);
+  const can = reqs.installable.length > 0;
+  const installBtn = can && (
+    <Button size="sm" variant="primary" onClick={onInstall} disabled={busy} data-testid="nb-install">
+      Install into this kernel
+    </Button>
+  );
+  if (!fresh.length) {
+    return row(
+      "info",
+      "new",
+      <>
+        <code>requirements.txt</code> has {plural(reqs.installable.length, "new package", "new packages")}: <b>{names(reqs.installable)}</b>.
+      </>,
+      <>
+        {installBtn}
+        {stopStart(false)}
+      </>,
+    );
+  }
+  const why = reqs.remove.length ? "Removing a package needs a fresh kernel." : reqs.change.length ? "Changing a package needs a fresh kernel." : "Stop and start to install it.";
+  return row(
+    "warn",
+    "fresh",
+    <>
+      <code>requirements.txt</code>{" "}
+      {fresh.map((f, i) => (
+        <span key={i}>
+          {i ? "; " : ""}
+          {f}
+        </span>
+      ))}
+      . {why}
+      {can && (
+        <>
+          {" "}
+          The new {plural(reqs.installable.length, "package", "packages")} (<b>{names(reqs.installable)}</b>) can go in now.
+        </>
+      )}
+    </>,
+    <>
+      {installBtn}
+      {stopStart(!can)}
+    </>,
   );
 }
 
@@ -720,6 +905,7 @@ function CellView({
   selected,
   editingMd,
   cellPath,
+  pip,
   onSelect,
   onEdit,
   onNext,
@@ -736,6 +922,7 @@ function CellView({
   selected: boolean;
   editingMd: boolean;
   cellPath: string;
+  pip: PipCtx;
   onSelect: () => void;
   onEdit: (v: string) => void;
   onNext: () => void;
@@ -836,7 +1023,7 @@ function CellView({
         {!!c.outputs?.length && (
           <div className="nb-outs" data-testid="nb-outputs">
             {c.outputs.map((o, i) => (
-              <OutputView key={i} o={o} />
+              <OutputView key={i} o={o} pip={pip} />
             ))}
           </div>
         )}

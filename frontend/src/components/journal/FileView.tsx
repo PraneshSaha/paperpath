@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } fr
 import { ApiError } from "../../lib/api";
 import { bytes } from "../../lib/impl";
 import { journal, type Experiment } from "../../lib/journal";
+import { useSSE } from "../../lib/sse";
 import { copyText, pathsFor, workspace, type Place, type TreeEntry } from "../../lib/workspace";
 import type { FileHandle, SaveStatus } from "../../routes/journal/Notebook";
 import { useToast } from "../toast";
@@ -36,8 +37,27 @@ export function ReadOnlyBanner({ src }: { src: Source }) {
   );
 }
 
+/** A requirement line's package name, canonical (PEP 503), as the server compares them. */
+const reqName = (line: string) =>
+  line
+    .trim()
+    .split(/[\s[<>=!~;#@]/)[0]
+    .replace(/[-_.]+/g, "-")
+    .toLowerCase();
+
+/** Lines a live install added to requirements.txt (docs/phases/M9b.md §9b.13), into text being edited: each one whose package
+ * isn't in the text yet is appended; everything typed stays. */
+export function mergeRequirements(text: string, added: string[]): string {
+  const have = new Set(text.split("\n").map(reqName).filter(Boolean));
+  const extra = added.filter((l) => reqName(l) && !have.has(reqName(l)));
+  if (!extra.length) return text;
+  return (text && !text.endsWith("\n") ? `${text}\n` : text) + extra.join("\n") + "\n";
+}
+
 /** A text file. Editable ones save 600 ms after you stop typing, one save at a time, and what's typed is sent
- * when the file is left (another file picked) or settled (before a rename or a run). */
+ * when the file is left (another file picked) or settled (before a rename or a run). An open requirements.txt follows lines a
+ * live install adds: with nothing unsaved it shows the file as it is now; with an edit pending, the lines are appended to it and
+ * it's saved, so neither is lost. */
 export function TextFile({
   src,
   entry,
@@ -102,6 +122,24 @@ export function TextFile({
     return () => void settle(); // leaving the file: what's typed still goes out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one file per mount (the workspace keys it by path)
   }, []);
+  useSSE(
+    (ev) => {
+      const r = ev as { experiment_id?: string; added?: string[] };
+      if (src.kind !== "exp" || path !== "requirements.txt" || !editable || r.experiment_id !== src.eid) return;
+      if (pending.current === null) {
+        setText(null);
+        void qc.invalidateQueries({ queryKey: key });
+        return;
+      }
+      const next = mergeRequirements(pending.current, r.added ?? []);
+      if (next !== pending.current) {
+        setText(next);
+        pending.current = next;
+        void settle();
+      }
+    },
+    ["experiment.requirements"],
+  );
   const onChange = (v: string) => {
     setText(v);
     pending.current = v;

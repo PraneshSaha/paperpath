@@ -428,6 +428,14 @@ async def ensure_env(
         on_line("Environment ready.")
 
 
+async def uv_path(t: Target) -> str:
+    """Where uv is on the host ("" when it isn't there): a kernel installs packages into itself with it
+    (docs/phases/M9b.md §9b.13)."""
+    o = await sh(t, f"export PATH={_PATH_PREFIX}:$PATH; command -v uv || true", timeout_s=30)
+    p = o.stdout.strip().splitlines()[-1] if o.stdout.strip() else ""
+    return p if p.startswith("/") else ""
+
+
 async def ensure_uv(t: Target, on_line: Callable[[str], Any]) -> None:
     """Pods only (never on your own hosts): pip-install uv if the image lacks it."""
     o = await sh(

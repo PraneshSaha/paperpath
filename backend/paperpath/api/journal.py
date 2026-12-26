@@ -277,7 +277,7 @@ async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
         svc.write_file(_home(rt), eid, body.path, body.text)
-    if body.path == "requirements.txt":  # the notebook env changed: an open kernel bar says so (§9b.12)
+    if body.path == "requirements.txt":  # an open kernel bar shows what changed (§9b.13)
         _changed(rt, eid)
     return {"ok": True}
 
@@ -342,8 +342,9 @@ def _decorate(rt: Any, eid: str, v: dict[str, Any]) -> dict[str, Any]:
         s = kernels.live(c, eid, v["path"]) or kernels.latest(c, eid, v["path"])
         live_id = s["id"] if s and s["status"] != "ended" else None
         k = kernels.kernel_view(c, s, _kernels(rt).view.get(s["id"]) if s else None)
-        if k is not None:
-            k["reqs_changed"] = kernels.reqs_changed(_home(rt), eid, s)
+        if k is not None and s is not None and s["status"] != "ended":
+            k["reqs"] = kernels.reqs_delta(c, _home(rt), eid, s)  # the requirements notice (§9b.13)
+            k["install"] = _kernels(rt).install_view(s["id"])
         lost = kernels.lost_sessions(c, {x.get("session") or "" for x in v["cells"]})
         v["marks"] = kernels.marks(c, live_id, lost, v["cells"])
     v["kernel"] = k
@@ -418,6 +419,16 @@ async def kernel_pull(eid: str, path: str, rt: RT) -> dict[str, Any]:
     """A host's kernel: bring its outputs/ into the experiment's sessions/<id>/outputs/."""
     with _Err():
         return {"files": await _kernels(rt).pull(eid, path)}
+
+
+@router.post("/experiments/{eid}/notebook/kernel/install")
+async def kernel_install(eid: str, path: str, rt: RT) -> dict[str, Any]:
+    """The notice's Install into this kernel (docs/phases/M9b.md §9b.13): requirements.txt's new package
+    lines go into the running kernel (`{queued: [lines]}`); pressed again while it's still queued, it's
+    withdrawn (`{withdrawn: true}`). 409: no live kernel, still starting, nothing to install, one running;
+    502: the kernel can't be reached."""
+    with _Err():
+        return await _kernels(rt).install(eid, path)
 
 
 @router.post("/experiments/{eid}/notebook/kernel/{op}")

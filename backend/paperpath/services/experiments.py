@@ -495,6 +495,44 @@ def requirements(home: Path, eid: str) -> tuple[list[str], list[str]]:
     return kept, dropped
 
 
+def add_requirements(home: Path, eid: str, lines: list[str]) -> list[str]:
+    """Lines a live install put in (docs/phases/M9b.md §9b.13): a name requirements.txt doesn't have is
+    appended; a name it has with other text has that line replaced (`numpy` → `numpy==1.26.4`). Comments,
+    blank lines and order are kept; only `REQ` lines are taken; the 1 MB limit holds. Returns the lines that
+    changed the file (none: the file isn't written)."""
+    from paperpath.runners import _pp_pkgs as pkgs
+
+    p = folder(home, eid) / "requirements.txt"
+    text = p.read_text(encoding="utf-8") if p.is_file() else ""
+    rows = text.splitlines()
+    where: dict[str, int] = {}
+    for i, row in enumerate(rows):
+        s = row.split("#", 1)[0].strip()
+        if s and pkgs.is_req(s):
+            where.setdefault(pkgs.canon(pkgs.name_of(s)), i)
+    changed: list[str] = []
+    for raw in lines:
+        line = " ".join(raw.split())
+        if not pkgs.is_req(line):
+            continue
+        n = pkgs.canon(pkgs.name_of(line))
+        if n in where:
+            if not pkgs.same(rows[where[n]].split("#", 1)[0], line):
+                rows[where[n]] = line
+                changed.append(line)
+        else:
+            where[n] = len(rows)
+            rows.append(line)
+            changed.append(line)
+    if not changed:
+        return []
+    out = "\n".join(rows) + "\n"
+    if len(out.encode()) > MAX_FILE:
+        raise ExperimentError("requirements.txt would be over 1 MB.", 413)
+    write_file(home, eid, "requirements.txt", out)
+    return changed
+
+
 def snapshot(src: Path, dst: Path) -> None:
     """The experiment's files for one run (not runs/, outputs/, dot-folders or caches), at most 50 MB."""
     picked = [
@@ -723,8 +761,8 @@ def entries(
         "r.id, r.status, r.started_at, r.ended_at, r.cost_actual, r.result_json, r.log_path, rn.name, rn.kind, "
         "j.discussion_id, j.source_json, j.session_id, ns.notebook, ns.started_at, ns.ended_at, ns.end_reason, ns.kind, "
         "ns.cost_actual, "
-        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state IN ('ok','error')), "
-        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state = 'error'), "
+        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state IN ('ok','error') AND q.cell_id != 'pp:install'), "
+        "(SELECT COUNT(*) FROM notebook_requests q WHERE q.session_id = j.session_id AND q.state = 'error' AND q.cell_id != 'pp:install'), "
         "(SELECT name FROM runners WHERE id = ns.runner_id), ns.ref_json "
         "FROM journal_entries j LEFT JOIN notebook_sessions ns ON ns.id = j.session_id LEFT JOIN experiments e ON e.id = j.experiment_id LEFT JOIN papers p ON p.id = j.paper_id "
         "LEFT JOIN impl_runs r ON r.id = j.run_id LEFT JOIN runners rn ON rn.id = r.runner_id "

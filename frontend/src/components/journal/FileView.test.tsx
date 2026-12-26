@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type MutableRefObject } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Experiment } from "../../lib/journal";
 import type { FileHandle } from "../../routes/journal/Notebook";
-import { TextFile } from "./FileView";
+import { get } from "../../lib/api";
+import { mergeRequirements, TextFile } from "./FileView";
 
 const writes: { path: string; text: string }[] = [];
 vi.mock("../../lib/api", async (orig) => ({
@@ -14,6 +15,13 @@ vi.mock("../../lib/api", async (orig) => ({
     writes.push(b);
     return { ok: true };
   }),
+}));
+// bus events are handed in by the test
+const sse: Record<string, (ev: unknown) => void> = {};
+vi.mock("../../lib/sse", () => ({
+  useSSE: (fn: (ev: unknown) => void, types: string[]) => {
+    for (const t of types) sse[t] = fn;
+  },
 }));
 // Monaco stands in as a textarea
 vi.mock("../impl/CodeEditor", () => ({
@@ -63,5 +71,32 @@ describe("TextFile", () => {
     const box = (await screen.findByLabelText("runs/r-1/outputs/log.txt")) as HTMLTextAreaElement;
     expect(box.readOnly).toBe(true);
     expect(screen.getByTestId("ws-read-only").textContent).toMatch(/runs/i);
+  });
+
+  describe("requirements.txt and a live install (docs/phases/M9b.md §9b.13)", () => {
+    const added = (lines: string[]) => act(() => sse["experiment.requirements"]?.({ type: "experiment.requirements", experiment_id: e.id, added: lines }));
+    it("appends the installed line to a pending edit and saves both", async () => {
+      writes.length = 0;
+      setup("requirements.txt");
+      const box = (await screen.findByLabelText("requirements.txt")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "numpy\nscipy" } }); // typed, not saved yet
+      added(["ppzq-dep", "NumPy"]); // numpy is there already (another spelling)
+      await waitFor(() => expect(writes).toContainEqual({ path: "requirements.txt", text: "numpy\nscipy\nppzq-dep\n" }));
+      expect(box.value).toBe("numpy\nscipy\nppzq-dep\n");
+    });
+    it("with nothing unsaved, shows the file as the server has it now", async () => {
+      writes.length = 0;
+      setup("requirements.txt");
+      const box = (await screen.findByLabelText("requirements.txt")) as HTMLTextAreaElement;
+      vi.mocked(get).mockResolvedValueOnce({ path: "requirements.txt", text: "numpy==1.26.4\nppzq-dep\n" });
+      added(["numpy==1.26.4", "ppzq-dep"]);
+      await waitFor(() => expect(box.value).toBe("numpy==1.26.4\nppzq-dep\n"));
+      expect(writes).toEqual([]); // nothing to save
+    });
+    it("merges by package name", () => {
+      expect(mergeRequirements("numpy  # arrays\n# torch\n", ["numpy==1.26.4", "torch", "a.b"])).toBe("numpy  # arrays\n# torch\ntorch\na.b\n");
+      expect(mergeRequirements("a_b>=1", ["A.B"])).toBe("a_b>=1");
+      expect(mergeRequirements("", ["x"])).toBe("x\n");
+    });
   });
 });

@@ -2,13 +2,16 @@
 imported by the server on this Mac and copied next to the supervisor on remote machines, where it runs
 as a CLI over ssh/exec (`python _pp_kcli.py put|get|state|poll|ctl <kernel dir> …`, bytes on stdin/stdout).
 `poll` is the one call a follower makes per tick: the state plus every open request's new bytes.
-`remove <kernels dir> <session id>` deletes an ended session's folder on a host, after checking the target.
+`remove <kernels dir> <session id>` deletes an ended session's folder on a host, after checking the target;
+`remove_overlay` (in-process on this Mac) deletes only an ended session's `overlay/` (§9b.13), the same way.
 
 Layout of a kernel directory:
     state.json                 the supervisor's state (alive, gen, ready, busy, heartbeat, …)
-    gen-<n>/in/<seq>.json      one request: {"seq", "batch", "cell_id", "code"}
+    gen-<n>/in/<seq>.json      one request: {"seq", "batch", "cell_id", "code"}, or an install with "pkgs"
+                               (a list of requirement lines) in place of code (§9b.13)
     gen-<n>/out/<seq>.jsonl    the request's messages, one JSON line each
-    ctl/<n>.json               {"op": "interrupt" | "restart" | "shutdown" | "keepalive"}
+    ctl/<n>.json               {"op": "interrupt" | "restart" | "shutdown" | "keepalive" | "withdraw"}
+    overlay/                   packages installed into the running kernel (§9b.13)
 Every write is atomic (tmp + rename); readers only take bytes up to the last newline.
 """
 
@@ -26,7 +29,7 @@ from typing import Any
 MAX_REQUEST = 256 * 1024
 POLL_BYTES = 16 * 1024 * 1024  # one poll's output bytes (the first request's always come whole)
 POLL_WANTS = 500
-CTL_OPS = ("interrupt", "restart", "shutdown", "keepalive")
+CTL_OPS = ("interrupt", "restart", "shutdown", "keepalive", "withdraw")
 SID = re.compile(r"nbs-[0-9a-f]{12}")
 REFUSED = 3  # `remove`'s exit code when it won't touch the target
 
@@ -53,6 +56,16 @@ def gen_dir(kdir: str, gen: int) -> str:
 def encode(req: dict[str, Any]) -> bytes:
     """A request as written, refused over MAX_REQUEST (checked before anything is sent anywhere)."""
     _int(req.get("seq"), "seq")
+    if req.get("pkgs") is not None:
+        try:
+            from paperpath.runners import _pp_pkgs as pkgs
+        except ImportError:  # copied next to this file (a host, a sandbox, the supervisor)
+            import _pp_pkgs as pkgs  # type: ignore[no-redef]
+        lines = req["pkgs"]
+        if not isinstance(lines, list) or not 0 < len(lines) <= pkgs.MAX_ITEMS:
+            raise ValueError("bad pkgs")
+        if not all(isinstance(x, str) and pkgs.is_req(x) for x in lines):
+            raise ValueError("bad pkgs")
     data = json.dumps(req, ensure_ascii=True).encode()
     if len(data) > MAX_REQUEST:
         raise ValueError("A cell is limited to 256 KB of code.")
@@ -134,6 +147,31 @@ def remove(kernels: str, sid: str) -> str:
         raise ValueError(f"not a session folder: {target!r}")
     if os.path.realpath(target) != target or os.path.dirname(os.path.realpath(target)) != root:
         raise ValueError(f"resolves outside {root!r}: {target!r}")
+    shutil.rmtree(target)
+    return "removed"
+
+
+def remove_overlay(kernels: str, sid: str) -> str:
+    """Delete `<kernels>/<sid>/overlay` ("removed", or "gone"), with `remove`'s checks: a session id, a real
+    `kernels` folder, a real session folder in it, and the overlay a real folder resolving to exactly that
+    path (never a link out). shutil.rmtree on the literal path, no shell."""
+    if not SID.fullmatch(sid):
+        raise ValueError(f"not a session id: {sid!r}")
+    if not kernels or os.path.basename(os.path.normpath(kernels)) != "kernels":
+        raise ValueError(f"not a kernels folder: {kernels!r}")
+    root = os.path.realpath(kernels)
+    if os.path.basename(root) != "kernels" or not os.path.isdir(root) or os.path.dirname(root) == root:
+        raise ValueError(f"not a kernels folder: {root!r}")
+    folder = os.path.join(root, sid)
+    if not os.path.lexists(folder):
+        return "gone"
+    if os.path.islink(folder) or not os.path.isdir(folder) or os.path.realpath(folder) != folder:
+        raise ValueError(f"not a session folder: {folder!r}")
+    target = os.path.join(folder, "overlay")
+    if not os.path.lexists(target):
+        return "gone"
+    if os.path.islink(target) or not os.path.isdir(target) or os.path.realpath(target) != target:
+        raise ValueError(f"not an overlay folder: {target!r}")
     shutil.rmtree(target)
     return "removed"
 

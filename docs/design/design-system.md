@@ -64,7 +64,8 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `Page` | `ui/page.tsx` | every page: h1, optional badges and subtitle, `narrow` for 960px forms |
 | `TabNav` | `ui/tabs.tsx` | route-backed tabs (typed routes) |
 | `Card`, `CardHeader`, `Label` | `ui/card.tsx` | the one surface; `dashed` = placeholder, `tight` = list row |
-| `Callout` | `ui/callout.tsx` | a sentence-long notice: `info` (empty states), `warn` (keyless S2, subscription terms, no default), `bad` |
+| `Callout` | `ui/callout.tsx` | a sentence-long notice: `info` (empty states), `good` (something finished: a live install), `warn` (keyless S2, subscription terms, no default), `bad` |
+| `PipResult` | `journal/PipResult.tsx` | a live install's output in a notebook cell: a `.nb-pip-run` spinner line while the cell runs, then one `.nb-pip` row per package (`data-tone` good / warn / bad, ✓ ⚠ ✗); a restart row carries the one Restart button |
 | `Toolbar` | `ui/toolbar.tsx` | any row of buttons, selects or pills; `end` for form footers |
 | `Button` | `ui/button.tsx` | `default` / `primary` (one per area) / `ghost` (secondary row actions) / `danger` (remove); `md` / `sm` |
 | `Field`, `CheckboxField`, `ErrorText` | `ui/field.tsx` | every form control; inline and server errors (`role=alert`) |
@@ -251,6 +252,14 @@ Rules:
   30 min idle", the cost counted on the page from the rate), the actions (Run all, Interrupt, Restart, Restart and run all, Push files and Pull
   outputs for a host's kernel, Stop). Below it at most one state `Callout`: the idle countdown with Keep alive,
   "Can't reach <host>" (warn; the kernel may be fine), "didn't start on <host>" with the reason, or lost.
+  Under it, the **requirements notice** (`ReqsChanged`, `data-testid=nb-reqs-changed`, `data-state`): new
+  packages → info "requirements.txt has N new packages: …" with Install into this kernel (primary) and Stop
+  and start; a removed, changed or non-installable line → warn, Stop and start (primary unless the new lines can
+  go in, then Install too); installing → info with an inline spinner, uv's last line in mono, and only the
+  disabled Install button; waiting behind a running cell → Cancel install; done (only if this page pressed
+  Install) → good with a ✕ ghost Dismiss; failed → bad with the reason, Try again and Stop and start. A cell's
+  `%pip install` result is a `PipResult` in its outputs; after Restart its restart row turns good ("Kernel
+  restarted · X v is in use").
   **Start kernel** is a `Drawer` whose "Where it runs" is a `.runnerseg` (a grid of `aria-pressed` buttons:
   name over a muted one-line note), then an info `Callout` saying where the files live and when it stops.
   Picking a paid machine opens `PaidConfirmDrawer` in **session mode** instead, with the same "Where it runs"
@@ -395,6 +404,12 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-26 (M9b §9b.13)**: installs into a running kernel. `Callout` gains the `good` tone; new
+  `PipResult` (`.nb-pip` rows toned good / warn / bad, `.nb-pip-run` spinner line) for a cell's `%pip
+  install`; the requirements notice (`ReqsChanged`) replaces §9b.12's "stop and start" bar with the states
+  above (new / fresh / installing / waiting / installed / failed). The info tone stays the system's grey
+  rather than the mock's accent-weak. An open requirements.txt in the workspace follows lines a live install
+  adds (reloads when nothing is unsaved; appends them to a pending edit otherwise).
 - **2026-12-26 (M14b)**: trend, badges, "I disagree" and "Replying about". `Trend` in the scorecard's done
   header; `ScoreBadge` in the rail and the reader's pass rows; `Scorecard` `onDisagree`; `Composer` gains
   `header` and `prefill`; `AnswerChip` gains `variant="static"` and "Reply about this" (`onReply`);

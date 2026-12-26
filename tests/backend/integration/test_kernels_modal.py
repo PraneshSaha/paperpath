@@ -228,3 +228,50 @@ def test_volumes_dont_attach_to_modal_kernels_yet_and_the_estimate_is_for_a_sess
     assert r.status_code == 409 and "Modal gets volumes next" in r.text, r.text
     assert not [x for x in fake_modal.CALLS if x["op"] == "create"]  # nothing was started, nothing held
     assert est(c, e, idle_minutes=30, deadline_minutes=60)["month_spent"] == 0
+
+
+# ---- installs into the running kernel (docs/phases/M9b.md §9b.13) ------------------------------------------
+def test_installs_reach_a_modal_kernel_over_stdin(app_client, settings, fake, tmp_path, monkeypatch):
+    """A `%pip` cell and the notice's Install, through the outbox and the bridge; uv isn't at the image's
+    /.uv/uv here, so the kernel falls back to the one on its PATH (pointed at hand-built wheels, offline)."""
+    import shutil
+
+    from tests.backend.fixtures import ppzq_wheels
+
+    if not shutil.which("uv"):
+        pytest.skip("uv isn't installed")
+    wheels = ppzq_wheels.build(tmp_path / "wheels")
+    for k, v in ppzq_wheels.offline_env(wheels, tmp_path / "uvcache").items():
+        monkeypatch.setenv(k, v)
+    c = app_client
+    c.put("/api/runners/modal", json={**TOKEN, "budget": 2, "monthly_cap": 10})
+    e, rel, ids = setup_nb(
+        c, settings, ["%pip install ppzq-dep", "import ppzq_dep, ppzq_tool\nprint('both', ppzq_dep.OK)"]
+    )
+    r = start(c, e, rel, est(c, e, idle_minutes=30, deadline_minutes=60))
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    assert kernel_is(c, e, rel, "idle", 120)
+    cfg = json.loads(
+        (settings.home / "experiments" / e / ".paperpath" / "kernels" / sid / "config.json").read_text()
+    )
+    assert cfg["uv"] == "/.uv/uv"
+    run(c, e, rel, ids[0])
+    v = wait(lambda: (v := nb(c, e, rel)) and v["cells"][0]["execution_count"] and not v["marks"] and v, 120)
+    pip = [o for o in v["cells"][0]["outputs"] if o["k"] == "pip"]
+    assert pip and pip[0]["items"][0]["status"] == "installed", v["cells"][0]["outputs"]
+    folder = settings.home / "experiments" / e
+    assert "ppzq-dep" in (folder / "requirements.txt").read_text()
+    # the notice's Install: the lines travel as `pkgs` through the bridge
+    now = (folder / "requirements.txt").read_text()
+    c.put(f"/api/experiments/{e}/file", json={"path": "requirements.txt", "text": now + "ppzq-tool\n"})
+    r = c.post(f"/api/experiments/{e}/notebook/kernel/install", params={"path": rel})
+    assert r.status_code == 200 and r.json() == {"queued": ["ppzq-tool"]}, r.text
+    k = wait(
+        lambda: (k := nb(c, e, rel)["kernel"]) and (k.get("install") or {}).get("state") == "done" and k, 120
+    )
+    assert k and k["install"]["result"]["items"][0]["status"] == "installed" and k["reqs"] is None
+    run(c, e, rel, ids[1])
+    assert wait(lambda: "both True" in cell(c, e, rel, 1), 60)
+    assert c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel}).status_code == 200
+    assert wait(lambda: nb(c, e, rel)["kernel"] is None, 60)

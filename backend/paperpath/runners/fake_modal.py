@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from paperpath.runners import _pp_pkgs as pkgs
 from paperpath.runners.modal_client import SESS, VOL, ModalError, SandboxInfo, message, removable
 
 TOKEN_ID = "ak-fake-test"
@@ -159,6 +160,9 @@ class FakeModal:
         time.sleep(0.3)  # Modal takes a moment to schedule a sandbox
         sid = "sb-" + uuid.uuid4().hex[:12]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        # uv settings from this process (a test points uv at a wheel folder, offline; Modal's own sandboxes
+        # have none): what a session kernel's live installs use (docs/phases/M9b.md §9b.13)
+        env.update(pkgs.uv_env_from(dict(os.environ)))
         live = None
         if session:  # the sessions Volume as this sandbox sees it: a copy made now, committed by `sync`
             committed = self._vol(f"{install}-sessions")

@@ -36,13 +36,10 @@ CLOCK = time.monotonic if CFG.get("clock", "monotonic") == "monotonic" else time
 CELL_CAP = int(CFG.get("cell_cap") or 5 * 1024 * 1024)
 FLUSH_S = 0.2
 HEARTBEAT_S = float(CFG.get("heartbeat_s") or 10)
-# pip inside the kernel (docs/phases/M9b.md §9b.12): the env has no pip of its own (uv), so a bare `pip` would
-# reach some other Python; packages come from requirements.txt. One sentence, for the shims and the magics.
-PIP_MSG = (
-    "pip doesn't install into this notebook. Add the package to requirements.txt (one per line), then stop the "
-    "kernel and start it again: PaperPath installs it first, here and on remote machines."
-)
+# packages installed into a running kernel (docs/phases/M9b.md §9b.13): `<kdir>/overlay`, first on the kernel's
+# path; uv and its settings come from `pkgs.json` (written here), never from the kernel's env
 GUARD_BIN = os.path.join(KDIR, "bin")
+OVERLAY = os.path.join(KDIR, "overlay")
 STARTUP = os.path.join(KDIR, "pp_startup.py")
 
 lock = threading.RLock()
@@ -53,6 +50,7 @@ st = {
 }  # fmt: skip
 last_activity = CLOCK()
 stop_requested = {"reason": None}
+withdrawn: set[tuple[int, int]] = set()  # (gen, seq) of queued installs answered `aborted` by a withdraw
 
 
 def save() -> None:
@@ -88,8 +86,18 @@ def kernel_env() -> dict:
     env.setdefault("LANG", "C.UTF-8")
     bindir = os.path.dirname(sys.executable)
     env["PATH"] = os.pathsep.join(
-        [GUARD_BIN, bindir, "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        [
+            GUARD_BIN,
+            os.path.join(OVERLAY, "bin"),
+            bindir,
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
     )
+    env["PYTHONPATH"] = OVERLAY  # the kernel and every Python it starts import what was installed live
     env["PYTHONUNBUFFERED"] = "1"
     env["MPLBACKEND"] = "module://matplotlib_inline.backend_inline"
     # "{kdir}" in a value is this kernel dir (a remote volume's path is relative to it)
@@ -97,62 +105,52 @@ def kernel_env() -> dict:
     return env
 
 
-# ---- pip guards (§9b.12) ----------------------------------------------------------------------------
-# Runs as the kernel's startup file (IPKernelApp.exec_files): `!pip …`, `x = !pip …`, `!python -m pip …`,
-# `%pip` and `%uv` print the sentence and do nothing. A shell's own startup files can reorder PATH, so the
-# shell commands are caught here, before any shell; the shims on PATH are the second line.
+# ---- live installs (§9b.13) ------------------------------------------------------------------------
+# The kernel's startup file (IPKernelApp.exec_files, so every start, Restart included): the overlay's .pth
+# files, then `%pip`, `%uv pip`, `!pip …`, `x = !pip …` and `!python -m pip …` install through _pp_pkgs.
 _STARTUP_SRC = """\
-def _pp_guard_pip():
-    import re
+def _pp_live_installs():
+    import importlib.util
     import sys
 
-    ip = get_ipython()
-    msg = %(msg)r
-    pip_cmd = re.compile(r"\\s*(?:pip(?:3(?:\\.\\d+)?)?|python(?:3(?:\\.\\d+)?)?\\s+-m\\s+pip)(?:\\s|$)")
-
-    def say(*_a, **_k):
-        print(msg, file=sys.stderr)
-
-    system, getoutput = ip.system, ip.getoutput
-
-    def guarded_system(cmd, *a, **k):
-        if pip_cmd.match(cmd):
-            say()
-            ip.user_ns["_exit_code"] = 1
-            return None
-        return system(cmd, *a, **k)
-
-    def guarded_getoutput(cmd, *a, **k):
-        if pip_cmd.match(cmd):
-            say()
-            from IPython.utils.text import SList
-
-            return SList([])
-        return getoutput(cmd, *a, **k)
-
-    ip.system = guarded_system
-    ip.getoutput = guarded_getoutput
-    for name in ("pip", "uv"):
-        ip.register_magic_function(say, "line", name)
+    kdir = %(kdir)r
+    spec = importlib.util.spec_from_file_location("_pp_pkgs", kdir + "/_pp_pkgs.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_pp_pkgs"] = mod
+    spec.loader.exec_module(mod)
+    mod.startup(kdir, get_ipython())
 
 
-_pp_guard_pip()
-del _pp_guard_pip
+_pp_live_installs()
+del _pp_live_installs
 """
 
 
 def install_guards() -> None:
-    """Once per supervisor (restarts reuse them): `bin/pip`, `bin/pip3`, `bin/pip3.<minor>` shims that say the
-    sentence and fail, and the kernel's startup file."""
+    """Once per supervisor (restarts reuse them): the empty overlay, `pkgs.json` (uv, the overlay, uv's
+    allowlisted settings from config.json and from this process's env), the `bin/pip*` shims (reached only
+    from a subprocess or `%%bash`: they say to use `%pip`), and the kernel's startup file."""
+    import _pp_pkgs as pkgs
+
+    os.makedirs(os.path.join(OVERLAY, "bin"), exist_ok=True)
+    env = pkgs.uv_env_from(dict(os.environ), {str(k): str(v) for k, v in (CFG.get("uv_env") or {}).items()})
+    uv = CFG.get("uv") or ""
+    if not (uv and os.path.isfile(uv)):
+        import shutil
+
+        uv = shutil.which("uv") or uv
+    kcli.atomic_write(
+        os.path.join(KDIR, "pkgs.json"), json.dumps({"uv": uv, "overlay": OVERLAY, "env": env}).encode()
+    )
     os.makedirs(GUARD_BIN, exist_ok=True)
-    shim = f"#!/bin/sh\necho {_sh_quote(PIP_MSG)} >&2\nexit 1\n"
+    shim = f"#!/bin/sh\necho {_sh_quote(pkgs.USE_PIP)} >&2\nexit 1\n"
     for name in ("pip", "pip3", f"pip3.{sys.version_info.minor}"):
         path = os.path.join(GUARD_BIN, name)
         with open(path, "w") as f:
             f.write(shim)
         os.chmod(path, 0o755)
     with open(STARTUP, "w") as f:
-        f.write(_STARTUP_SRC % {"msg": PIP_MSG})
+        f.write(_STARTUP_SRC % {"kdir": KDIR})
 
 
 def _sh_quote(text: str) -> str:
@@ -285,11 +283,34 @@ def pending(gen: int) -> list[dict]:
 
 
 def abort(gen: int, req: dict) -> None:
-    o = Out(gen, req)
-    o.emit({"t": "done", "status": "aborted", "execution_count": None})
-    o.close()
+    if (gen, req["seq"]) not in withdrawn:  # a withdrawn install has its answer already
+        o = Out(gen, req)
+        o.emit({"t": "done", "status": "aborted", "execution_count": None})
+        o.close()
     with lock:
         st["done_seq"] = max(st["done_seq"], req["seq"])
+
+
+def withdraw(gen: int) -> None:
+    """The notice's second click: every install still queued (not the one running) ends `aborted` now; the
+    main loop skips it when its turn comes."""
+    for req in pending(gen):
+        if req.get("pkgs") is not None and req["seq"] != st["seq"] and (gen, req["seq"]) not in withdrawn:
+            o = Out(gen, req)
+            o.emit({"t": "done", "status": "aborted", "execution_count": None})
+            o.close()
+            withdrawn.add((gen, req["seq"]))
+
+
+def code_of(gen: int, req: dict) -> tuple[str, bool]:
+    """What the kernel runs, and whether it goes into its history. An install's lines go to a file the kernel
+    reads; its code is fixed (integers only), never built from them (§9b.13)."""
+    if req.get("pkgs") is None:
+        return req.get("code", ""), True
+    kcli.atomic_write(
+        os.path.join(KDIR, "pkgs-in", f"{int(gen)}-{int(req['seq'])}.json"), json.dumps(req["pkgs"]).encode()
+    )
+    return f"import _pp_pkgs; _pp_pkgs.queued({int(gen)}, {int(req['seq'])})", False
 
 
 def run(gen: int, req: dict) -> tuple[str, str | None]:
@@ -298,7 +319,8 @@ def run(gen: int, req: dict) -> tuple[str, str | None]:
     with lock:
         st["busy"], st["seq"] = True, req["seq"]
     save()
-    msg_id = kc.execute(req.get("code", ""), store_history=True, allow_stdin=False, stop_on_error=False)
+    code, history = code_of(gen, req)
+    msg_id = kc.execute(code, store_history=history, allow_stdin=False, stop_on_error=False)
     bufs: dict[str, str] = {}
     last_flush = time.monotonic()
     count = None
@@ -322,6 +344,8 @@ def run(gen: int, req: dict) -> tuple[str, str | None]:
                     log(f"interrupt failed: {e}")
             elif op == "keepalive":
                 touch()
+            elif op == "withdraw":
+                withdraw(gen)
             elif op in ("restart", "shutdown") and cut is None:
                 cut = op
         if cut or stop_requested["reason"] or (DEADLINE and time.time() > DEADLINE):
@@ -438,8 +462,8 @@ def main() -> None:
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
         install_guards()
-    except OSError as e:  # a guard that can't be written never stops the kernel
-        log(f"pip guards not written: {e}")
+    except Exception as e:  # live installs that can't be set up never stop the kernel
+        log(f"live installs not set up: {e}")
     try:
         start_kernel()
     except Exception as e:
@@ -453,6 +477,8 @@ def main() -> None:
             if op == "keepalive":
                 touch()
                 save()
+            elif op == "withdraw":
+                withdraw(st["gen"])
             elif op == "restart":
                 restart()
                 aborted_batches.clear()
@@ -465,6 +491,9 @@ def main() -> None:
         if not kernel_alive():
             end("crashed")
         for req in pending(st["gen"]):
+            if (st["gen"], req["seq"]) in withdrawn:
+                abort(st["gen"], req)
+                continue
             if req.get("batch") in aborted_batches:
                 abort(st["gen"], req)
                 continue
