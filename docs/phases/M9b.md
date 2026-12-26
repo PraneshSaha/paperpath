@@ -659,6 +659,428 @@ The user ran `!pip3 install opencv-python` in a notebook: the kernel env (uv, no
   install gate, the event), `test_security.py` (a separate build served), `ReqsChanged.test.tsx`; m9b
   section G (G1–G8).
 
+## 9b.13 Install packages into a running kernel (2026-12-26)
+The user: "We need a way to install packages without having to always stop and start my notebook - that's
+very inefficient". After §9b.12 every new package costs a Stop, a new env and a Start, and the kernel's
+state is lost. This section replaces §9b.12's refusal outright (no back compat):
+- `%pip install X` in a cell installs X into the running kernel, and `import X` works in the next cell;
+- requirements.txt gets the line, so the next Start builds a proper env;
+- the requirements notice gains **Install into this kernel**.
+
+Asking for another version of a package the kernel has already imported installs it and says "restart the
+kernel to use it"; Restart keeps what was installed. Removing a package still takes Stop and start, and the
+notice says so. Uninstalling isn't offered. Mock approved by the user (`live-install-mock.html`: its tabs are
+pip in a cell, Already loaded, Edited requirements.txt, Removed a line, Install fails). Reviewed by Fable,
+15 findings, all taken (Review log below).
+
+**What exists today** (read from the code)
+- **Envs are content-addressed and shared.** `envs.env_hash` (runners/envs.py:51) hashes the `normalise`d
+  requirements, and `envs.install` (envs.py:102) builds `~/.paperpath/envs/<hash>` with `uv venv` + `uv pip
+  install --python`. Hosts do the same in `remote.install_env` / `ensure_env` (runners/remote.py:395, 421),
+  under `<base>/envs/<hash>`; `volume_sync.python_for` (services/volume_sync.py:493) names that python.
+  Modal bakes the list into an image with `Image.uv_pip_install` (runners/modal_client.py:296), which copies
+  uv to `/.uv/uv` in the image (modal `_image.py`, `UV_ROOT`). Several sessions and runs share one env, so
+  nothing may install into it.
+- **The session row has only `env_hash`** (sql/schema/09_journal.sql, notebook_sessions). The packages that
+  hash was built from are in `impl_envs.packages_json` (`impl.ensure_env_row`, services/impl.py:245, called
+  by `kernels.session_env`, services/kernels.py:114, at every start). `kernels.reqs_changed` (kernels.py:106)
+  compares hashes only. It can't tell an addition from a removal, and it knows nothing about packages
+  installed later.
+- **The supervisor** (runners/_pp_kernel.py):
+  - `kernel_env` (:84) builds the kernel's env from an allowlist: PATH = `<kdir>/bin`, the env's bindir,
+    system dirs; no `UV_*`, no proxies, no `VIRTUAL_ENV`.
+  - `install_guards` (:144) writes the `bin/pip*` shims and `pp_startup.py` once.
+  - ipykernel starts with `--IPKernelApp.exec_files` (:175), so the startup file runs at every kernel
+    start, Restart included.
+  - `_STARTUP_SRC` (:104) wraps `ip.system` / `ip.getoutput` for `pip`, `pip3`, `pip3.N` and `python[3[.N]]
+    -m pip`, and replaces `%pip` and `%uv`; all of them print `PIP_MSG` (:41).
+  - Restart (`restart`, :405) keeps the kernel folder; Stop ends the supervisor.
+- **Kernel folders:**
+  - on this Mac: `<experiment>/.paperpath/kernels/<sid>` (`kernels.kdir`, :123), kept after the session ends;
+  - on a host: `<base>/kernels/<sid>` (`SshLink.kd`, :167), deleted by `_clear_host` (:1544) through
+    `_pp_kcli.remove` (runners/_pp_kcli.py:119), which checks the path strictly;
+  - on Modal: a fresh temp folder on the sandbox's own disk (`_pp_mbridge.boot`,
+    runners/_pp_mbridge.py:339), gone with the sandbox.
+
+  The files copied in are listed three times (`_spawn` :798, `_start_modal` :892, `_set_up` :922).
+- **The kernel can't reach PaperPath.** On hosts and Modal there's no route back; on this Mac the
+  LocalhostGuard and the kernel's scrubbed env are deliberate. Everything PaperPath learns from a kernel
+  comes through the request and output files (`_pp_kcli`), on every kind, Modal included (`execute` over
+  `in`).
+  - `Kernels.run` (kernels.py:969) records a request, then writes it.
+  - `_apply_outputs` (:1366) rebuilds a request's outputs from its whole out file and writes them into the
+    cell (`nbs.set_outputs`).
+  - `notebook_requests.cell_id` is NOT NULL (09_journal.sql), and cell ids match `notebooks._CELL_ID`
+    (services/notebooks.py:39).
+  - The Modal bridge copies only `seq, batch, cell_id, code` from an `execute` (_pp_mbridge.py:150).
+  - Finished requests are counted by `_ticks`, by `_end` (the "ran any cell" count and the session journal
+    entry) and by the journal list (services/experiments.py:726–727).
+- **Outputs are rendered through an allowlist** (`notebooks.render_outputs`, services/notebooks.py:272).
+- **requirements.txt** is saved by `PUT /experiments/{eid}/file` (api/journal.py:276), which takes no lock
+  and publishes `journal.changed`.
+  - The notebook view adds `reqs_changed` (api/journal.py:346), shown by `ReqsChanged`
+    (frontend/src/routes/journal/Notebook.tsx:574, used at :409).
+  - The Files editor (`FileView`, frontend/src/components/journal/FileView.tsx:58–110) seeds its text once
+    and autosaves after 600 ms, so a server-side write to an open file would be lost at the next keystroke.
+
+**What the code ruled out** (checked with uv 0.11.10 and hand-made wheels, offline)
+1. **A plain `uv pip install --target <overlay> --python <env python>` ignores the env.** With `ppa==1.0` in
+   the env, installing `ppb` (needs `ppa>=1.0`) put `ppa 2.0` *and* `ppb` into the overlay; `--prefix` does
+   the same. Dependencies must be resolved against what's installed (step 3 below).
+2. **There's no way to forward `%pip` to the server.** Host and Modal kernels can't reach PaperPath, and
+   opening a route would undo the localhost model. So the install runs **in the kernel**, on the kernel's
+   machine, with the kernel's rights. The server sends installs through the existing request queue and
+   reads results from the existing output channel. One install function serves every entry point and every
+   kind.
+3. **`sys.path` alone isn't enough.** Children (`!python x.py`, `subprocess`, multiprocessing) wouldn't see
+   it. **`PYTHONPATH` alone isn't enough either:** it never runs `.pth` files. Both are used (below).
+4. **uv isn't on the kernel's PATH, and uv's settings are kept out of the kernel's env.** On this Mac uv
+   lives in `~/.local/bin`; a host's is found through `remote._PATH_PREFIX` (remote.py:102); Modal's is
+   `/.uv/uv`.
+5. **Running uv from `<kdir>` doesn't hide the experiment's `pyproject.toml` / `uv.toml` on this Mac**,
+   because the kernel folder sits inside the experiment and uv walks up from its cwd.
+6. **`UV_NO_INDEX=1` is ignored by uv 0.11.10**, so tests built on it would reach PyPI.
+
+**Design**
+- **One helper, `runners/_pp_pkgs.py`.** It uses the standard library only, is typed and checked by mypy,
+  and is importable by the server.
+  - It goes into every kernel folder; the three copy lists become one `KERNEL_FILES` constant, used by
+    `_spawn`, `_set_up` and `_start_modal`.
+  - It defines the two rules both sides use:
+    - `REQ`: one strict requirement pattern: a name, optional extras, optional version specifiers; no `@`,
+      `;`, `#`, URL or path.
+    - `canon(name)`: the PEP 503 canonical name (lowercase; runs of `-`, `_`, `.` become `-`).
+
+    The server imports both for validating results, for `add_requirements` and for `reqs_delta`.
+    `envs.name_of`, which doesn't fold `.`, stays only for the env hash.
+  - `install(args, *, on_line) -> Result` runs in the kernel process. Its steps:
+  1. **Parse** pip-style args.
+     - `install` takes `REQ` requirements plus `-q`, `-U/--upgrade` and `--no-save` (ours).
+     - `list` and `freeze` print env + overlay.
+     - Anything else is refused with one sentence: `uninstall`, `show`, `-e`, `-r`, URLs, paths, index
+       flags, `--user`, `-t`. "Removing or changing packages this way needs a fresh kernel: edit
+       requirements.txt, then Stop and start."
+  2. **What's installed:** `importlib.metadata.distributions()` over the kernel's real `sys.path`, overlay
+     included; the first one of each canonical name wins, as imports do.
+  3. **Resolve: one `uv pip compile`.**
+     - Its input: the requested lines, plus every *other* installed distribution as a `name==version`
+       requirement. A requested name loses its own pin, so `numpy==1.26.4` may replace an installed 2.1.3.
+       `-U` asks for the newest version of the requested names only.
+     - So the resolution can't move anything that wasn't asked for, and it checks that everything already
+       installed still fits (dependents included).
+     - The new packages are the resolution minus installed (name, version). If none are new, the item is
+       `already`.
+     - If compile fails, the item is `failed` with uv's message. When the cause is a package already here,
+       uv's conflict message names the pair, and the card adds "change requirements.txt, then Stop and
+       start".
+  4. **Install only the new ones:** `uv pip install --python <sys.executable> --target <overlay> --no-deps
+     <name==version …>`. Checked:
+     - it adds only those packages;
+     - a second run makes no changes;
+     - uv takes `<overlay>/.lock` itself;
+     - console scripts land in `<overlay>/bin`, with the env's python as their interpreter.
+
+     A version that replaces an env package lives in the overlay and shadows the env copy, because the
+     overlay comes first on the path and importlib.metadata reads the same order.
+  5. **After:** `importlib.invalidate_caches()` and `site.addsitedir(overlay)`, which runs new `.pth` files.
+     Then, for each new distribution, its top-level names from
+     `importlib.metadata.packages_distributions()`:
+     - a name already in `sys.modules` gives **`restart`**: installed, and a Restart puts it in use. This is
+       the mock's "Already loaded" case.
+     - a name whose `importlib.util.find_spec` doesn't resolve into the overlay gives **`stop_start`** (for
+       example a sub-package of an env regular package): installed but unusable here, so Stop and start.
+     - otherwise **`installed`**.
+  - **How uv runs:**
+    - uv and its settings come from `<kdir>/pkgs.json` (below), never from the kernel's env.
+    - uv's env is the kernel's env minus `VIRTUAL_ENV`, plus `pkgs.json`'s allowlisted variables.
+    - It runs from a neutral cwd (`/`) with absolute paths, so no project config is read; user-level uv
+      config still applies.
+    - Both `--python` and `--target` are always passed, so nothing is ever written into the shared env.
+  - **Interrupt** (Ctrl-C) stops uv (terminate, then kill) and returns `failed: interrupted`. The overlay is
+    listed again, so the result says what actually landed.
+  - **The result** goes back as one `display_data` with MIME `application/vnd.paperpath.pip+json`, plus a
+    `text/plain` fallback (Jupyter elsewhere shows the sentence). Its shape:
+    `{v: 1, save, items: [{req, name, status: installed|restart|stop_start|already|failed|refused, version,
+    loaded, message}]}`. uv's own lines stream into the cell as stdout before it.
+- **Overlay and kernel env.** The overlay is `<kdir>/overlay` on every kind: on this Mac under the
+  experiment's `.paperpath/kernels/<sid>`, on a host under `kernels/<sid>`, on Modal on the sandbox's disk.
+  - `kernel_env` adds `PYTHONPATH=<kdir>/overlay` (the folder is made empty in `main()`) and puts
+    `<kdir>/overlay/bin` on PATH after `<kdir>/bin`. The kernel and every Python it starts import the same
+    packages; children don't get `.pth` effects.
+  - `pp_startup.py` calls `site.addsitedir(overlay)` at **every kernel start**, so `.pth` files still run
+    after a Restart.
+  - The overlay is first on the path, so a requested replacement wins after a Restart.
+  - **Restart** (in place) keeps the folder, so the overlay stays.
+  - **Stop / end** removes the overlay:
+    - On this Mac, `_pp_kcli.remove_overlay(kernels_dir, sid)`, beside `remove`, does it with the same
+      checks: a SID-shaped id, a real `kernels` parent, not a link, and the realpath equal to
+      `<kernels>/<sid>/overlay`. It then calls `shutil.rmtree` on that literal path, with no shell. `_end`
+      and the `boot` sweep (ended sessions' leftovers) call it.
+    - Hosts: `_clear_host` already deletes `kernels/<sid>`. Pods and Modal go away.
+    - The next Start builds the env from requirements.txt, as today.
+- **uv per kind: `pkgs.json`.**
+  - **Where the path comes from.** `config.json` gains `uv` and `uv_env`, written where `_config` is
+    (kernels.py:787):
+    - this Mac: `envs.uv_binary()`, and as `uv_env` only the *extra* part of `envs._uv_env()` (not the
+      scrubbed base);
+    - SSH / RunPod: `remote.uv_path(t)`, a new function: one `command -v uv` with `_PATH_PREFIX`, called in
+      `_set_up` after `ensure_env`, which already needs uv there;
+    - Modal: `modal_client.IMAGE_UV = "/.uv/uv"`, with `shutil.which("uv")` as the fallback.
+  - **What the supervisor writes.** `install_guards` writes `<kdir>/pkgs.json` on every kind: the uv path,
+    the overlay path, and an env. The env is filtered by one allowlist (named `UV_*` settings: index URLs,
+    find-links, offline, cache dir, native TLS, index strategy, HTTP timeout; plus `HTTP(S)_PROXY`,
+    `NO_PROXY`, `SSL_CERT_FILE`, `XDG_CACHE_HOME`). It's applied to `config.json`'s `uv_env` and to the
+    supervisor's own environment, so a host's proxy works. Index credentials are never copied; a private
+    index relies on the user's own uv config or keyring.
+  - If uv is missing, the item is `failed` ("uv isn't available on this machine").
+  - Rejected: adding `uv` to `KERNEL_PINS`. It would rebuild every notebook env once, and it would put a uv
+    on the kernel's PATH that a bare `!uv pip install --python …` could aim at the shared env.
+- **Entry points** (all call `install`). `_STARTUP_SRC` gets `KDIR` substituted, and:
+  - `%pip …` and `%uv pip …` call it.
+  - The `ip.system` / `ip.getoutput` wrapper first expands the line as IPython would (`ip.var_expand(cmd,
+    depth=1)`), then `shlex`-splits it. An argv that starts with `pip`, `pip3` or `pip3.N`, or with any of
+    these followed by `-m pip`, goes to `install`: `python[3[.N]]`, or a path resolving to
+    `sys.executable` (`!{sys.executable} -m pip install x`). So does `uv pip`.
+  - A line with shell operators (`|`, `&&`, `||`, `;`, `>`, `<`, backticks, `$(`) prints the `%pip`
+    sentence instead of being half-parsed.
+  - `x = !pip …` returns an `SList` of the output lines; `_exit_code` is set (0, or 1 when anything
+    failed or was refused).
+  - The PATH shims are the second line, reached only through `%%bash` / `%%sh`, `subprocess` and the like.
+    They now print "Use `%pip install <package>` on its own line in a cell" and exit 1. They can't hand a
+    result back to PaperPath, so they don't install.
+  - `PIP_MSG` and the refusing magics are deleted. The Modal kernel's own `pip` (§9b.12 review item 2) is
+    routed too. Absolute paths to other pips and `subprocess` stay uncovered, as before.
+- **The notice's install** goes through the same queue as cells.
+  - `Kernels.install_added(eid, notebook)` (new) takes the `add` lines that match `REQ`; lines that don't
+    are shown as needing Stop and start and never offered.
+  - It records a `notebook_requests` row with the reserved `cell_id = "pp:install"` (outside `_CELL_ID`'s
+    alphabet, so no cell can have it) and its own batch id, so a Run-all failure doesn't abort it and its
+    failure doesn't abort a batch.
+  - The requirement list travels as JSON in a new request field `pkgs`, never in code text. Code is never
+    built from requirements:
+    - `_pp_kcli.encode` validates the field, and the bridge's key list passes it;
+    - the supervisor writes `pkgs` to `<kdir>/pkgs-in/<gen>-<seq>.json`, then executes the fixed code
+      `import _pp_pkgs; _pp_pkgs.queued(<gen>, <seq>)` (integers only) with `store_history=False`.
+  - It waits behind a running cell. A second click while it's still queued **withdraws** it: a new ctl op
+    `withdraw` (in `CTL_OPS`, sent like any ctl, Modal included) makes the supervisor abort a queued
+    `pp:install` request, and the row ends `aborted`. Once running, it can only be interrupted.
+  - Only one at a time; a second request is refused with 409.
+- **Install progress lives in `self.installs[sid]`** (state, last uv line, result), not in `self.view`,
+  which `_update` and `_unreachable` replace.
+  - `kernel_view` and `_publish` merge it in, and `_apply_outputs` routes `pp:install` lines to it, never to
+    a cell.
+  - It's memory only; after a PaperPath restart it's rebuilt from the open request's out file, which the
+    follower reads from 0.
+  - `_ticks`, `_end`'s "ran any cell" count, the session journal entry decision and the journal counts
+    (services/experiments.py:726–727) all exclude `cell_id = 'pp:install'`. `marks` never sees it.
+- **Results, on the server** (`kernels.apply_install`, one function for both entry points). When a request
+  finishes, `_apply_outputs` takes the last pip MIME from its lines and treats it as untrusted kernel output:
+  - **Validation:** at most 200 items; each `req` must match `REQ` *and* match a requirement the request
+    itself carried. That's `pkgs` for the notice; for a cell, a requirement token in the cell's own code.
+    Anything else is dropped.
+  - **Recording,** in the same DB write as the request's final state: lines with status `installed`,
+    `restart` or `already` go into the new `notebook_sessions.overlay_json`, `{canonical name: line}`.
+  - **Saving,** if `save` (the default) and the status is `installed`, `restart` or `already`:
+    `ex.add_requirements(home, eid, lines)` (new, in services/experiments.py) runs:
+    - a line whose canonical name isn't in requirements.txt is appended;
+    - a line whose name is there with a different text replaces it (the mock: `numpy==1.26.4` replaces
+      `numpy`);
+    - comments and order are kept, and `MAX_FILE` is respected.
+  - `failed`, `refused` and `stop_start` items change nothing.
+  - It then publishes `journal.changed` and `experiment.requirements`.
+  - A finished request is no longer open, so a reattach can't apply a result twice. The write is idempotent
+    by name. Appended lines are named packages only, and the next Start shows them at the install gate like
+    any requirements edit.
+- **`reqs_delta` replaces `reqs_changed`.** `kernels.reqs_delta(c, home, eid, s) -> {add, change, remove} |
+  None` compares the current `session_reqs` with `impl_envs.packages_json` of the session's `env_hash`, by
+  `canon`:
+  - `add`: new names;
+  - `change`: same name, different line;
+  - `remove`: names that are gone.
+
+  A line equal to `overlay_json[name]` is satisfied and drops out of `add` / `change`. So the notice
+  disappears after any live install with the line saved, the "Already loaded" replacement included. The
+  kernel view's `reqs_changed: bool` becomes `reqs: {add, change, remove, installable} | null`, where
+  `installable` is the `REQ`-matching subset of `add`.
+- **Paid machines:** no new confirmation. An install is a request, so it counts as activity (idle doesn't
+  fire) and runs inside the confirmed deadline.
+
+**States** (as the approved mock)
+- **Cell** (`%pip install …`): while running, a spinner line "Installing X into this kernel…"; uv's lines
+  stream in. Then one result card (`PipResult`, from the MIME):
+  - **installed** (good): "X 4.10.0 is ready in this kernel · added to requirements.txt" ("not saved" with
+    `--no-save`). The next cell imports it.
+  - **restart** (warn): "numpy 2.1.3 is already loaded in this kernel. Restart the kernel to use 1.26.4;
+    what you installed stays". The card has a **Restart** button (the existing restart op). After the
+    Restart the card shows "Kernel restarted · numpy 1.26.4 is in use". requirements.txt gets the pinned
+    line.
+  - **stop_start** (warn): installed, but it can't load in this kernel; Stop and start.
+  - **already**: "X 1.2 is already here".
+  - **failed** (bad): uv's error in the output, then "Nothing was installed; requirements.txt is unchanged".
+  - **refused**: what to do instead.
+
+  On Modal, output comes in steps of seconds, as for any cell.
+- **Kernel bar notice** (`ReqsChanged`, `data-testid=nb-reqs-changed`):
+  - **new packages** (info): "`requirements.txt` has N new package(s): names", with **Install into this
+    kernel** and **Stop and start**.
+  - **installing**: a spinner and "Installing names into this kernel…", with only the disabled Install
+    button. While waiting behind a running cell it says so, and clicking Install again withdraws.
+  - **installed** (good): "✓ names is installed in this kernel", with **Dismiss**. The delta is empty, so
+    the notice goes once dismissed or when the view next reloads.
+  - **removed / changed / not installable** (warn): "`requirements.txt` no longer lists X. Removing a
+    package needs a fresh kernel" (or the changed or non-installable lines), with **Stop and start** only.
+    A mix shows Install for the installable additions too.
+  - **failed**: the reason and **Try again**; Stop and start stays.
+  - **offline / remote error**: the host can't be reached (502 from the endpoint, or the bar's existing
+    unreachable state), or the index can't be reached (failed, with uv's sentence). A kernel that ends
+    mid-install takes the notice with it.
+
+**Data / API / events**
+- Migration `0025_kernel_overlay.sql`: `ALTER TABLE notebook_sessions ADD COLUMN overlay_json TEXT`. The
+  schema file and models are regenerated.
+- `POST /experiments/{eid}/notebook/kernel/install?path=` → `{queued: [lines]}`, or `{withdrawn: true}`
+  when one was queued.
+  - 409: no live kernel, still starting, nothing installable, already running.
+  - 502: can't reach the kernel.
+- Kernel view: `reqs` (above), and `install: {state: waiting|installing|done, line, result} | null` from
+  `self.installs`.
+- Notebook view: `render_outputs` allows the pip MIME, validated, as output kind `pip`.
+- Request: optional `pkgs: [lines]` (`_pp_kcli.encode`, the bridge's key list, the supervisor). Ctl op
+  `withdraw`.
+- SSE (frontend/src/lib/sse.ts): **`experiment.requirements`** `{experiment_id, added: [lines]}`.
+  - `FileView` with requirements.txt open follows one rule: append any added line whose canonical name is
+    missing from the editor's text, and save if the text changed. A pending edit is kept, and the server's
+    line is never lost.
+  - `PUT /file` stays lock-free, as today.
+  - `notebook.kernel` carries install progress, and `journal.changed` is still published.
+
+**Tests** (behaviour, not strings; never the network; skip when uv is missing, as test_impl_api.py does)
+- **Fixture:** tiny wheels built by hand with `zipfile`, under names that can't exist on PyPI:
+  - `ppzq-base 1.0` and `2.0`;
+  - `ppzq-dep` (needs `ppzq-base>=1`) and `ppzq-new` (needs `ppzq-base>=2`);
+  - `ppzq-tool` (a console script);
+  - `ppzq-sub` (installs into a sub-package of an env regular package, for `stop_start`).
+
+  uv runs with `UV_OFFLINE=1`, a fresh `UV_CACHE_DIR` and `UV_FIND_LINKS=<wheels>`, through `pkgs.json`.
+  The env is a `uv venv` with `ppzq-base==1.0`, made offline from the same folder.
+- **Unit `test_pp_pkgs.py`:**
+  - `ppzq-dep` adds only itself to the overlay and imports;
+  - `ppzq-base==2.0` installs into the overlay: `restart` when `ppzq_base` is imported, `installed`
+    otherwise, and a fresh interpreter with the overlay first sees 2.0;
+  - `ppzq-new` (needs a newer dependency that wasn't asked for) is `failed`, with the overlay unchanged;
+  - `ppzq-base` is `already`;
+  - an unknown name is `failed`, with the overlay unchanged;
+  - uninstall, show, `-e`, a URL, `-r` and `name @ url` are refused;
+  - `ppzq-tool`'s script runs from `overlay/bin`;
+  - `ppzq-sub` is `stop_start`;
+  - Ctrl-C leaves an honest listing;
+  - an experiment-style `uv.toml` above the kernel folder is not read;
+  - the shared env's file list is identical before and after every case.
+- **`test_kernel_supervisor.py`** (real ipykernel, `SHELL=/bin/zsh`) replaces the pip-guard tests:
+  - each spelling installs and emits the MIME: `%pip install`, `!pip3 install`, `!python -m pip install`,
+    `!{sys.executable} -m pip install`, `%uv pip install`, `x = !pip install` (an SList, `_exit_code`);
+  - `!pip install x && echo` gets the sentence;
+  - `import ppzq_dep` works in the next request, same gen, and in a child `python -c`;
+  - after Restart it still imports, and a `.pth` in the overlay ran;
+  - a `pkgs` request runs `queued`, and `withdraw` aborts a queued one;
+  - the shims print the `%pip` sentence.
+- **`test_reqs_delta.py`** (replaces `test_reqs_changed.py`): add / change / remove, `canon` folding (`a.b`
+  = `a-b`), satisfaction by `overlay_json`, `installable` excluding non-`REQ` lines.
+- **`test_kernels_api.py`:**
+  - a cell install appends to requirements.txt (not with `--no-save`, not on `failed`);
+  - a pinned replacement replaces the line;
+  - events are published;
+  - payload items the request didn't carry are dropped;
+  - the notice delta empties after a cell install and after the endpoint;
+  - the endpoint's request never touches a cell, the execution count, `_ticks`, the journal counts or the
+    session entry;
+  - second click withdraws; 409s;
+  - install state survives `_update` / `_unreachable`;
+  - Stop removes only `<kdir>/overlay`;
+  - the next Start's env includes the line through the install gate.
+- **`test_kernel_links.py` / unit:** `remove_overlay` refuses a planted symlink (overlay → elsewhere), a
+  non-SID id and a fake `kernels` parent, and removes only the overlay.
+- **`test_add_requirements`** (unit): append, replace by canonical name, comments kept, idempotent, size
+  cap, non-`REQ` lines refused.
+- **`test_kernels_ssh.py`:** one cell install on the test sshd (uv env through the sshd's `SetEnv`), with the
+  overlay under `kernels/<sid>` and cleared by `_clear_host`.
+- **`test_kernels_modal.py`:** one install over `in` on FakeModal, with `IMAGE_UV` falling back to the local
+  uv.
+- **vitest:**
+  - `ReqsChanged.test.tsx`: each notice state, Install only for `installable`, only the disabled button
+    while installing, Dismiss;
+  - `PipResult.test.tsx`: each card, and Restart calling the restart op;
+  - `FileView.test.tsx`: `experiment.requirements` with and without a pending edit.
+- **m9b.sh:** section G's G2 (the refusal) is replaced. A new **section T** runs after G, with its server
+  started with `UV_OFFLINE=1`, a fresh `UV_CACHE_DIR` and `UV_FIND_LINKS=$WORK/wheels` (the script builds
+  the wheels). The checks follow the mock's tabs:
+  - T1: start.
+  - T2: a `%pip install ppzq-dep` cell shows the spinner and then installed; the next cell imports it with
+    the kernel gen unchanged.
+  - T3: the open Files editor shows the line, and a keystroke doesn't lose it.
+  - T4: no notice.
+  - T5: saving `ppzq-tool` into requirements.txt shows the notice with Install; installing shows only the
+    disabled button; then the good callout and Dismiss; `!ppzq-tool` runs.
+  - T6: after importing `ppzq_base`, a `%pip install ppzq-base==2.0` cell shows the restart card. Its
+    Restart button gives 2.0 in use, and requirements.txt has the pinned line.
+  - T7: deleting a line shows the warn notice with Stop and start only.
+  - T8: a misspelt name shows failed, with requirements.txt unchanged.
+  - T9: Stop, and `<kdir>/overlay` is gone.
+  - Shots at 390 and 1280.
+
+  H, P and Q get one cell-install check each, with the host's uv pointed at the same wheel folder (the test
+  sshd's `SetEnv`, FakeModal's environment, both with `UV_OFFLINE=1`).
+- **Live check for the user to run:** one `%pip install` in a real Modal session. It confirms `/.uv/uv` is in
+  the session image and the sandbox reaches PyPI.
+
+**Not in scope**
+- Uninstall, and removing packages live.
+- A replacement that breaks an installed dependent: compile fails, and the fix is Stop and start.
+- Installs from URLs, paths, `-e`, `-r` or custom index flags.
+- `pip` reached through `subprocess`, an absolute path, or `%%bash`.
+- Making the shared envs read-only on disk.
+- Runs (`impl_runs`) using an overlay: they build from requirements.txt, which already has the line.
+- `%conda`.
+
+**Review log** (§R… Fable, 2026-12-26, §9b.13, read-only against the code and uv 0.11.10; 15 findings, all
+taken)
+1. The plan contradicted the mock's "Already loaded" tab → a requested name loses its own pin and installs
+   into the overlay; if its import is already loaded the card says restart to use it (Restart button), and
+   the pinned line replaces the requirements line; `reqs_delta` needs no special case.
+2. `UV_NO_INDEX=1` is ignored by uv 0.11.10 → `UV_OFFLINE=1`, a fresh `UV_CACHE_DIR` and `UV_FIND_LINKS`
+   everywhere in tests (sshd, FakeModal, section T); wheel names that can't exist on PyPI.
+3. `cwd=<kdir>` still finds the experiment's uv config (uv walks up) → uv runs from `/` with absolute paths.
+4. `PYTHONPATH` never runs `.pth`, and an `addsitedir` only after installs is lost at Restart →
+   `pp_startup.py` calls `site.addsitedir(overlay)` at every kernel start; children don't get `.pth` effects
+   (said).
+5. The collision check was the wrong question → after an install, `packages_distributions()` names: in
+   `sys.modules` → `restart`; `find_spec` not into the overlay → `stop_start`; the "shadows" note dropped.
+6. Gaps in the `!pip` routing → `var_expand` first, match an argv resolving to `sys.executable`, refuse
+   lines with shell operators, `x = !pip` returns an SList and sets `_exit_code`; `%%bash` reaches only the
+   shim (said).
+7. `pp-install` matches `_CELL_ID` and could collide → `pp:install`.
+8. `self.view[sid]` is replaced by `_update` / `_unreachable` → `self.installs[sid]`, merged into
+   `kernel_view` and `_publish`, rebuilt from the open request after a restart.
+9. More places count requests → `_ticks`, `_end`'s count and journal entry, and experiments.py:726–727 skip
+   `pp:install`; it has its own batch id; a second click withdraws a queued install (ctl `withdraw`).
+10. `envs.normalise` isn't strict enough to trust → one `REQ` pattern and one `canon` in `_pp_pkgs.py`,
+    imported by the server; results accepted only for requirements the request carried.
+11. The notice could offer lines the helper refuses, and building code from requirements is unsafe → only
+    `REQ` lines are installable (others shown as Stop and start); the list travels as JSON (`pkgs`), with
+    fixed code.
+12. uv settings were loosely defined → only `_uv_env()`'s extra part, `pkgs.json` written by
+    `install_guards` on every kind, an allowlist of `UV_*` variables, Modal `/.uv/uv` with a
+    `shutil.which` fallback, and one live Modal check listed for the user.
+13. Removing the overlay on this Mac needs the `kcli.remove` checks → `remove_overlay` beside it (SID,
+    real `kernels` parent, no link, exact realpath, `shutil.rmtree` on the literal path); tested with a
+    planted symlink.
+14. Overbuilt → no third uv call (uv's conflict message names the pair), no fallback for a missing
+    `impl_envs` row, `overlay_json` is `{canonical name: line}`, no `pip show`, `distributions()` on the
+    real `sys.path`, first wins.
+15. The FileView merge and the notice's look → one rule (append missing names, save if changed); `PUT
+    /file` stays lock-free; after an install the notice is a green callout with Dismiss, and while
+    installing shows only the disabled Install button (as the mock).
+
 ## §R Review log
 Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags
@@ -761,3 +1183,6 @@ Fable, 2026-12-26, §9b.12 (pip in a kernel), read-only. 7 findings; all taken:
    **Stop and start** button: stop, then the existing start path on the same machine (through the install
    gate and, for paid machines, the existing confirmation), never skipping either. Recomputed on
    `journal.changed` for the experiment's files.
+
+Fable, 2026-12-26, §9b.13 (live installs), read-only against the code and uv 0.11.10. 15 findings; all taken
+(listed in §9b.13's Review log).
