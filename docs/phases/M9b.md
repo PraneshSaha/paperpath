@@ -622,6 +622,26 @@ Tests: unit `test_rename_files.py`, integration `test_rename_api.py`, vitest `in
 m9b.sh F0 and section N (58/58 with S F E M O X L K R I A D J W N). The "another tab" check (N9) renames
 through the API while the page is open, which is the same SSE path a second tab uses.
 
+## 9b.12 pip inside a kernel says what to do (2026-12-26)
+The user ran `!pip3 install opencv-python` in a notebook: the kernel env (uv, no pip) left `pip3` to
+`/usr/local/bin`, which installed into the Mac's Python 3.13, so `import cv2` failed with no explanation.
+§9b.3 promised `%pip install` → "add it to requirements.txt and restart"; nothing enforced it.
+- **Shell pip.** `_pp_kernel.py` (it runs on every target, so one place) writes `<kdir>/bin/` with `pip`,
+  `pip3` and `pip3.<minor>` (the kernel Python's), each a tiny `sh` script that prints the message to
+  stderr and exits 1, and puts `<kdir>/bin` first on the kernel's `PATH` (before the env's bindir).
+  `python -m pip` already fails ("No module named pip") in the env; covered by the same message through
+  the magic below when typed as `%pip`.
+- **Magics.** `IPYTHONDIR=<kdir>/ipython` with `profile_default/startup/00-paperpath.py` registering line
+  magics `%pip` and `%conda` (and their cell forms) that print the message and do nothing.
+- **The message** (one constant, shared by both): "pip doesn't install into this notebook. Add the package
+  to requirements.txt (one per line), then restart the kernel: PaperPath installs it first, here and on
+  remote machines."
+- **Not covered, on purpose:** an absolute path (`!/usr/local/bin/pip3 …`) and `subprocess` calls.
+- **Tests.** Unit: the shim files, PATH order, the startup file. Integration (local kernel, real
+  ipykernel): `!pip install x`, `!pip3 …`, `%pip install x` each print the message, nothing is installed,
+  the kernel stays alive; `import numpy` still works. Headed: one m9b check that a `!pip3` cell shows the
+  message.
+
 ## §R Review log
 Fable, 2026-12-19, read-only against the code. 20 findings; all accepted.
 1. `orphans(is_live)` never built; the sweep would end live sessions' machines → M9b-2a builds it, tags
@@ -701,3 +721,26 @@ Fable, 2026-12-25, §9b.11 (rename), read-only against the code. 11 findings; al
     accepted, said here.
 Overbuilt, taken: the folder stays fixed (rename only the last part; no mkdir); suffix rule simplified to
 "notebooks keep `.ipynb`; others may change only to an editable suffix, else keep their own".
+
+Fable, 2026-12-26, §9b.12 (pip in a kernel), read-only. 7 findings; all taken:
+1. Restart is in place (same env); nothing reinstalls or notices a changed requirements.txt, and the
+   §9b.3 "restart to use it" notice was never built → the message says "stop the kernel and start it
+   again"; the kernel-bar notice is added to this section (pending the user's word on it).
+2. Modal's kernel Python has pip (debian_slim + uv_pip_install), so `!pip install` works there today and is
+   lost with the sandbox → Modal is blocked on purpose, said here; `python -m pip` isn't caught there.
+3. `!` runs `$SHELL -c`, and zsh sources `~/.zshenv` (it can prepend to PATH) → the startup file also
+   wraps `ip.system`/`getoutput` to catch a leading `pip`, `pip3`, `pip3.N`; PATH shims stay as the second
+   line; the integration test runs under `SHELL=/bin/zsh`.
+4. Missed spellings → `%uv` overridden too; the system wrapper also catches `python -m pip` / `python3 -m
+   pip`; other absolute or minor-specific pips not on our PATH listed as not covered.
+5. `IPYTHONDIR` drops the user's `~/.ipython` and scatters history → keep the default dir; pass the
+   startup file with `extra_arguments=["--IPKernelApp.exec_files=<kdir>/pp_startup.py"]`.
+6. Overbuilt → no cell forms (`%pip` has none); `%conda` left alone (it already refuses outside conda).
+7. Shims written once in `main()` before `start_kernel()`, mode 0755, the minor from `sys.version_info`.
+8. (The user, 2026-12-26, wording approved) **The kernel-bar notice.** While a session is live and the
+   env hash of the current requirements.txt (the same normalise + notebook pins used at start) differs
+   from the session's `env_hash`, the kernel view carries `reqs_changed: true` and the kernel bar shows
+   "requirements.txt changed since this kernel started. Stop and start the kernel to install it." with a
+   **Stop and start** button: stop, then the existing start path on the same machine (through the install
+   gate and, for paid machines, the existing confirmation), never skipping either. Recomputed on
+   `journal.changed` for the experiment's files.
