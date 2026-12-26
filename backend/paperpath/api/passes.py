@@ -206,8 +206,11 @@ async def list_scores(
 
 @router.get("/pass-scores/{score_id}")
 async def get_score(score_id: str, rt: RT) -> dict[str, Any]:
+    """One score's card, with the pass's trend (its last five done scores, §14.6)."""
     with _Err(), rt.db.read() as c:
-        return scores_svc.card(c, score_id)
+        card = scores_svc.card(c, score_id)
+        card["trend"] = scores_svc.trend(c, card["paper_id"], card["pass_no"], card["path_id"])
+        return card
 
 
 class DoneIn(BaseModel):

@@ -4,7 +4,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { answerSavesLanded, passes, usePaperPasses, usePassScore, type PassScoreCard, type ScorePoint, type ScoredQuestion } from "../../lib/passes";
+import { answerSavesLanded, passes, usePaperPasses, usePassScore, type PassScoreCard, type ScorePoint, type ScoredQuestion, type ScoreSummary, type TrendPoint } from "../../lib/passes";
 import { ScoreDots } from "../ui/bits";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
@@ -37,11 +37,67 @@ export function useScoreAgain(paperId: number, passNo: number, pathId: string | 
   });
 }
 
+/** A point the learner disagrees with (M14b): its words, its side, and the question key it's about ("pass" for
+ * "What you might be missing"). */
+export type Disagree = (point: ScorePoint, side: "right" | "wrong" | "missing", key: string) => void;
+
+/** "Score 7.5 of 10" (+ ", answers changed since this score"): a badge's words for screen readers. */
+export function scoreWords(s: ScoreSummary): string {
+  return `score ${s.overall?.toFixed(1)} of 10${s.stale ? ", answers changed since this score" : ""}`;
+}
+
+/** A pass's latest done score beside its name (the wide view's rail, the reader's pass rows; M14b §14.6):
+ * muted and dotted when the answers changed since. Nothing until a score is done. The number is for the eye;
+ * the words (`scoreWords`) are sr-only here, and the rail puts them in its button's name. */
+export function ScoreBadge({ s, n }: { s: ScoreSummary | undefined; n: number }) {
+  if (!s || s.overall == null) return null;
+  return (
+    <span className="score-badge" data-testid={`score-badge-${n}`} data-stale={s.stale} title={s.stale ? "Answers changed since this score" : "Latest score"}>
+      <span aria-hidden>{s.overall.toFixed(1)}</span>
+      <span className="sr-only">, {scoreWords(s)}</span>
+    </span>
+  );
+}
+
+/** The pass's last scores, oldest first (M14b §14.6): a small line and the numbers; a change in the pass's
+ * questions breaks the line and reads "· questions changed ·". The words say it for screen readers. */
+export function Trend({ points }: { points: TrendPoint[] }) {
+  if (points.length < 2) return null;
+  const w = 60, h = 18;
+  const x = (i: number) => (i / (points.length - 1)) * w;
+  const y = (v: number) => h - (v / 10) * h;
+  const segs: number[][] = [];
+  points.forEach((p, i) => (i === 0 || p.break ? segs.push([i]) : segs[segs.length - 1].push(i)));
+  const said = points.map((p, i) => `${p.break ? "questions changed, " : ""}${p.overall.toFixed(1)}${i === points.length - 2 ? ", then" : i < points.length - 1 ? "," : ""}`).join(" ");
+  return (
+    <span className="score-trend" data-testid="score-trend" title={`Your last ${points.length} scores for this pass (different answers only)`}>
+      <svg width={w} height={h} viewBox={`-3 -3 ${w + 6} ${h + 6}`} aria-hidden>
+        {segs.map((seg, k) =>
+          seg.length > 1 ? <polyline key={k} points={seg.map((i) => `${x(i)},${y(points[i].overall)}`).join(" ")} fill="none" stroke="var(--accent)" strokeWidth={1.6} /> : null,
+        )}
+        {points.map((p, i) => (
+          <circle key={i} cx={x(i)} cy={y(p.overall)} r={2.2} fill="var(--accent)" />
+        ))}
+      </svg>
+      <span aria-hidden>
+        {points.map((p, i) => (
+          <span key={p.score_id}>
+            {i > 0 && (p.break ? <span className="score-trend-break" data-testid="trend-break"> · questions changed · </span> : " → ")}
+            <span data-testid="trend-point">{p.overall.toFixed(1)}</span>
+          </span>
+        ))}
+      </span>
+      <span className="sr-only">Scores: {said}</span>
+    </span>
+  );
+}
+
 /**
  * `startedFrom`: the score the thread's review started from (null for older threads, or a review that ran
  * without one). The card shows the pass's latest score; "Rescored since this review started" when that's newer.
+ * `onDisagree` (a thread hosts the card, M14b): each point offers "I disagree", which links a reply to it.
  */
-export function Scorecard({ paperId, passNo, pathId, startedFrom }: { paperId: number; passNo: number; pathId: string | null; startedFrom: string | null }) {
+export function Scorecard({ paperId, passNo, pathId, startedFrom, onDisagree }: { paperId: number; passNo: number; pathId: string | null; startedFrom: string | null; onDisagree?: Disagree }) {
   const pp = usePaperPasses(paperId, pathId);
   const summary = pp.data?.scores?.[String(passNo)];
   const latestId = summary?.score_id ?? startedFrom;
@@ -128,6 +184,7 @@ export function Scorecard({ paperId, passNo, pathId, startedFrom }: { paperId: n
               <small> / 10</small>
             </span>
             <span className="text-xs text-muted">{headline(c)}</span>
+            <Trend points={c.trend ?? []} />
             <span className="flex-1" />
             <Button
               size="sm"
@@ -152,13 +209,13 @@ export function Scorecard({ paperId, passNo, pathId, startedFrom }: { paperId: n
           {expanded && (
             <div className="score-b">
               {c.questions.map((q) => (
-                <Question key={q.n} q={q} paperId={paperId} />
+                <Question key={q.n} q={q} paperId={paperId} onDisagree={onDisagree} />
               ))}
               {c.pass_missing.length > 0 && (
                 <div className="score-miss">
                   <h4>What you might be missing</h4>
                   {c.pass_missing.map((p, i) => (
-                    <Point key={i} side="missing" p={p} paperId={paperId} />
+                    <Point key={i} side="missing" p={p} paperId={paperId} onDisagree={onDisagree && (() => onDisagree(p, "missing", "pass"))} />
                   ))}
                 </div>
               )}
@@ -181,7 +238,8 @@ function headline(c: PassScoreCard): string {
   return `Pass ${c.pass_no} · ${c.answered} of ${c.total} answered`;
 }
 
-function Question({ q, paperId }: { q: ScoredQuestion; paperId: number }) {
+function Question({ q, paperId, onDisagree }: { q: ScoredQuestion; paperId: number; onDisagree?: Disagree }) {
+  const dis = (side: "right" | "wrong" | "missing", p: ScorePoint) => onDisagree && (() => onDisagree(p, side, q.key));
   return (
     <div className="score-q" data-testid="score-question">
       <div className="score-qh">
@@ -190,13 +248,13 @@ function Question({ q, paperId }: { q: ScoredQuestion; paperId: number }) {
         <span className="score-anchor">{q.score == null ? "your own experience" : `${q.score} · ${q.anchor ?? ""}`}</span>
       </div>
       {q.right.map((p, i) => (
-        <Point key={`r${i}`} side="right" p={p} paperId={paperId} />
+        <Point key={`r${i}`} side="right" p={p} paperId={paperId} onDisagree={dis("right", p)} />
       ))}
       {q.wrong.map((p, i) => (
-        <Point key={`w${i}`} side="wrong" p={p} paperId={paperId} />
+        <Point key={`w${i}`} side="wrong" p={p} paperId={paperId} onDisagree={dis("wrong", p)} />
       ))}
       {q.missing.map((p, i) => (
-        <Point key={`m${i}`} side="missing" p={p} paperId={paperId} />
+        <Point key={`m${i}`} side="missing" p={p} paperId={paperId} onDisagree={dis("missing", p)} />
       ))}
     </div>
   );
@@ -205,7 +263,7 @@ function Question({ q, paperId }: { q: ScoredQuestion; paperId: number }) {
 const MARK = { right: "✓", wrong: "✗", missing: "○" } as const;
 
 /** Point text is plain text, never Markdown or links (it's model-written about the learner's answer). */
-function Point({ side, p, paperId }: { side: keyof typeof MARK; p: ScorePoint; paperId: number }) {
+function Point({ side, p, paperId, onDisagree }: { side: keyof typeof MARK; p: ScorePoint; paperId: number; onDisagree?: () => void }) {
   return (
     <div className={`score-pt ${side}`} data-testid={`score-${side}`}>
       <span className="mk" aria-label={side}>
@@ -230,6 +288,11 @@ function Point({ side, p, paperId }: { side: keyof typeof MARK; p: ScorePoint; p
               no page
             </span>
           )
+        )}
+        {onDisagree && (
+          <Button size="sm" variant="ghost" className="score-disagree" onClick={onDisagree} data-testid="score-disagree" aria-label={`I disagree: ${p.text}`}>
+            I disagree
+          </Button>
         )}
       </span>
     </div>

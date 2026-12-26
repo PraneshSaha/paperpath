@@ -24,3 +24,12 @@ pass_review:
     scorecard:
       - {n: 1, score: "3/4", notes: "right: Names the per-region cost (p. 2). missing: What the paper compares against (p. 4)."}
       - {n: 2, score: "0/4", notes: "missing: Not answered yet; the hypothesis is in the introduction (p. 1)."}
+pass_reply:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  review: {pass_no: 1, title: "Understand the claim", scored: false, stale: false, about: "2"}
+  input:
+    question: "I disagree: the hypothesis is stated in the abstract."
+    review_items:
+      - {n: 1, question: "What problem are the authors solving?", answer: "Detectors run the backbone once per region.", removed: false}
+      - {n: 2, question: "What is their central hypothesis?", answer: "Shared features are enough.", removed: false}

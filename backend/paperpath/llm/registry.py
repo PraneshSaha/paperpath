@@ -308,6 +308,12 @@ def _dev_fake_model(name: str) -> Model:
         # a pass review (M14 §14.1.8): paragraphs about an answer start with its marker
         ns = re.findall(r'<answer n="(\d+)">', user)
         if ns:
+            about = re.match(r'<reply_about n="(\d+|pass)"/>\n', user)  # a linked reply (M14b)
+            if about:
+                mark = "[[pass]]" if about.group(1) == "pass" else f"[[A{about.group(1)}]]"
+                lines.append(
+                    f"{mark} On the answer you linked: fair push; check it against the method section."
+                )
             lines.append(f"[[A{ns[0]}]] This answer holds up against the paper; what would change it?")
             if len(ns) > 1:
                 lines.append(

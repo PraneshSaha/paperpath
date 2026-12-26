@@ -151,12 +151,14 @@ class ReviewCtx(BaseModel):
     the scorecard, when there is one, under input.scorecard.
 
     `scored`: this turn carries a scorecard the learner can see (M14 §14.1.3). `stale`: the answers changed
-    after that score."""
+    after that score. `about`: the learner linked this reply to answer n ("2") or the whole pass ("pass"),
+    "" when not (M14b §14.6); set by the server from the request, never from the learner's text."""
 
     pass_no: int = 0
     title: str = ""
     scored: bool = False
     stale: bool = False
+    about: str = ""
 
 
 class ReaderQADeps(BaseDeps):

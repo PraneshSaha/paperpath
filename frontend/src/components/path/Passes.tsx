@@ -8,7 +8,7 @@ import { answerMutationKey, answerSavesLanded, bank, dimKey, passes, passOf, typ
 import { startAsk } from "../../routes/reader/ask";
 import { useReader, type ThreadRun } from "../../routes/reader/store";
 import { useToast } from "../toast";
-import { useScoreAgain } from "./Scorecard";
+import { ScoreBadge, useScoreAgain } from "./Scorecard";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Pill } from "../ui/pill";
@@ -17,6 +17,21 @@ import { StartExperimentDrawer } from "../journal/StartExperiment";
 import { firstOpenPass, isPassLocked } from "./passOrder";
 
 const DOT_WORD = { done: "done", started: "started", open: "open" } as const;
+
+/** Bring an answer box into view and flash it (no animation under reduced motion); `focus` only where the
+ * keyboard won't jump up (not on a phone). Shared by the wide view's answer chips and the reader's Edit answer
+ * (M14 §14.1.8, M14b §14.6). False when the box isn't on screen. */
+export function showAnswerBox(paperId: number, key: string, focus: boolean): boolean {
+  const el = document.getElementById(`ans-${paperId}-${key}`);
+  if (!el) return false;
+  el.scrollIntoView({ block: "center" });
+  el.classList.remove("answer-flash");
+  void el.offsetWidth; // restart the flash if it's still running
+  el.classList.add("answer-flash");
+  setTimeout(() => el.classList.remove("answer-flash"), 1600);
+  if (focus) el.focus({ preventScroll: true });
+  return true;
+}
 
 /** One answer: saves on pause and on blur; selecting text in it offers → Question / → Experiment idea. */
 export function AnswerBox({
@@ -47,7 +62,7 @@ export function AnswerBox({
     onSuccess: (r, v) => {
       last.current = v;
       // keep the cached answers, dots and the pass's score (stale as you type, M14) current without refetching
-      // over what's being typed
+      // over what's being typed; a pass 2 score belongs to this path only, so other paths' caches keep theirs
       const n = String(passOf(k));
       qc.setQueriesData<PaperPasses>({ queryKey: ["passes", data.paper_id] }, (old) =>
         old
@@ -55,7 +70,7 @@ export function AnswerBox({
               ...old,
               strip: r.strip,
               answers: v.trim() ? { ...old.answers, [k]: v } : Object.fromEntries(Object.entries(old.answers).filter(([x]) => x !== k)),
-              scores: r.score ? { ...old.scores, [n]: r.score } : old.scores,
+              scores: r.score && (n !== "2" || old.path?.id === data.path?.id) ? { ...old.scores, [n]: r.score } : old.scores,
             }
           : old,
       );
@@ -151,6 +166,7 @@ export function useDiscuss(data: PaperPasses, onOpen?: OpenReview) {
     },
     onSuccess: (r, passNo) => {
       void qc.invalidateQueries({ queryKey: ["threads", data.paper_id] });
+      useReader.getState().leaveAnswer(false); // a new review: an Edit answer's way back to an older one goes
       if (!r.thread_id) return;
       if (onOpen && location.pathname === `/read/${data.paper_id}/passes`) return onOpen(r.thread_id, r.run_id, passNo);
       inReader(data.paper_id, r.thread_id, { runId: r.run_id });
@@ -192,7 +208,7 @@ export function PassActions({
   const toast = useToast((s) => s.show);
   const isDone = data.done.includes(n);
   const score = data.scores?.[String(n)];
-  const canAgain = !!score && (score.stale || score.status === "failed") && data.grader?.ok;
+  const canAgain = !!score && score.status !== "running" && (score.stale || score.status === "failed") && data.grader?.ok;
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -256,6 +272,18 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
     if (firstOpen !== null) setOpen((s) => (s.has(firstOpen) ? s : new Set(s).add(firstOpen)));
   }, [firstOpen]);
   const [openSet, setOpen] = useState<Set<number>>(() => new Set([firstOpenPass(data.strip) ?? 1]));
+  // the reader's Edit answer (M14b): open that pass, then bring its box into view, flashed (once per request)
+  const focus = useReader((s) => s.focusAnswer);
+  useEffect(() => {
+    if (!focus || handledFocus.has(focus.n)) return;
+    const n = passOf(focus.key);
+    setOpen((s) => (s.has(n) ? s : new Set(s).add(n)));
+    const t = setTimeout(() => {
+      handledFocus.add(focus.n);
+      showAnswerBox(data.paper_id, focus.key, !window.matchMedia("(max-width: 760px)").matches);
+    }, 60);
+    return () => clearTimeout(t);
+  }, [focus?.n]);
   return (
     <div className="flex flex-col gap-2" data-testid="passes">
       {data.passes.map((ps, i) => {
@@ -291,6 +319,7 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
                 {st === "done" ? "✓" : n}
               </span>
               <span className="min-w-0 flex-1">{ps.title}</span>
+              <ScoreBadge s={data.scores?.[String(n)]} n={n} />
               <Pill tone={st === "done" ? "good" : st === "started" ? "acc" : "neutral"}>{DOT_WORD[st]}</Pill>
             </summary>
             <div className="pass-in">
@@ -315,6 +344,9 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
     </div>
   );
 }
+
+/** Edit answer requests already shown (a remount of the accordion doesn't flash the box again). */
+const handledFocus = new Set<number>();
 
 /** Pass 4's "Start an experiment": the journal's own Start drawer (M9a), prefilled from the pass 4 answers
  * (title from the mechanism, hypothesis from the smallest experiment) with this paper attached. */

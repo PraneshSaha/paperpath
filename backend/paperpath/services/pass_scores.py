@@ -307,18 +307,73 @@ def current_hash(
     return answers_hash(pass_no, r["path_id"], r["items"]), r["path_id"]
 
 
+def latest_done(
+    c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None
+) -> sqlite3.Row | None:
+    r: sqlite3.Row | None = c.execute(
+        "SELECT * FROM pass_scores WHERE paper_id = ? AND pass_no = ? AND ifnull(path_id, '') = ? "
+        "AND status = 'done' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (paper_id, pass_no, path_id or ""),
+    ).fetchone()
+    return r
+
+
 def summary(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> dict[str, Any] | None:
-    """The pass's latest score in brief: {score_id, overall, status, stale}, or None."""
+    """The pass's score in brief, or None: the latest row's id and status (running, done, failed) beside the
+    number and stale state of the latest *done* row (M14 §14.6), so a running or failed re-score keeps the
+    last number on the badges. `overall` is None until a score is done."""
     h, pid = current_hash(c, paper_id, pass_no, path_id)
     r = latest(c, paper_id, pass_no, pid)
     if r is None:
         return None
+    done = r if r["status"] == "done" else latest_done(c, paper_id, pass_no, pid)
     return {
         "score_id": r["id"],
-        "overall": r["overall"],
         "status": r["status"],
-        "stale": r["answers_hash"] != h,
+        "overall": done["overall"] if done is not None else None,
+        "stale": done is not None and done["answers_hash"] != h,
     }
+
+
+TREND_POINTS = 5
+
+
+def _keys(row: sqlite3.Row) -> list[str]:
+    res = json.loads(row["result_json"] or "{}")
+    return [str(q["key"]) for q in (res.get("questions") or res.get("items") or [])]
+
+
+def trend(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str | None) -> list[dict[str, Any]]:
+    """The pass's last five done scores, oldest first, ending at the latest done one (M14 §14.6). Answers
+    scored twice (A → B → A) appear once, as their newest score. `break` marks a point whose set of question
+    keys differs from the point before it (a dimension added or removed; a rename or reorder isn't one)."""
+    seen: set[str] = set()
+    rows: list[sqlite3.Row] = []
+    for r in c.execute(
+        "SELECT * FROM pass_scores WHERE paper_id = ? AND pass_no = ? AND ifnull(path_id, '') = ? "
+        "AND status = 'done' AND overall IS NOT NULL ORDER BY created_at DESC, rowid DESC",
+        (paper_id, pass_no, path_id or ""),
+    ):
+        if r["answers_hash"] in seen:
+            continue
+        seen.add(r["answers_hash"])
+        rows.append(r)
+        if len(rows) == TREND_POINTS:
+            break
+    out: list[dict[str, Any]] = []
+    prev: set[str] | None = None
+    for r in reversed(rows):
+        keys = set(_keys(r))
+        out.append(
+            {
+                "score_id": r["id"],
+                "overall": r["overall"],
+                "created_at": r["created_at"],
+                "break": prev is not None and keys != prev,
+            }
+        )
+        prev = keys
+    return out
 
 
 def summaries(c: sqlite3.Connection, paper_id: int, path_id: str | None) -> dict[str, Any]:

@@ -153,6 +153,12 @@ def test_turns_hide_the_prompt_template_and_tool_steps():
         ),
     ]
     turns = turns_from_entries(entries, {"e3": [{"kind": "section", "label": "3"}]})
-    assert turns[0] == {"role": "user", "text": "Why <this>?", "quote": "A & B", "image": False}
+    assert turns[0] == {
+        "role": "user",
+        "text": "Why <this>?",
+        "quote": "A & B",
+        "image": False,
+        "about": None,
+    }
     assert turns[1]["text"] == "Because." and turns[1]["refs"][0]["label"] == "3" and turns[1]["model"] == "m"
     assert len(turns) == 2

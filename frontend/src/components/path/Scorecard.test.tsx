@@ -50,6 +50,7 @@ const card = (over: Partial<PassScoreCard> = {}): PassScoreCard => ({
   older_pdf: false,
   created_at: "2026-12-25T10:00:00+00:00",
   finished_at: "2026-12-25T10:00:20+00:00",
+  trend: [],
   ...over,
 });
 const paper = (over: Partial<PaperPasses> = {}) =>

@@ -240,3 +240,77 @@ def test_the_hash_moves_with_any_answer_question_or_path_change():
     assert ps.answers_hash(1, None, renamed) != h
     assert ps.answers_hash(1, None, base[::-1]) != h
     assert ps.answers_hash(2, "path-1", base) != ps.answers_hash(2, "path-2", base)
+
+
+# ---- M14b §14.6: the trend -----------------------------------------------------------------------------
+def _trend_db():
+    import sqlite3
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE pass_scores (id TEXT PRIMARY KEY, paper_id INTEGER, pass_no INTEGER, path_id TEXT, "
+        "status TEXT, answers_hash TEXT, overall REAL, result_json TEXT, created_at TEXT)"
+    )
+    return c
+
+
+def _score(c, i: int, status: str, h: str, overall, keys, *, pass_no: int = 1, path_id=None, questions=None):
+    import json
+
+    qs = [{"key": k, "question": (questions or {}).get(k, k.upper() + "?")} for k in keys]
+    c.execute(
+        "INSERT INTO pass_scores VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            f"s{i}",
+            1,
+            pass_no,
+            path_id,
+            status,
+            h,
+            overall,
+            json.dumps({"questions": qs}),
+            f"2026-12-26T10:00:{i:02d}",
+        ),
+    )
+
+
+def test_the_trend_is_the_last_five_done_scores_of_different_answers():
+    from paperpath.services.pass_scores import trend
+
+    c = _trend_db()
+    k = ["p1.a", "p1.b"]
+    _score(c, 1, "done", "A", 4.0, k)
+    _score(c, 2, "failed", "B", None, k)  # failed and running rows never count
+    _score(c, 3, "done", "B", 5.0, k)
+    _score(c, 4, "running", "C", None, k)
+    t = trend(c, 1, 1, None)
+    assert [p["overall"] for p in t] == [4.0, 5.0] and not any(p["break"] for p in t)
+    # A → B → A: the answers scored twice appear once, as their newest score, and the line ends at the latest
+    _score(c, 5, "done", "A", 4.5, k)
+    t = trend(c, 1, 1, None)
+    assert [p["score_id"] for p in t] == ["s3", "s5"]
+    # at most five, oldest first
+    for i, h in enumerate("DEFGH", start=6):
+        _score(c, i, "done", h, float(i), k)
+    t = trend(c, 1, 1, None)
+    assert (
+        len(t) == 5
+        and t[-1]["score_id"] == "s10"
+        and [p["overall"] for p in t] == sorted(p["overall"] for p in t)
+    )
+
+
+def test_the_trend_breaks_on_a_changed_set_of_questions_not_on_a_rename():
+    from paperpath.services.pass_scores import trend
+
+    c = _trend_db()
+    _score(c, 1, "done", "A", 3.0, ["p2.x", "p2.y"], pass_no=2, path_id="P")
+    _score(c, 2, "done", "B", 4.0, ["p2.y", "p2.x"], pass_no=2, path_id="P", questions={"p2.x": "Renamed?"})
+    _score(c, 3, "done", "C", 5.0, ["p2.x", "p2.y", "p2.z"], pass_no=2, path_id="P")
+    _score(c, 4, "done", "D", 6.0, ["p2.x", "p2.y", "p2.z"], pass_no=2, path_id="P")
+    # another path's pass 2 is its own line
+    _score(c, 5, "done", "E", 9.0, ["p2.q"], pass_no=2, path_id="Q")
+    t = trend(c, 1, 2, "P")
+    assert [p["break"] for p in t] == [False, False, True, False]
+    assert [p["overall"] for p in trend(c, 1, 2, "Q")] == [9.0]

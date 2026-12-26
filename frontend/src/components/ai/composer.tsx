@@ -1,5 +1,5 @@
 import { ArrowUp, Square } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 
@@ -19,7 +19,10 @@ export function mentionQuery(text: string, caret: number): string | null {
 
 /** Message box for a thread: Enter sends, Shift+Enter adds a line; while an answer runs it offers Stop.
  * With `mentions`, typing @ opens a menu (arrow keys, Enter or Tab picks, Esc closes). `footer` sits under
- * the box (a discussion's rounds and recipients); `onDraft` sees the text as it's typed. */
+ * the box (a discussion's rounds and recipients), `header` above it (a pass review's "Replying about"; the box
+ * is described by it); `onDraft` sees the text as it's typed. `prefill` adds text from outside ("I disagree"):
+ * appended on a new line to what's there, never replacing it, then the box takes focus with the caret at the
+ * end; a new `nonce` adds it again. */
 export function Composer({
   onSend,
   onStop,
@@ -30,6 +33,8 @@ export function Composer({
   autoFocus,
   mentions,
   footer,
+  header,
+  prefill,
   onDraft,
   initial = "",
   label = "Question",
@@ -43,6 +48,8 @@ export function Composer({
   autoFocus?: boolean;
   mentions?: MentionOption[];
   footer?: ReactNode;
+  header?: ReactNode;
+  prefill?: { text: string; nonce: number };
   onDraft?: (text: string) => void;
   /** Text to start with (a draft kept across a remount). */
   initial?: string;
@@ -53,12 +60,25 @@ export function Composer({
   const [idx, setIdx] = useState(0);
   const [closed, setClosed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const headerId = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(160, el.scrollHeight)}px`;
   }, [v]);
+  const valueRef = useRef(v);
+  valueRef.current = v;
+  useEffect(() => {
+    if (!prefill) return;
+    const cur = valueRef.current;
+    const t = prefill.text ? (cur ? `${cur.replace(/\s+$/, "")}\n${prefill.text}` : prefill.text) : cur;
+    if (t !== cur) set(t, t.length);
+    requestAnimationFrame(() => {
+      ref.current?.focus();
+      ref.current?.setSelectionRange(t.length, t.length);
+    });
+  }, [prefill?.nonce]);
   const set = (t: string, c: number) => {
     setV(t);
     setCaret(c);
@@ -109,10 +129,16 @@ export function Composer({
           ))}
         </div>
       )}
+      {header && (
+        <div id={headerId} className="composer-header">
+          {header}
+        </div>
+      )}
       <div className="flex items-end gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface p-1.5 focus-within:border-accent">
         <textarea
           ref={ref}
           aria-label={label}
+          aria-describedby={header ? headerId : undefined}
           value={v}
           rows={1}
           autoFocus={autoFocus}

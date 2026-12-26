@@ -208,3 +208,24 @@ def test_pass_2_without_a_path_has_nothing_to_score(lib_client, paper, settings)
         assert r["path_id"] is None and r["items"] == []
     finally:
         conn.close()
+
+
+def test_a_failed_rescore_keeps_the_last_done_number_on_the_badges(lib_client, paper, fake_ai, monkeypatch):
+    """M14b §14.6: the badges show the latest *done* score; its stale state is against that score's answers."""
+    from tests.backend.integration.test_ask import _spy_runs
+
+    c = lib_client
+    _answer(c, paper, "p1.problem", "Detectors run the backbone once per region, which is slow.")
+    first = _wait(c, c.post(f"/api/papers/{paper}/passes/scores", json={"pass_no": 1}).json()["score_id"])
+    assert first["status"] == "done"
+    put = _answer(c, paper, "p1.hypothesis", "Shared features are enough.")
+    assert put["score"]["overall"] == first["overall"] and put["score"]["stale"] is True
+    _spy_runs(monkeypatch, c.app.app.state.runtime, fail_score=True)
+    sid = c.post(f"/api/papers/{paper}/passes/scores", json={"pass_no": 1}).json()["score_id"]
+    assert _wait(c, sid)["status"] == "failed"
+    s = c.get(f"/api/papers/{paper}/passes").json()["scores"]["1"]
+    assert s["score_id"] == sid and s["status"] == "failed"
+    assert s["overall"] == first["overall"] and s["stale"] is True
+    # the card carries the pass's trend (done scores only)
+    trend = c.get(f"/api/pass-scores/{sid}").json()["trend"]
+    assert [p["score_id"] for p in trend] == [first["id"]]

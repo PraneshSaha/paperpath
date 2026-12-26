@@ -51,6 +51,19 @@ export function knownRef(ref: AnswerRef, items: ReviewItem[]): AnswerRef | null 
   return ns.length ? { kind: "answers", ns } : null;
 }
 
+/** A linked reply's answer as a chip target: the server's n ("2") or "pass" (M14b). */
+export function aboutRef(about: string): AnswerRef {
+  return about === "pass" ? { kind: "pass" } : { kind: "answers", ns: [Number(about)] };
+}
+
+/** "Replying about" a question key (or "pass"): its item in the thread's numbering, null when it isn't there
+ * or was removed (a removed question is never offered, and a link to one is dropped). */
+export function aboutItem(key: string, items: ReviewItem[]): { ref: AnswerRef; n: string } | null {
+  if (key === "pass") return { ref: { kind: "pass" }, n: "pass" };
+  const it = items.find((i) => i.key === key && !i.removed);
+  return it ? { ref: { kind: "answers", ns: [it.n] }, n: String(it.n) } : null;
+}
+
 export function refKey(ref: AnswerRef): string {
   return ref.kind === "pass" ? "pass" : ref.ns.join(",");
 }

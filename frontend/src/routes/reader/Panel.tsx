@@ -1,17 +1,21 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Trash2, X } from "lucide-react";
-import { TagSwatch } from "../../components/ui/bits";
+import { useEffect } from "react";
+import { BackBar, TagSwatch } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Label } from "../../components/ui/card";
 import { reader, type Annotation, type HighlightTag, type Section } from "../../lib/library";
 import { cn } from "../../lib/utils";
-import { ThreadsTab, ThreadView } from "./ask";
+import { ThreadsTab, ThreadView, type AnswerEdit } from "./ask";
 import { useNavigate } from "@tanstack/react-router";
 import { PassAccordion } from "../../components/path/Passes";
+import { isPassLocked } from "../../components/path/passOrder";
+import { ApiError } from "../../lib/api";
+import { qa } from "../../lib/qa";
 import { PrimaryControl } from "../../components/path/Primary";
 import { QueryState } from "../../components/ui/state";
-import { usePaperPasses } from "../../lib/passes";
+import { passOf, usePaperPasses } from "../../lib/passes";
 import { tagColor } from "./overlays";
 import { useReader, type PanelTab } from "./store";
 import { useSteps } from "../../lib/steps";
@@ -55,6 +59,7 @@ export function Panel({
   const setPanel = useReader((s) => s.setPanel);
   const steps = useSteps(paperId, pathId).data;
   const asked = usePaperItems(paperId).data?.items.length ?? 0;
+  const answerEdit = useAnswerEdit(paperId, pathId);
   if (!panel) return null;
   return (
     <aside aria-label="Reader panel" className="flex w-[340px] shrink-0 flex-col border-l border-line bg-surface max-[900px]:absolute max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:z-[20] max-[900px]:shadow-[var(--shadow)]">
@@ -84,9 +89,9 @@ export function Panel({
         {panel === "notes" ? (
           <Notes anns={anns.filter((a) => a.kind !== "thread")} tags={tags} fileId={fileId} onJump={onJump} onChanged={onChanged} />
         ) : panel === "threads" ? (
-          <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} />
+          <ThreadsTab paperId={paperId} onJumpPage={onJumpPage} answerEdit={answerEdit} />
         ) : panel === "passes" ? (
-          <PassesTab paperId={paperId} pathId={pathId} page0={page - 1} onJumpPage={onJumpPage} />
+          <PassesTab paperId={paperId} pathId={pathId} page0={page - 1} onJumpPage={onJumpPage} answerEdit={answerEdit} />
         ) : panel === "questions" ? (
           <QuestionsTab paperId={paperId} pathId={pathId} page={page} />
         ) : (
@@ -180,14 +185,45 @@ function Outline({ sections, page, onJumpPage }: { sections: Section[]; page: nu
   );
 }
 
+/** A pass review's Edit answer in the reader (M14b §14.6): offered only when that answer's box is in this
+ * reader's Passes tab (the question is still in the pass, the pass is open, and pass 2 is this path's). */
+function useAnswerEdit(paperId: number, pathId: string | null): AnswerEdit {
+  const d = usePaperPasses(paperId, pathId).data;
+  const s = useSteps(paperId, pathId).data;
+  return (item, thread) => {
+    if (!d || item.removed || !thread.pass_no) return null;
+    const n = passOf(item.key);
+    if (isPassLocked(d.strip, n, Boolean(s?.primary))) return null;
+    if (n === 2 && (!d.path || d.path.id !== thread.path_id)) return null;
+    return () => useReader.getState().editAnswer(thread.id, item.key);
+  };
+}
+
+/** "← Back to Pass N review" after the reader's Edit answer; dropped if that review was deleted meanwhile. */
+function BackToReview({ threadId }: { threadId: string }) {
+  const leave = useReader((s) => s.leaveAnswer);
+  const q = useQuery({ queryKey: ["thread", threadId], queryFn: () => qa.thread(threadId) });
+  const gone = q.error instanceof ApiError && q.error.status === 404;
+  useEffect(() => {
+    if (gone) leave(false);
+  }, [gone]);
+  if (gone) return null;
+  return (
+    <BackBar onBack={() => leave(true)} testId="back-to-review" className="-mx-3 -mt-3">
+      Back to {q.data?.pass_no ? `Pass ${q.data.pass_no} review` : "the review"}
+    </BackBar>
+  );
+}
+
 /** The five passes (M7 §7.2), or the pass review being discussed ("Discuss this pass"). */
-function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pathId: string | null; page0: number; onJumpPage: (page0: number) => void }) {
+function PassesTab({ paperId, pathId, page0, onJumpPage, answerEdit }: { paperId: number; pathId: string | null; page0: number; onJumpPage: (page0: number) => void; answerEdit: AnswerEdit }) {
   const passThread = useReader((s) => s.passThread);
   const openPassThread = useReader((s) => s.openPassThread);
+  const returnTo = useReader((s) => s.returnPassThread);
   const navigate = useNavigate();
   const q = usePaperPasses(paperId, pathId);
   const s = useSteps(paperId, pathId).data;
-  if (passThread) return <ThreadView key={passThread} id={passThread} paperId={paperId} onBack={() => openPassThread(null)} onJumpPage={onJumpPage} />;
+  if (passThread) return <ThreadView key={passThread} id={passThread} paperId={paperId} onBack={() => openPassThread(null)} onJumpPage={onJumpPage} answerEdit={answerEdit} />;
   const d = q.data;
   const primary = d && (d.path?.state === "primary" || (!pathId && d.primary_on.length > 0));
   const wide = (pass?: number) => void navigate({ to: "/read/$paperId/passes", params: { paperId: String(paperId) }, search: { ...(d?.path ? { path: d.path.id } : {}), ...(pass ? { pass } : {}) } });
@@ -195,6 +231,7 @@ function PassesTab({ paperId, pathId, page0, onJumpPage }: { paperId: number; pa
     <QueryState pending={q.isPending} error={q.error}>
       {d && (
         <div className="flex flex-col gap-3">
+          {returnTo && <BackToReview threadId={returnTo} />}
           {primary ? (
             <Callout>
               Primary paper. Your answers are yours: the tutor reviews them when you ask, and never fills them in. Select text in an answer to send it to your <b>Research</b> board.

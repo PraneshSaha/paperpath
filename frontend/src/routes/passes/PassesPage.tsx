@@ -5,7 +5,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download, ExternalLink, X } from "lucide-react";
-import { DimensionsEditor, PassActions, PassBody, StartFromPass4, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
+import { DimensionsEditor, PassActions, PassBody, showAnswerBox, StartFromPass4, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
+import { ScoreBadge, scoreWords } from "../../components/path/Scorecard";
+import { BackBar } from "../../components/ui/bits";
 import { isPassLocked, shownPass } from "../../components/path/passOrder";
 import { PassDots, PrimaryControl } from "../../components/path/Primary";
 import { useToast } from "../../components/toast";
@@ -109,11 +111,9 @@ export function PassesPage() {
             </header>
             {!d.path && <Callout>This paper isn't on a path you've marked it primary on, so Pass 2 has no dimensions yet. The other passes work anyway.</Callout>}
             {thread && !wide && drawerAside && (
-              <div className="sticky top-0 z-10 flex items-center rounded-[var(--radius-control)] bg-accent-weak px-2 py-1 text-[12.5px]" data-testid="back-to-discussion">
-                <Button size="sm" variant="ghost" onClick={() => setDrawerAside(false)}>
-                  <ArrowLeft size={14} strokeWidth={1.6} /> Back to the discussion
-                </Button>
-              </div>
+              <BackBar onBack={() => setDrawerAside(false)} testId="back-to-discussion" className="z-10 rounded-[var(--radius-control)]">
+                Back to the discussion
+              </BackBar>
             )}
             <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1200px]:grid-cols-[230px_minmax(0,1fr)_minmax(300px,0.7fr)]")}>
               <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
@@ -160,13 +160,14 @@ function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: 
         const n = i + 1;
         const st = data.strip[i];
         const locked = isPassLocked(data.strip, n, inOrder);
+        const score = data.scores?.[String(n)];
         return (
           <button
             key={ps.key}
             type="button"
             aria-disabled={locked || undefined}
             aria-current={n === shown ? "page" : undefined}
-            aria-label={`Pass ${n}: ${ps.title}, ${locked ? `after pass ${n - 1}` : STATE_WORD[st]}`}
+            aria-label={`Pass ${n}: ${ps.title}, ${locked ? `after pass ${n - 1}` : STATE_WORD[st]}${score?.overall != null ? `, ${scoreWords(score)}` : ""}`}
             title={locked ? `After pass ${n - 1}` : ps.title}
             data-testid={`rail-${n}`}
             onClick={() => !locked && onPick(n)}
@@ -181,6 +182,7 @@ function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: 
             </span>
             <span className="min-w-0 flex-1 max-[760px]:hidden">{ps.title}</span>
             {locked && <span className="text-[11.5px] text-muted max-[760px]:hidden">After pass {n - 1}</span>}
+            <ScoreBadge s={score} n={n} />
           </button>
         );
       })}
@@ -257,13 +259,7 @@ function useShowAnswer(review: Thread | undefined, n: number | undefined, paperI
     const target = passOf(key);
     if (target !== shown) return pick(target); // runs again once that pass is on screen
     const t = setTimeout(() => {
-      const el = document.getElementById(`ans-${paperId}-${key}`);
-      if (el) {
-        el.scrollIntoView({ block: "center" });
-        el.classList.add("answer-flash");
-        setTimeout(() => el.classList.remove("answer-flash"), 1600);
-        if (focus) el.focus({ preventScroll: true });
-      }
+      showAnswerBox(paperId, key, focus);
       done();
     }, 60);
     return () => clearTimeout(t);

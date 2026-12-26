@@ -10,20 +10,42 @@ export interface AnswerRefs {
   items: ReviewItem[];
   /** the chip was clicked (or "Go to answer" tapped): show that answer */
   onOpen?: (ref: AnswerRef, anchor: Anchor) => void;
+  /** "Reply about this" (M14b): link the next reply to that answer (`replyKey` says which, if any can be) */
+  onReply?: (key: string) => void;
+}
+
+/** The question key (or "pass") a reply about this chip links to: the first of its answers still in the pass;
+ * null when none is (a removed question is never offered). */
+export function replyKey(ref: AnswerRef, items: ReviewItem[]): string | null {
+  if (ref.kind === "pass") return "pass";
+  return ref.ns.map((n) => items.find((i) => i.n === n)).find((i) => i && !i.removed)?.key ?? null;
+}
+
+function ChipText({ refTo, label }: { refTo: AnswerRef; label: string }) {
+  if (refTo.kind === "pass") return <b>{label}</b>;
+  return (
+    <>
+      {label.slice(0, label.indexOf(":") + 1)} <b>{label.slice(label.indexOf(":") + 2)}</b>
+    </>
+  );
 }
 
 /**
  * "On your answer to: <question>" before a reviewer's paragraph. Hover or focus shows a short excerpt of the
  * learner's current answer (it stays while the pointer is over it; Esc closes it); a tap on a touch screen
- * opens that excerpt instead, since hover never fires there. A click shows the answer itself (`onOpen`).
+ * opens that excerpt instead, since hover never fires there. A click shows the answer itself (`onOpen`); the
+ * excerpt offers "Reply about this" (`onReply`, M14b). `variant="static"`: the same chip as words only, not a
+ * button (the composer's "Replying about" and a linked reply's turn, M14b §14.6); its text is the whole
+ * question (the box only ellipsises it).
  */
-export function AnswerChip({ refTo, refs }: { refTo: AnswerRef; refs: AnswerRefs }) {
+export function AnswerChip({ refTo, refs, variant = "button" }: { refTo: AnswerRef; refs: AnswerRefs; variant?: "button" | "static" }) {
   const btn = useRef<HTMLButtonElement>(null);
   const [peek, setPeek] = useState<{ anchor: Anchor; tapped: boolean } | null>(null);
   const touch = useRef(false);
   const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(hide.current), []);
   const label = refLabel(refTo, refs.items);
+  const reply = refs.onReply ? replyKey(refTo, refs.items) : null;
   const answers = refTo.kind === "answers" ? refTo.ns.map((n) => refs.items.find((i) => i.n === n)).filter((i): i is ReviewItem => !!i) : [];
   const show = (tapped: boolean) => {
     clearTimeout(hide.current);
@@ -37,6 +59,15 @@ export function AnswerChip({ refTo, refs }: { refTo: AnswerRef; refs: AnswerRefs
     setPeek(null);
     if (btn.current) refs.onOpen?.(refTo, anchorOf(btn.current));
   };
+  if (variant === "static")
+    return (
+      <span className={cn("answer-chip static", refTo.kind === "pass" && "pass")} data-testid="answer-chip-static" data-ref={refTo.kind === "pass" ? "pass" : refTo.ns.join(",")} title={label}>
+        <MessageSquareQuote size={12} strokeWidth={1.7} className="shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">
+          <ChipText refTo={refTo} label={label} />
+        </span>
+      </span>
+    );
   return (
     <>
       <button
@@ -57,13 +88,7 @@ export function AnswerChip({ refTo, refs }: { refTo: AnswerRef; refs: AnswerRefs
       >
         <MessageSquareQuote size={12} strokeWidth={1.7} className="shrink-0" aria-hidden />
         <span className="min-w-0 truncate" aria-hidden>
-          {refTo.kind === "pass" ? (
-            <b>{label}</b>
-          ) : (
-            <>
-              {label.slice(0, label.indexOf(":") + 1)} <b>{label.slice(label.indexOf(":") + 2)}</b>
-            </>
-          )}
+          <ChipText refTo={refTo} label={label} />
         </span>
       </button>
       {peek && (
@@ -81,10 +106,27 @@ export function AnswerChip({ refTo, refs }: { refTo: AnswerRef; refs: AnswerRefs
               </div>
             ))}
             {refTo.kind === "pass" && <span className="text-muted">A point about the whole pass.</span>}
-            {peek.tapped && refs.onOpen && (
-              <button type="button" className="self-start text-[12.5px] text-accent underline" onClick={open}>
-                {refTo.kind === "pass" ? "Show the pass" : "Show my answer"}
-              </button>
+            {((peek.tapped && refs.onOpen) || reply) && (
+              <span className="flex flex-wrap gap-3">
+                {peek.tapped && refs.onOpen && (
+                  <button type="button" className="text-[12.5px] text-accent underline" onClick={open}>
+                    {refTo.kind === "pass" ? "Show the pass" : "Show my answer"}
+                  </button>
+                )}
+                {reply && (
+                  <button
+                    type="button"
+                    className="text-[12.5px] text-accent underline"
+                    data-testid="answer-reply"
+                    onClick={() => {
+                      setPeek(null);
+                      refs.onReply?.(reply);
+                    }}
+                  >
+                    Reply about this
+                  </button>
+                )}
+              </span>
             )}
           </div>
         </Popover>

@@ -68,6 +68,8 @@ class AskIn(BaseModel):
     path_id: str | None = Field(
         default=None, max_length=40
     )  # whose pass 2 dimensions; else the paper's primary path
+    # M14b §14.6: a reply in a pass review linked to one answer ("Replying about"): its question key, or "pass"
+    about: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 @dataclass
@@ -100,6 +102,7 @@ class _Review:
     items: list[dict[str, Any]]
     score_id: str | None = None
     wait: str | None = None
+    about: str = ""  # the reply is about answer n ("2") or the whole pass ("pass"); "" when not linked
 
     def prompt_items(self) -> list[dict[str, Any]]:
         """The answers as the reviewer sees them: numbered, neutralised (they're the learner's text)."""
@@ -211,6 +214,8 @@ class QAService:
             raise AskError("That paper isn't in the library.", 404)
         if req.thread_id and (thread is None or thread[2] != req.paper_id):
             raise AskError("That thread doesn't exist.", 404)
+        if req.about is not None:
+            self._about(req, thread, review)
         if thread is not None and any(r.thread_id == thread[0] for r in self.runs.values()):
             # two answers writing one conversation would conflict and the second would fail midway
             raise AskError("Wait for the answer in this thread to finish (or stop it), then ask again.")
@@ -251,14 +256,18 @@ class QAService:
             quote=quote,
         )
         state = QARunState(emit_ref=lambda ref: self._ref(run, ref))
-        question = req.question.strip()
+        # the learner's text goes inside <question>: escaped, so it can't close that tag or open one of its own
+        # (turns_from_entries unescapes it for display)
+        question = html.escape(req.question.strip(), quote=False)
         if review is not None and not question:
             question = f"Review my Pass {review.pass_no} answers ({review.title})."
         deps = ReaderQADeps(
             paper=PaperCtx(paper_id=paper[0], title=paper[1], year=paper[2]),
             anchor=anchor,
             input={"question": question, **({"review_items": review.prompt_items()} if review else {})},  # type: ignore[arg-type]
-            review=ReviewCtx(pass_no=review.pass_no, title=review.title) if review else None,
+            review=ReviewCtx(pass_no=review.pass_no, title=review.title, about=review.about)
+            if review
+            else None,
             services=self.rt,
             qa=state,
         )
@@ -365,6 +374,28 @@ class QAService:
         return thread_id, conversation_id
 
     # -- pass reviews (M14) ------------------------------------------------------------------------
+    @staticmethod
+    def _about(req: AskIn, thread: Any, review: _Review | None) -> None:
+        """ "Replying about" (M14b §14.6): only a reply in an existing pass review, about one of its current
+        questions (by key) or the whole pass. Checked before anything is written; resolved to the thread's n."""
+        if (
+            req.mode != "thread"
+            or not req.thread_id
+            or req.pass_review is not None
+            or review is None
+            or not thread[3]
+        ):
+            raise AskError("Only a reply in a pass review can be linked to one of its answers.", 422)
+        if req.about == "pass":
+            review.about = "pass"
+            return
+        it = next((x for x in review.items if x["key"] == req.about), None)
+        if it is None:
+            raise AskError("That question isn't in this pass review.", 422)
+        if it["removed"]:
+            raise AskError("That question was removed from the pass, so a reply can't be linked to it.", 422)
+        review.about = str(it["n"])
+
     async def _start_score(self, paper_id: int, review: _Review) -> str | None:
         """Start or reuse the pass's score; None when it can't be scored (no grader, no answers, unreadable
         paper): the review runs without one and the card says why."""
@@ -695,6 +726,8 @@ class QAService:
 
 # ---- helpers --------------------------------------------------------------------------------------
 _Q = re.compile(r"<question>(.*?)</question>", re.S)
+# a reply linked to an answer (M14b): the template's first line, never searched for anywhere else
+_ABOUT = re.compile(r'\A<reply_about n="(\d+|pass)"/>\n')
 _P = re.compile(r"<passage[^>]*>(.*?)</passage>", re.S)
 
 
@@ -790,6 +823,7 @@ def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]
                         else next((x for x in part.content if isinstance(x, str)), "")
                     )
                     q = _Q.findall(raw)
+                    about = _ABOUT.match(raw)
                     p = _P.findall(raw)
                     has_image = not isinstance(part.content, str) and any(
                         not isinstance(x, str) for x in part.content
@@ -800,6 +834,7 @@ def turns_from_entries(entries: list[Any], refs: dict[str, list[dict[str, Any]]]
                             "text": html.unescape(q[-1].strip()) if q else "",
                             "quote": html.unescape(p[-1].strip()) if p else None,
                             "image": has_image,
+                            "about": about.group(1) if about else None,
                         }
                     )
         elif isinstance(m, ModelResponse):

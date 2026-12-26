@@ -1,5 +1,7 @@
+import { ArrowLeft } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
+import { Button } from "./button";
 import { Card } from "./card";
 import { Pill } from "./pill";
 
@@ -86,5 +88,18 @@ export function ScoreDots({ n, of }: { n: number; of: number }) {
         <i key={i} className={i < n ? "on" : undefined} />
       ))}
     </span>
+  );
+}
+
+/** "← Back to …": the way back after stepping aside from a conversation (the wide view's drawer making way for
+ * an answer box, "Back to the discussion"; the reader's Edit answer, "Back to Pass N review"; M14b). Sticky at
+ * the top of what it sits in. */
+export function BackBar({ children, onBack, className, testId }: { children: ReactNode; onBack: () => void; className?: string; testId?: string }) {
+  return (
+    <div className={cn("backbar", className)} data-testid={testId}>
+      <Button size="sm" variant="ghost" onClick={onBack}>
+        <ArrowLeft size={14} strokeWidth={1.6} /> {children}
+      </Button>
+    </div>
   );
 }

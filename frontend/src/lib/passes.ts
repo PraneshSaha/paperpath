@@ -48,13 +48,23 @@ export interface PaperPasses {
 
 // ---- pass scores (docs/phases/M14.md) ----
 export type ScoreStatus = "running" | "done" | "failed";
-/** A pass's latest score in brief: the PUT answer response and GET passes carry it. */
+/** A pass's score in brief: the PUT answer response and GET passes carry it. `score_id` and `status` are the
+ * latest row's; `overall` and `stale` the latest *done* one's (M14b §14.6), so a running or failed re-score
+ * keeps the last number on the badges. */
 export interface ScoreSummary {
   score_id: string;
+  /** out of 10, of the latest done score; null until one is done */
   overall: number | null;
   status: ScoreStatus;
-  /** the answers changed since this score */
+  /** the answers changed since the latest done score */
   stale: boolean;
+}
+/** One point of a pass's trend (M14b §14.6): `break` = its questions differ from the point before. */
+export interface TrendPoint {
+  score_id: string;
+  overall: number;
+  created_at: string;
+  break: boolean;
 }
 /** One point: `span` (the paper's own words) and `page` (0-based) only when verified; a wrong or missing point
  * never carries the paper's words. */
@@ -98,6 +108,8 @@ export interface PassScoreCard {
   older_pdf: boolean;
   created_at: string;
   finished_at: string | null;
+  /** M14b: the pass's last five done scores of different answers, oldest first */
+  trend: TrendPoint[];
 }
 export interface Comparison {
   dimensions: Dimension[];

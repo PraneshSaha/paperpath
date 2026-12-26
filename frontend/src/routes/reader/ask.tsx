@@ -2,21 +2,21 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { useDiscussions } from "../../lib/discussions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, MessagesSquare, Pencil, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, MessagesSquare, Pencil, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AnswerRefs } from "../../components/ai/answerchip";
+import { AnswerChip, replyKey, type AnswerRefs } from "../../components/ai/answerchip";
 import { Composer } from "../../components/ai/composer";
 import { Markdown, preloadMarkdown, StreamingText } from "../../components/ai/markdown";
 import { RefChip } from "../../components/ai/refchip";
 import { useConceptCard } from "../../components/path/ConceptDrawer";
-import { Scorecard } from "../../components/path/Scorecard";
+import { Scorecard, type Disagree } from "../../components/path/Scorecard";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { ErrorText } from "../../components/ui/field";
 import { Popover, type Anchor } from "../../components/ui/popover";
 import { Toolbar } from "../../components/ui/toolbar";
-import type { AnswerRef } from "../../lib/answerRefs";
+import { aboutItem, aboutRef, knownRef, type AnswerRef, type ReviewItem } from "../../lib/answerRefs";
 import { lib } from "../../lib/library";
 import { qa, useRun, watchRuns, type Availability, type AskBody, type Ref, type Thread, type Turn } from "../../lib/qa";
 import { SetupAI } from "./cards";
@@ -162,11 +162,15 @@ export function Refs({ refs, onJumpPage }: { refs: Ref[]; onJumpPage: (page0: nu
   );
 }
 
+/** The reader's Edit answer for one of a pass review's answers (M14b §14.6): the action, or null when that box
+ * won't exist in the reader's Passes tab (a removed question, a locked pass, or pass 2 of another path). */
+export type AnswerEdit = (item: ReviewItem, thread: Thread) => (() => void) | null;
+
 // ---- Threads tab ---------------------------------------------------------------------------------
-export function ThreadsTab({ paperId, onJumpPage }: { paperId: number; onJumpPage: (page0: number) => void }) {
+export function ThreadsTab({ paperId, onJumpPage, answerEdit }: { paperId: number; onJumpPage: (page0: number) => void; answerEdit?: AnswerEdit }) {
   const thread = useReader((s) => s.thread);
   const openThread = useReader((s) => s.openThread);
-  if (thread) return <ThreadView key={thread} id={thread} paperId={paperId} onBack={() => openThread(null)} onJumpPage={onJumpPage} />;
+  if (thread) return <ThreadView key={thread} id={thread} paperId={paperId} onBack={() => openThread(null)} onJumpPage={onJumpPage} answerEdit={answerEdit} />;
   return <ThreadList paperId={paperId} />;
 }
 
@@ -221,7 +225,9 @@ function ThreadList({ paperId }: { paperId: number }) {
 /** One thread: its turns, the answer streaming in, and the composer. Off the reader's panel (the wide passes
  * view) `onRun` says where a new run is tracked and `hideBack` drops "All threads" (the host closes it).
  * A pass review (M14) also shows its scorecard first, and its answer chips call `onAnswerRef` (the wide view
- * shows the answer box); without it, a chip opens the answer read-only here. */
+ * shows the answer box); without it, a chip opens the answer read-only here, with `answerEdit` (the reader).
+ * A reply can be linked to one answer (M14b §14.6): "I disagree" on a point, or "Reply about this" on a chip;
+ * the link sits above the composer ("Replying about"), is kept with the draft and sent as `about`. */
 export function ThreadView({
   id,
   paperId,
@@ -229,6 +235,7 @@ export function ThreadView({
   onJumpPage,
   onRun,
   onAnswerRef,
+  answerEdit,
   hideBack = false,
 }: {
   id: string;
@@ -237,6 +244,7 @@ export function ThreadView({
   onJumpPage: (page0: number) => void;
   onRun?: (id: string, run: ThreadRun) => void;
   onAnswerRef?: (ref: AnswerRef, thread: Thread) => void;
+  answerEdit?: AnswerEdit;
   hideBack?: boolean;
 }) {
   const qc = useQueryClient();
@@ -264,9 +272,10 @@ export function ThreadView({
   }, [run?.text, q.data?.turns.length]);
 
   const send = useMutation({
-    mutationFn: (question: string) => startAsk({ paper_id: paperId, mode: "thread", thread_id: id, question }),
-    onSuccess: (r, question) => {
-      const run = { runId: r.run_id, question };
+    mutationFn: ({ question, about }: { question: string; about?: { key: string; n: string } }) =>
+      startAsk({ paper_id: paperId, mode: "thread", thread_id: id, question, ...(about ? { about: about.key } : {}) }),
+    onSuccess: (r, { question, about }) => {
+      const run = { runId: r.run_id, question, about: about?.n };
       if (onRun) onRun(id, run);
       else if (useReader.getState().panel === "passes") useReader.getState().openPassThread(id, run);
       else openThread(id, run);
@@ -274,10 +283,32 @@ export function ThreadView({
   });
   const t = q.data;
   const [peek, setPeek] = useState<{ ref: AnswerRef; anchor: Anchor } | null>(null);
+  // "Replying about" (M14b): kept with the draft; a question since removed is never linked (the link drops)
+  const about = useReader((s) => s.drafts[id]?.about ?? null);
+  const linked = t?.pass_no && about ? aboutItem(about, t.review_items ?? []) : null;
+  useEffect(() => {
+    if (t && about && !linked) useReader.getState().setAbout(id, null);
+  }, [t, about, Boolean(linked)]);
+  const [prefill, setPrefill] = useState<{ text: string; nonce: number }>();
+  const toComposer = (text = "") => setPrefill((p) => ({ text, nonce: (p?.nonce ?? 0) + 1 }));
+  const link = (key: string) => {
+    if (t && aboutItem(key, t.review_items ?? [])) useReader.getState().setAbout(id, key);
+  };
+  const disagree: Disagree = (point, side, key) => {
+    link(key);
+    toComposer(`About “${point.text}” (${side}): I disagree — `);
+  };
   const refs = useMemo<AnswerRefs | undefined>(
     () =>
       t?.pass_no
-        ? { items: t.review_items ?? [], onOpen: (ref, anchor) => (onAnswerRef ? onAnswerRef(ref, t) : setPeek({ ref, anchor })) }
+        ? {
+            items: t.review_items ?? [],
+            onOpen: (ref, anchor) => (onAnswerRef ? onAnswerRef(ref, t) : setPeek({ ref, anchor })),
+            onReply: (key) => {
+              link(key);
+              toComposer();
+            },
+          }
         : undefined,
     [t, onAnswerRef],
   );
@@ -288,11 +319,13 @@ export function ThreadView({
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto" aria-label="Conversation">
         {q.isPending && <span className="text-xs text-muted">Loading…</span>}
         <ErrorText error={q.error} />
-        {t?.pass_no ? <Scorecard paperId={paperId} passNo={t.pass_no} pathId={t.path_id} startedFrom={t.pass_score_id} /> : null}
+        {t?.pass_no ? <Scorecard paperId={paperId} passNo={t.pass_no} pathId={t.path_id} startedFrom={t.pass_score_id} onDisagree={disagree} /> : null}
         {t?.turns.map((turn, i) => <TurnView key={i} turn={turn} onJumpPage={onJumpPage} answerRefs={refs} />)}
         {showPending && active && (
           <>
-            {(active.question || active.quote) && <TurnView turn={{ role: "user", text: active.question ?? "", quote: active.quote ?? null, image: false }} onJumpPage={onJumpPage} />}
+            {(active.question || active.quote) && (
+              <TurnView turn={{ role: "user", text: active.question ?? "", quote: active.quote ?? null, image: false, about: active.about ?? null }} onJumpPage={onJumpPage} answerRefs={refs} />
+            )}
             <div className="flex flex-col gap-1.5" data-testid="thread-streaming">
               <StreamingText text={run?.text ?? ""} streaming={streaming} answerRefs={refs} />
               {run && run.refs.length > 0 && <Refs refs={run.refs} onJumpPage={onJumpPage} />}
@@ -304,25 +337,65 @@ export function ThreadView({
         <div ref={end} />
       </div>
       <Composer
-        onSend={(text) => send.mutate(text)}
+        onSend={(text) => {
+          const a = linked && about ? { key: about, n: linked.n } : undefined;
+          useReader.getState().setAbout(id, null);
+          send.mutate({ question: text, about: a });
+        }}
         onStop={() => runId && void qa.cancel(runId)}
         running={streaming || send.isPending}
         disabled={Boolean(reason)}
         disabledReason={reason}
         autoFocus
-        initial={useReader.getState().drafts[id] ?? ""}
+        initial={useReader.getState().drafts[id]?.text ?? ""}
         onDraft={(text) => useReader.getState().setDraft(id, text)}
+        prefill={prefill}
+        header={
+          linked && refs ? (
+            <span className="composer-about" data-testid="replying-about">
+              <span className="shrink-0">Replying about:</span>
+              <AnswerChip refTo={linked.ref} refs={refs} variant="static" />
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="Don't link this reply to an answer"
+                data-testid="replying-about-clear"
+                onClick={() => {
+                  useReader.getState().setAbout(id, null);
+                  toComposer();
+                }}
+              >
+                <X size={13} strokeWidth={1.7} />
+              </Button>
+            </span>
+          ) : undefined
+        }
       />
       <ErrorText error={send.error} />
-      {peek && t && <AnswerPopover thread={t} refTo={peek.ref} anchor={peek.anchor} onClose={() => setPeek(null)} />}
+      {peek && t && refs && (
+        <AnswerPopover
+          thread={t}
+          refTo={peek.ref}
+          anchor={peek.anchor}
+          onClose={() => setPeek(null)}
+          edit={answerEdit}
+          onReply={(key) => {
+            setPeek(null);
+            refs.onReply?.(key);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-/** A reviewer's answer chip in the reader (M14 §14.1.8): the learner's current answer, read-only, and the
- * wide view to edit it (landing on that box). */
-function AnswerPopover({ thread, refTo, anchor, onClose }: { thread: Thread; refTo: AnswerRef; anchor: Anchor; onClose: () => void }) {
+/** A reviewer's answer chip in the reader (M14 §14.1.8): the learner's current answer, read-only, the wide view
+ * to edit it (landing on that box), and (M14b) Edit answer here when that box is in the Passes tab, and Reply
+ * about this. */
+function AnswerPopover({ thread, refTo, anchor, onClose, edit, onReply }: { thread: Thread; refTo: AnswerRef; anchor: Anchor; onClose: () => void; edit?: AnswerEdit; onReply: (key: string) => void }) {
   const items = refTo.kind === "answers" ? thread.review_items.filter((i) => refTo.ns.includes(i.n)) : [];
+  const editIt = items[0] && edit ? edit(items[0], thread) : null;
+  const reply = replyKey(refTo, thread.review_items);
   return (
     <Popover anchor={anchor} onClose={onClose} label={refTo.kind === "pass" ? "The whole pass" : "Your answer"} width={340}>
       <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto text-[13px]" data-testid="answer-popover">
@@ -334,21 +407,41 @@ function AnswerPopover({ thread, refTo, anchor, onClose }: { thread: Thread; ref
         ))}
         {refTo.kind === "pass" && <span className="text-muted">A point about the whole of Pass {thread.pass_no}.</span>}
       </div>
-      <Link
-        to="/read/$paperId/passes"
-        params={{ paperId: String(thread.paper_id) }}
-        search={{
-          pass: thread.pass_no ?? undefined,
-          ...(thread.path_id ? { path: thread.path_id } : {}),
-          thread: thread.id,
-          about: thread.pass_no ?? undefined,
-          ...(items[0] && !items[0].removed ? { answer_n: items[0].n } : {}),
-        }}
-        className="self-start text-[12.5px] text-accent hover:underline"
-        data-testid="answer-open-wide"
-      >
-        Open in the wide view
-      </Link>
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Link
+          to="/read/$paperId/passes"
+          params={{ paperId: String(thread.paper_id) }}
+          search={{
+            pass: thread.pass_no ?? undefined,
+            ...(thread.path_id ? { path: thread.path_id } : {}),
+            thread: thread.id,
+            about: thread.pass_no ?? undefined,
+            ...(items[0] && !items[0].removed ? { answer_n: items[0].n } : {}),
+          }}
+          className="text-[12.5px] text-accent hover:underline"
+          data-testid="answer-open-wide"
+        >
+          Open in the wide view
+        </Link>
+        {editIt && (
+          <button
+            type="button"
+            className="text-[12.5px] text-accent hover:underline"
+            data-testid="answer-edit"
+            onClick={() => {
+              onClose();
+              editIt();
+            }}
+          >
+            Edit answer
+          </button>
+        )}
+        {reply && (
+          <button type="button" className="text-[12.5px] text-accent hover:underline" data-testid="answer-reply" onClick={() => onReply(reply)}>
+            Reply about this
+          </button>
+        )}
+      </span>
     </Popover>
   );
 }
@@ -459,6 +552,7 @@ function TurnView({ turn, onJumpPage, answerRefs }: { turn: Turn; onJumpPage: (p
       <div className="flex flex-col gap-1 self-end rounded-lg bg-accent-weak px-2.5 py-1.5 text-[13px]" style={{ maxWidth: "92%" }} data-role="user">
         {turn.quote && <span className="line-clamp-3 border-l-2 border-accent pl-1.5 font-paper text-[12.5px] text-muted">{turn.quote}</span>}
         {turn.image && <span className="text-[11.5px] text-muted">[the selected area]</span>}
+        {turn.about && answerRefs && <LinkedAnswer about={turn.about} refs={answerRefs} />}
         {turn.text && <span className="whitespace-pre-wrap">{turn.text}</span>}
       </div>
     );
@@ -469,6 +563,12 @@ function TurnView({ turn, onJumpPage, answerRefs }: { turn: Turn; onJumpPage: (p
       <ModelLine model={turn.model} provider={turn.provider} />
     </div>
   );
+}
+
+/** A reply linked to an answer (M14b): the same chip, as words, above the learner's text. */
+function LinkedAnswer({ about, refs }: { about: string; refs: AnswerRefs }) {
+  const ref = knownRef(aboutRef(about), refs.items);
+  return ref ? <AnswerChip refTo={ref} refs={refs} variant="static" /> : null;
 }
 
 /** Discussions that include this paper (M10): listed under the Ask threads, when there are any. */

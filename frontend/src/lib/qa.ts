@@ -43,6 +43,8 @@ export interface AskBody {
   pass_review?: number;
   /** Whose pass 2 dimensions (else the paper's primary path). */
   path_id?: string;
+  /** M14b: a reply in a pass review linked to one answer ("Replying about"): its question key, or "pass" */
+  about?: string;
 }
 
 export interface ThreadSummary {
@@ -57,7 +59,8 @@ export interface ThreadSummary {
 }
 
 export type Turn =
-  | { role: "user"; text: string; quote: string | null; image: boolean }
+  /** `about`: the reply was linked to answer n ("2") or the whole pass ("pass"), M14b */
+  | { role: "user"; text: string; quote: string | null; image: boolean; about: string | null }
   | { role: "assistant"; entry_id: string; text: string; refs: Ref[]; model: string | null; provider: string | null; at: string | null };
 
 export interface Thread {

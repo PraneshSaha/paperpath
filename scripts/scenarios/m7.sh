@@ -115,6 +115,26 @@ R)  # the reader's Passes tab: answers save, dots move, selection → question, 
     const p=await waitFor(()=>q("[data-testid=answer-popover]")); const a=q("[data-testid=answer-open-wide]");
     return [!!p && /Your answer to: What problem are the authors solving/.test(p.innerText) && !p.querySelector("textarea") && /\/passes\?/.test(a.getAttribute("href")) && /answer_n=1/.test(a.getAttribute("href")) && /thread=/.test(a.getAttribute("href")), a ? a.getAttribute("href") : "no popover"];'
   shot R6d-answer-popover
+  # M14b §14.6: Reply about this, and Edit answer with its way back (the draft and the link survive it)
+  js 'const p=q("[data-testid=answer-popover]").parentElement; p.querySelector("[data-testid=answer-reply]").click(); return "ok";' >/dev/null; sleep 0.6
+  check R6e "…Reply about this links the next reply to that answer (Replying about, above the reader's box)" '
+    const s=await waitFor(()=>q("aside[aria-label=\"Reader panel\"] [data-testid=replying-about]"),4000); const c=s?.querySelector("[data-testid=answer-chip-static]");
+    return [!!c && c.dataset.ref==="1" && !c.closest("button") && !q("[data-testid=answer-popover]"), s ? norm(s.innerText) : "no slot"];'
+  js 'const t=q("aside[aria-label=\"Reader panel\"] textarea[aria-label=Question]"); setVal(t,"My draft about the problem."); return "ok";' >/dev/null; sleep 0.4
+  js 'q("aside[aria-label=\"Reader panel\"] [data-testid=answer-chip][data-ref=\"1\"]").click(); return "ok";' >/dev/null; sleep 0.6
+  js 'const p=q("[data-testid=answer-popover]").parentElement; p.querySelector("[data-testid=answer-edit]").click(); return "ok";' >/dev/null; sleep 0.3
+  check R6f "…Edit answer opens the passes with that pass open and its box flashed, and a Back to Pass 1 review bar" '
+    const t=await waitFor(()=>q("aside[aria-label=\"Reader panel\"] textarea.answer-flash"),4000); const b=q("[data-testid=back-to-review]");
+    return [!!t && t.dataset.answer==="p1.problem" && t.closest("details")?.open && !!b && /Back to Pass 1 review/.test(b.innerText) && !q("aside[aria-label=\"Reader panel\"] [aria-label=Conversation]"), (t ? t.dataset.answer : "no flash")+" · "+(b ? norm(b.innerText) : "no bar")];'
+  shot R6f-edit-answer
+  check R6g "…the pass rows show the latest score beside the pass, in words for screen readers too" '
+    const b=q("[data-testid=passes] summary [data-testid=score-badge-1]"); const s=(await api("/papers/'"$PID"'/passes")).body.scores["1"];
+    return [!!b && b.querySelector("[aria-hidden]").textContent===s.overall.toFixed(1) && /score \d+\.\d of 10/.test(b.querySelector(".sr-only").textContent), b ? norm(b.innerText) : "no badge"];'
+  js 'q("[data-testid=back-to-review] button").click(); return "ok";' >/dev/null; sleep 1
+  check R6h "…Back returns to the review with the draft and Replying about kept" '
+    const t=await waitFor(()=>q("aside[aria-label=\"Reader panel\"] textarea[aria-label=Question]"),4000); const c=q("aside[aria-label=\"Reader panel\"] [data-testid=replying-about] [data-testid=answer-chip-static]");
+    return [!!t && t.value==="My draft about the problem." && c?.dataset.ref==="1" && !q("[data-testid=back-to-review]"), (t ? t.value : "no box")+" · "+(c ? c.dataset.ref : "no slot")];'
+  js 'q("[data-testid=replying-about-clear]").click(); setVal(q("aside[aria-label=\"Reader panel\"] textarea[aria-label=Question]"),""); return "ok";' >/dev/null; sleep 0.3
   $AB press Escape >/dev/null 2>&1; sleep 0.4
   js 'q("[aria-label=\"All threads\"]").click(); return "ok";' >/dev/null; sleep 1
   click '[data-testid=export-menu]'; sleep 0.8
@@ -336,6 +356,48 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
   check W32 "the reader's Open in the wide view link lands on that answer's pass with its box flashed" '
     const t=await waitFor(()=>q("textarea.answer-flash"),8000);
     return [!!t && t.dataset.answer==="p1.contribution" && !!q("[data-testid=wide-p1]") && !/answer_n=/.test(location.search), location.search];'
+  # M14b §14.6: the trend, the badges, I disagree / Replying about (1280: column, 390: drawer)
+  waitJs 20 'q("aside[data-testid=wide-discussion] [data-testid=scorecard][data-state=done]")'
+  check W33 "after two scores the card's header shows the trend: two points, an arrow, and the scores in words" '
+    const t=await waitFor(()=>q("aside[data-testid=wide-discussion] [data-testid=score-trend]"),8000); const pts=t?[...t.querySelectorAll("[data-testid=trend-point]")].map(e=>e.textContent):[];
+    return [!!t && pts.length===2 && t.querySelector("svg")?.getAttribute("aria-hidden")==="true" && /^Scores: \S+, then \S+$/.test(t.querySelector(".sr-only").textContent) && !t.querySelector("[data-testid=trend-break]"), t ? pts.join(" → ")+" · "+t.querySelector(".sr-only").textContent : "no trend"];'
+  shot W33-trend
+  check W34 "the rail shows the pass's latest done score beside it, and in the button's name" '
+    const r=q("[data-testid=rail-1]"); const b=r?.querySelector("[data-testid=score-badge-1]"); const s=(await api("/papers/'"$PID"'/passes")).body.scores["1"];
+    return [!!b && b.dataset.stale==="false" && b.querySelector("[aria-hidden]").textContent===s.overall.toFixed(1) && /score \d+\.\d of 10/.test(r.getAttribute("aria-label")), b ? r.getAttribute("aria-label") : "no badge"];'
+  js 'const t=q("[data-testid=wide-p1] [data-answer=\"p1.failed\"]"); t.focus(); setVal(t,(t.value||"")+" And it was slow."); return "ok";' >/dev/null
+  check W35 "the badge goes stale while typing (no blur): muted, with the words saying the answers changed" '
+    const b=await waitFor(()=>q("[data-testid=rail-1] [data-testid=score-badge-1][data-stale=true]"),8000);
+    return [!!b && /answers changed since this score/.test(q("[data-testid=rail-1]").getAttribute("aria-label")) && document.activeElement?.dataset?.answer==="p1.failed" && getComputedStyle(b).textDecorationLine.includes("underline"), b ? q("[data-testid=rail-1]").getAttribute("aria-label") : "not stale"];'
+  shot W35-badge-stale
+  # the card is collapsed on a later visit to the same score: open its details first
+  js 'const tg=q("aside[data-testid=wide-discussion] [data-testid=score-toggle]"); if(tg?.getAttribute("aria-expanded")==="false") tg.click(); (await waitFor(()=>q("aside[data-testid=wide-discussion] [data-testid=score-disagree]"),4000)).click(); return "ok";' >/dev/null; sleep 0.6
+  check W36 "I disagree on a point links the reply to its answer (a chip that isn't a button) and prefills the box, with no question number" '
+    const s=await waitFor(()=>q("aside[data-testid=wide-discussion] [data-testid=replying-about]"),4000); const c=s?.querySelector("[data-testid=answer-chip-static]"); const t=q("aside[data-testid=wide-discussion] textarea[aria-label=Question]");
+    return [!!c && c.tagName!=="BUTTON" && !c.closest("button") && c.dataset.ref==="1" && /^About “.+” \((right|wrong|missing)\): I disagree — $/.test(t.value) && !/\bQ\d/.test(t.value) && document.activeElement===t && t.selectionStart===t.value.length && t.getAttribute("aria-describedby")===s.parentElement.id, t.value.slice(0,90)+" · "+norm(s?.innerText)];'
+  shot W36-i-disagree
+  $AB set viewport 390 844 >/dev/null 2>&1; sleep 1
+  waitJs 20 'q("[role=dialog] [data-testid=wide-discussion]")'
+  check W37 "at 390 the link and the prefilled reply survive the column becoming a drawer; the slot and the composer stay on screen" '
+    const s=await waitFor(()=>q("[role=dialog] [data-testid=replying-about]"),6000); const t=q("[role=dialog] textarea[aria-label=Question]"); const r=t?.getBoundingClientRect(), sr=s?.getBoundingClientRect();
+    return [!!s && /I disagree — $/.test(t.value) && r.bottom<=innerHeight+1 && sr.top>=0 && sr.right<=innerWidth+1 && document.documentElement.scrollWidth<=innerWidth+1, s ? "slot "+Math.round(sr.top)+"–"+Math.round(sr.bottom)+", box bottom "+Math.round(r.bottom)+" of "+innerHeight : "no slot"];'
+  shot W37-slot-drawer-390
+  js 'const t=q("[role=dialog] textarea[aria-label=Question]"); setVal(t,t.value+"the cost is bounded, not zero."); await sleep(200); q("[role=dialog] button[aria-label=Send]").click(); return "ok";' >/dev/null
+  check W38 "…sent, the reply's turn shows the chip at once and the link clears" '
+    const c=await waitFor(()=>{const u=qa("[role=dialog] [data-role=user]").filter(x=>/cost is bounded/.test(x.innerText)).at(-1); return u?.querySelector("[data-testid=answer-chip-static]");},3000);
+    return [!!c && c.dataset.ref==="1" && !q("[role=dialog] [data-testid=replying-about]"), c ? norm(c.innerText) : "no chip"];'
+  js 'return new Promise(r=>{const t=setInterval(()=>{if(!qa("[data-testid=wide-discussion] button").some(b=>norm(b.innerText)==="Stop")){clearInterval(t);r("ok")}},300);setTimeout(()=>{clearInterval(t);r("timeout")},30000)});' >/dev/null
+  go "$(js 'return location.pathname+location.search;')"; sleep 2.5
+  check W39 "…after a reload the turn still shows its chip; the server kept the link and the reviewer was told which answer" '
+    const u=await waitFor(()=>qa("[data-testid=wide-discussion] [data-role=user]").filter(x=>/cost is bounded/.test(x.innerText)).at(-1),10000); const id=new URLSearchParams(location.search).get("thread"); const th=(await api("/threads/"+id)).body; const last=th.turns.filter(t=>t.role==="user").at(-1);
+    return [!!u?.querySelector("[data-testid=answer-chip-static][data-ref=\"1\"]") && last.about==="1" && /\[\[A1\]\] On the answer you linked/.test(th.turns.at(-1).text), "about "+last.about];'
+  shot W39-linked-turn-390
+  $AB press Escape >/dev/null 2>&1; sleep 0.8
+  check W40 "at 390 the rail is a row of numbered chips and the badge stays beside its number; nothing scrolls sideways" '
+    const r=q("[data-testid=rail-1]"); const b=r?.querySelector("[data-testid=score-badge-1]"); const n=r?.querySelector(".pnum"); const bb=b?.getBoundingClientRect(), nb=n?.getBoundingClientRect();
+    return [!!b && bb.width>0 && Math.abs((bb.top+bb.bottom)/2-(nb.top+nb.bottom)/2)<4 && bb.left>=nb.right-1 && bb.right<=r.getBoundingClientRect().right+1 && document.documentElement.scrollWidth<=innerWidth+1, b ? "badge "+Math.round(bb.left)+"–"+Math.round(bb.right)+" after number to "+Math.round(nb.right) : "no badge"];'
+  shot W40-rail-badge-390
+  $AB set viewport 1280 860 >/dev/null 2>&1; sleep 0.6
   ;;
 
 Q)  # the question bank: the Research board (M11)
