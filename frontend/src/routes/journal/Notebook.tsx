@@ -183,6 +183,8 @@ export function NotebookEditor({
   const nb = useNotebook(expId, path);
   const [sel, setSel] = useState<string | null>(null);
   const [mdEdit, setMdEdit] = useState<string | null>(null);
+  // the cell Shift+Enter moved to: it takes the keyboard, so the next Shift+Enter runs it in turn
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({}); // sources typed but not yet sent
   const [status, setStatus] = useState<SaveStatus>("saved");
   const [picking, setPicking] = useState<null | { runAll: boolean }>(null);
@@ -251,6 +253,7 @@ export function NotebookEditor({
     const id = newCellId();
     structural({ op: "insert", after, type, id });
     setSel(id);
+    setFocusId(id);
     if (type === "markdown") setMdEdit(id);
   };
 
@@ -327,8 +330,10 @@ export function NotebookEditor({
         setPicking({ runAll: false });
       }
     }
-    if (i >= 0 && i < ids.length - 1) setSel(ids[i + 1]);
-    else add(id, "code");
+    if (i >= 0 && i < ids.length - 1) {
+      setSel(ids[i + 1]);
+      setFocusId(ids[i + 1]);
+    } else add(id, "code");
   };
 
   const prev = useRef<string | null>(null);
@@ -503,6 +508,7 @@ export function NotebookEditor({
               source={local[c.id] ?? c.source}
               selected={sel === c.id}
               editingMd={mdEdit === c.id}
+              focus={focusId === c.id}
               cellPath={`nb/${expId}/${path}/${c.id}`}
               pip={{
                 running: marks[c.id] === "running" || marks[c.id] === "queued",
@@ -904,6 +910,7 @@ function CellView({
   source,
   selected,
   editingMd,
+  focus,
   cellPath,
   pip,
   onSelect,
@@ -921,6 +928,8 @@ function CellView({
   source: string;
   selected: boolean;
   editingMd: boolean;
+  /** Shift+Enter landed here: take the keyboard */
+  focus: boolean;
   cellPath: string;
   pip: PipCtx;
   onSelect: () => void;
@@ -933,6 +942,10 @@ function CellView({
   onType: (t: "code" | "markdown") => void;
 }) {
   const isMd = c.type === "markdown";
+  const mdRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focus && isMd && !editingMd) mdRef.current?.focus();
+  }, [focus, isMd, editingMd]);
   const tools = (
     <div className="nb-tools" role="toolbar" aria-label={`Cell ${index + 1}`}>
       {!isMd && (
@@ -970,12 +983,18 @@ function CellView({
       <div className="flex min-w-0 flex-col gap-1.5">
         {isMd && !editingMd ? (
           <div
+            ref={mdRef}
             className="nb-md"
             role="button"
             tabIndex={0}
             title="Double-click (or Enter) to edit"
             onDoubleClick={() => onMdEdit(true)}
-            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), onMdEdit(true))}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              if (e.shiftKey) onNext();
+              else onMdEdit(true);
+            }}
           >
             {source.trim() ? <Markdown>{source}</Markdown> : <span className="text-muted">Empty Markdown cell: double-click to write.</span>}
             {selected && tools}
@@ -990,7 +1009,7 @@ function CellView({
                   onChange={onEdit}
                   label={`Cell ${index + 1}`}
                   autoHeight
-                  autoFocus={editingMd}
+                  autoFocus={editingMd || focus}
                   language={isMd ? "markdown" : "python"}
                   onShiftEnter={onNext}
                 />

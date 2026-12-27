@@ -101,6 +101,15 @@ E)  # type in the cell, add a Markdown cell, render it, Shift+Enter makes a new 
   $AB press "Shift+Enter" >/dev/null 2>&1; sleep 1.5
   check E4 "Shift+Enter in a cell moves to the next one (here the Markdown cell)" '
     return [qa(".nb-cell")[1]?.classList.contains("sel") && types()==="code,markdown", types()+" sel="+cells().findIndex(c=>c.classList.contains("sel"))];'
+  $AB press Escape >/dev/null 2>&1; sleep 0.6  # no kernel here: the code cell's Shift+Enter offered Start kernel
+  js 'qa(".nb-cell")[1].querySelector(".nb-md")?.focus(); return "ok";' >/dev/null
+  $AB press "Shift+Enter" >/dev/null 2>&1; sleep 1.5
+  check E5 "Shift+Enter on a rendered Markdown cell goes on: a new code cell, selected, with the keyboard in it" '
+    const ok=await waitFor(()=>types()==="code,markdown,code" && cellEl(2).classList.contains("sel") && cellEl(2).contains(document.activeElement),6000);
+    return [!!ok, types()+" active="+(document.activeElement?.closest(".nb-cell")?cells().indexOf(document.activeElement.closest(".nb-cell")):"none")];'
+  js 'cellEl(2).querySelector("[aria-label=\"Delete cell\"]").click(); return "ok";' >/dev/null; sleep 1.2
+  check E6 "deleting it leaves the code and Markdown cells" '
+    await saved(); return [types()==="code,markdown", types()];'
   shot E-edit-1280
   ;;
 
@@ -212,6 +221,10 @@ R)  # run cells: Shift+Enter, the Run button, Run all stopping at the error
   check R1 "Shift+Enter runs the cell: its output and [1] appear, and the next cell is selected" '
     await waitFor(()=>/x is 42/.test(outTxt(0)),30000);
     return [/x is 42/.test(outTxt(0)) && /\[1\]/.test(cellEl(0).querySelector(".nb-gut").innerText) && cellEl(1).classList.contains("sel"), outTxt(0)+" · "+cellEl(0).querySelector(".nb-gut").innerText];'
+  sleep 1; $AB press "Shift+Enter" >/dev/null 2>&1; sleep 0.5
+  check R1b "a second Shift+Enter, with no click, runs the next cell and moves on again" '
+    await waitFor(()=>cellEl(1).querySelector(".nb-out-img img") && cellEl(2).classList.contains("sel"),30000);
+    return [!!cellEl(1).querySelector(".nb-out-img img") && cellEl(2).classList.contains("sel") && cellEl(2).contains(document.activeElement), "gut "+cellEl(1).querySelector(".nb-gut").innerText+" sel2="+cellEl(2).classList.contains("sel")];'
   js 'sel(1); return "ok";' >/dev/null; sleep 0.5
   js 'cellEl(1).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
   check R2 "the Run button runs a cell; a displayed PNG shows as an image" '
