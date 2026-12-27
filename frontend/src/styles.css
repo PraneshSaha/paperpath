@@ -272,6 +272,7 @@
 .nb-cells { display: flex; flex-direction: column; gap: 6px; }
 .nb-cell { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; padding: 6px 8px 6px 0; border-radius: var(--radius-control); border-left: 3px solid transparent; }
 .nb-cell.sel { border-left-color: var(--accent); background: var(--surface-2); }
+.nb-cell:focus { outline: none; } /* .sel already marks the cell that has the keyboard */
 .nb-gut { font: 12px var(--f-mono); color: var(--muted); text-align: right; padding-top: 9px; }
 .nb-src { position: relative; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--code-bg); overflow: hidden; min-width: 0; }
 .nb-ro-btn { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 0; cursor: text; }

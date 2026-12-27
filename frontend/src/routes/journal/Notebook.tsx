@@ -974,8 +974,18 @@ function CellView({
       data-cell={c.id}
       data-type={c.type}
       data-mark={mark ?? ""}
+      // a click on the cell's margin (not its editor) gives the cell itself the keyboard, as in Colab:
+      // Shift+Enter runs it and moves on, Enter goes into its editor
+      tabIndex={-1}
       onFocusCapture={onSelect}
       onMouseDown={onSelect}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || e.key !== "Enter") return;
+        e.preventDefault();
+        if (e.shiftKey) onNext();
+        else if (isMd) onMdEdit(true);
+        else e.currentTarget.querySelector<HTMLTextAreaElement>(".nb-src textarea")?.focus();
+      }}
     >
       <div className={cn("nb-gut", mark === "running" && "run")} aria-hidden="true">
         {gut}

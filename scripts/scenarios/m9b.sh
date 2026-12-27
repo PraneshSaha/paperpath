@@ -225,6 +225,13 @@ R)  # run cells: Shift+Enter, the Run button, Run all stopping at the error
   check R1b "a second Shift+Enter, with no click, runs the next cell and moves on again" '
     await waitFor(()=>cellEl(1).querySelector(".nb-out-img img") && cellEl(2).classList.contains("sel"),30000);
     return [!!cellEl(1).querySelector(".nb-out-img img") && cellEl(2).classList.contains("sel") && cellEl(2).contains(document.activeElement), "gut "+cellEl(1).querySelector(".nb-gut").innerText+" sel2="+cellEl(2).classList.contains("sel")];'
+  click '[data-testid=nb-cells] .nb-cell:first-child .nb-gut'
+  check R1c "a click on a cell's margin selects it and gives it the keyboard" '
+    return [cellEl(0).classList.contains("sel") && document.activeElement===cellEl(0), "active="+(document.activeElement?.className||"none")];'
+  $AB press "Shift+Enter" >/dev/null 2>&1; sleep 0.5
+  check R1d "then Shift+Enter runs that cell and moves on" '
+    await waitFor(()=>/\[3\]/.test(cellEl(0).querySelector(".nb-gut").innerText) && cellEl(1).classList.contains("sel"),30000);
+    return [/\[3\]/.test(cellEl(0).querySelector(".nb-gut").innerText) && cellEl(1).classList.contains("sel"), "gut "+cellEl(0).querySelector(".nb-gut").innerText];'
   js 'sel(1); return "ok";' >/dev/null; sleep 0.5
   js 'cellEl(1).querySelector("[aria-label=\"Run cell\"]").click(); return "ok";' >/dev/null
   check R2 "the Run button runs a cell; a displayed PNG shows as an image" '
