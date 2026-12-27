@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Path, PathNode } from "../../../lib/paths";
-import { citationLayout, conceptLayout, edgePath, NODE_H, NODE_W, shortTitle, spineLayout, wrapTitle } from "./layout";
+import { citationLayout, conceptLayout, dagLayout, edgePath, NODE_H, NODE_W, shortTitle, spineLayout, wrapTitle } from "./layout";
 
 function node(id: string, order: number, stage: number, spine: boolean, year: number, extra: Partial<PathNode> = {}): PathNode {
   return {
@@ -112,5 +112,28 @@ describe("labels and edges", () => {
     const up = coords(edgePath({ x: 10, y: 100 }, { x: 0, y: 0 }));
     expect(up[0]).toEqual([10 + NODE_W / 2, 100]); // top-centre of source
     expect(up[1]).toEqual([NODE_W / 2, NODE_H]); // bottom-centre of target
+  });
+});
+
+describe("dagLayout", () => {
+  const ids = ["a", "b", "c", "d", "x", "e"];
+  const edges: [string, string][] = [["a", "b"], ["a", "c"], ["c", "d"], ["x", "d"], ["d", "e"], ["a", "e"]];
+  it("puts every child in a later column than each parent", () => {
+    const L = dagLayout(ids, edges, 100, 30);
+    for (const [p, c] of edges) {
+      expect(L.rank[c]).toBeGreaterThan(L.rank[p]);
+      expect(L.pos[c].x).toBeGreaterThan(L.pos[p].x);
+    }
+  });
+  it("never overlaps two nodes and fits them all", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `k${i}`);
+    const L = dagLayout(["r", ...many], many.map((k) => ["r", k] as [string, string]), 100, 30);
+    const all = Object.values(L.pos);
+    for (let i = 0; i < all.length; i++)
+      for (let j = i + 1; j < all.length; j++) {
+        const [p, q] = [all[i], all[j]];
+        expect(Math.abs(p.x - q.x) >= 100 || Math.abs(p.y - q.y) >= 30).toBe(true);
+      }
+    for (const p of all) expect(p.y + 30 <= L.height && p.x + 100 <= L.width).toBe(true);
   });
 });

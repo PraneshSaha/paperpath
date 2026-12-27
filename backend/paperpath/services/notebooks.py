@@ -114,26 +114,50 @@ def _read(p: Path) -> tuple[Any, bytes]:
             413,
         )
     raw = p.read_bytes()
+    return parse(raw), raw
+
+
+def parse(raw: bytes) -> Any:
+    """A notebook from its bytes (nbformat 4); 422 when it isn't one PaperPath can read."""
     try:
-        nb = nbformat.reads(raw.decode("utf-8"), as_version=4)
+        return nbformat.reads(raw.decode("utf-8"), as_version=4)
     except Exception as e:  # nbformat raises several types for a bad file
         raise NotebookError(
             f"That file isn't a notebook PaperPath can read ({type(e).__name__}).", 422
         ) from None
-    return nb, raw
+
+
+def dump(nb: Any) -> bytes:
+    """The notebook's bytes as written; 413 over 25 MB."""
+    data: bytes = nbformat.writes(nb).encode("utf-8")
+    if len(data) > MAX_NOTEBOOK:
+        raise NotebookError("That would make the notebook over 25 MB.", 413)
+    return data
 
 
 def _write(p: Path, nb: Any) -> None:
     meta = nb.metadata.setdefault("paperpath", {})
     meta["rev"] = int(meta.get("rev", 0)) + 1
-    text = nbformat.writes(nb)
-    data = text.encode("utf-8")
-    if len(data) > MAX_NOTEBOOK:
-        raise NotebookError("That would make the notebook over 25 MB.", 413)
+    data = dump(nb)
     tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, p)
     _written[str(p)] = _sha(data)
+
+
+def forked(nb: Any, clear_outputs: bool) -> Any:
+    """A parent's notebook as a fork gets it (docs/phases/M17.md §17.1.4): the parent's kernel bookkeeping
+    (`metadata.paperpath`, on the notebook and on each cell) is dropped, so the child starts at rev 0 with
+    no claim on the parent's kernels; with `clear_outputs`, outputs and execution counts go too. Cell ids
+    are kept (bad ones repaired)."""
+    nb.metadata.pop("paperpath", None)
+    for cell in nb.cells:
+        cell.get("metadata", {}).pop("paperpath", None)
+        if clear_outputs and cell.get("cell_type") == "code":
+            cell["outputs"] = []
+            cell["execution_count"] = None
+    _ensure_ids(nb)
+    return nb
 
 
 # ---- create / read ----------------------------------------------------------------------------------

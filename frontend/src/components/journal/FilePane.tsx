@@ -3,23 +3,24 @@
  * opened one at a time, a page of 200 entries with "Show more". Each row's ⋯ (or right-click) menu copies its
  * path for code or its full path, opens, renames, adds files to a volume, or shows it in Finder. */
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, Database, File, FileCode2, FileImage, NotebookText, MoreHorizontal } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronDown, ChevronRight, Database, GitFork, MoreHorizontal } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { bytes } from "../../lib/impl";
 import type { Experiment } from "../../lib/journal";
 import { cn } from "../../lib/utils";
 import { volumes, type ExpVolume } from "../../lib/volumes";
-import { pathsFor, rowId, workspace, type Listing, type Place, type TreeEntry, type VolListing } from "../../lib/workspace";
+import { pathsFor, rowId, type Listing, type Place, type TreeEntry, type VolListing } from "../../lib/workspace";
 import { useToast } from "../toast";
 import { Button } from "../ui/button";
 import { Label } from "../ui/card";
 import { NameInput } from "../ui/inline-name";
 import { MenuItem, MenuList } from "../ui/menu";
 import { Popover, anchorOf, type Anchor } from "../ui/popover";
-import { QueryState } from "../ui/state";
 import { AddFilesDrawer } from "../volumes/AddFiles";
 import { AttachVolumeMenu } from "../volumes/ExperimentVolumes";
 import { reveal, useCopy, type Source } from "./FileView";
+import { ICON, TreeDir, TreeRow, type TreeSource } from "./FileTree";
 
 export interface PaneProps {
   e: Experiment;
@@ -35,10 +36,6 @@ export interface PaneProps {
   /** whether Finder can be opened (macOS) */
   desktop: boolean;
 }
-
-const ICON = { size: 14, strokeWidth: 1.6, "aria-hidden": true } as const;
-const iconFor = (k: TreeEntry["kind"]) =>
-  k === "notebook" ? <NotebookText {...ICON} /> : k === "image" ? <FileImage {...ICON} /> : k === "text" ? <FileCode2 {...ICON} /> : <File {...ICON} />;
 
 export function FilePane(p: PaneProps) {
   const [adding, setAdding] = useState<null | "file" | "notebook">(null);
@@ -79,7 +76,7 @@ export function FilePane(p: PaneProps) {
             cwd
           </span>
         </Section>
-        <Dir pane={p} source={{ kind: "exp", eid: p.e.id }} place={{ kind: "exp", root: p.e.folder }} dir="" depth={0} />
+        <PaneDir pane={p} source={{ kind: "exp", eid: p.e.id }} place={{ kind: "exp", root: p.e.folder }} dir="" depth={0} />
         <Section title="Volumes" />
         {p.e.volumes.length > 0 && <p className="m-0 px-3 pb-1 text-[11.5px] text-muted">Newest versions. A running kernel keeps the version it started with.</p>}
         {p.e.volumes.map((v) => (
@@ -103,40 +100,22 @@ function Section({ title, children }: { title: string; children?: ReactNode }) {
   );
 }
 
-type Src = { kind: "exp"; eid: string } | { kind: "vol"; vid: string };
-
-/** One folder's page of entries (and, under each open folder, its own). */
-function Dir({ pane, source, place, dir, depth, offset = 0 }: { pane: PaneProps; source: Src; place: Place; dir: string; depth: number; offset?: number }) {
-  const q = useQuery({
-    queryKey: source.kind === "exp" ? ["ws-tree", source.eid, dir, offset] : ["ws-vol", source.vid, dir, offset],
-    queryFn: (): Promise<Listing> => (source.kind === "exp" ? workspace.tree(source.eid, dir, offset) : workspace.volTree(source.vid, dir, offset)),
-  });
-  const [more, setMore] = useState(false);
+/** A folder of the experiment or of a volume's version, drawn with the pane's rows (`TreeDir` pages it). */
+function PaneDir({ pane, source, place, dir, depth }: { pane: PaneProps; source: TreeSource; place: Place; dir: string; depth: number }) {
   const vol = source.kind === "vol" ? source.vid : undefined;
-  const vl = source.kind === "vol" ? (q.data as VolListing | undefined) : undefined;
-  const volPlace: Place = vl ? { kind: "vol", root: vl.root, env_name: vl.env_name, name: vl.name } : place;
-  const src: Source = source.kind === "exp" ? source : { kind: "vol", vid: source.vid, n: vl?.n ?? 0, name: vl?.name ?? "" };
   return (
-    <QueryState pending={q.isPending} error={q.error}>
-      {q.data?.entries.map((x) => {
-        const id = rowId(vol, x.path);
-        return (
-          <div key={x.path} role="none">
-            <Row pane={pane} entry={x} id={id} depth={depth} place={volPlace} src={src} vol={vol} />
-            {x.kind === "dir" && pane.open.has(id) && <Dir pane={pane} source={source} place={volPlace} dir={x.path} depth={depth + 1} />}
-          </div>
-        );
-      })}
-      {q.data && q.data.entries.length === 0 && offset === 0 && <span className="block py-1 text-[12px] text-muted" style={{ paddingLeft: 30 + depth * 14 }}>Empty</span>}
-      {q.data && q.data.more > 0 &&
-        (more ? (
-          <Dir pane={pane} source={source} place={place} dir={dir} depth={depth} offset={offset + q.data.entries.length} />
-        ) : (
-          <button type="button" className="block py-1 text-left text-[12px] text-accent hover:underline" style={{ paddingLeft: 30 + depth * 14 }} onClick={() => setMore(true)} data-testid="pane-more">
-            Show {Math.min(q.data.more, 200)} more ({q.data.more} left)
-          </button>
-        ))}
-    </QueryState>
+    <TreeDir
+      source={source}
+      dir={dir}
+      depth={depth}
+      isOpen={(x) => pane.open.has(rowId(vol, x.path))}
+      renderRow={(x, d, listing: Listing) => {
+        const vl = source.kind === "vol" ? (listing as VolListing) : undefined;
+        const at: Place = vl ? { kind: "vol", root: vl.root, env_name: vl.env_name, name: vl.name } : place;
+        const src: Source = source.kind === "exp" ? source : { kind: "vol", vid: source.vid, n: vl?.n ?? 0, name: vl?.name ?? "" };
+        return <PaneRow pane={pane} entry={x} id={rowId(vol, x.path)} depth={d} place={at} src={src} vol={vol} />;
+      }}
+    />
   );
 }
 
@@ -192,7 +171,7 @@ function VolumeRoot({ pane, v, full, desktop }: { pane: PaneProps; v: ExpVolume;
           </MenuList>
         </Popover>
       )}
-      {on && <Dir pane={pane} source={{ kind: "vol", vid: v.volume_id }} place={place} dir="" depth={1} />}
+      {on && <PaneDir pane={pane} source={{ kind: "vol", vid: v.volume_id }} place={place} dir="" depth={1} />}
       {adding && full && <AddFilesDrawer v={full} desktop={desktop} onClose={() => setAdding(false)} />}
       <span className="sr-only">{bytes(v.bytes)}</span>
     </div>
@@ -216,18 +195,36 @@ function MoreButton({ label, onOpen }: { label: string; onOpen: (a: Anchor) => v
   );
 }
 
-function Row({ pane, entry, id, depth, place, src, vol }: { pane: PaneProps; entry: TreeEntry; id: string; depth: number; place: Place; src: Source; vol?: string }) {
+/** "From CPC audio encoder · src/model.py" (and "changed since fork"): a copied file's provenance (M17). */
+export function sourceLine(src: NonNullable<TreeEntry["source"]>): string {
+  return `From ${src.title}${src.deleted ? " (removed)" : ""} · ${src.path}${src.changed ? " · changed since fork" : ""}`;
+}
+
+/** The fork glyph and the changed dot after a copied file's name. */
+export function SourceMarks({ src }: { src: NonNullable<TreeEntry["source"]> }) {
+  return (
+    <>
+      <span className="inline-flex shrink-0 text-muted" title={sourceLine(src)} aria-label={sourceLine(src)} data-testid="fork-glyph">
+        <GitFork size={12} strokeWidth={1.6} aria-hidden />
+      </span>
+      {src.changed && <span className="inline-block size-[6px] shrink-0 rounded-full bg-warn" aria-hidden data-testid="changed-dot" />}
+    </>
+  );
+}
+
+function PaneRow({ pane, entry, id, depth, place, src, vol }: { pane: PaneProps; entry: TreeEntry; id: string; depth: number; place: Place; src: Source; vol?: string }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [renaming, setRenaming] = useState(false);
   const copy = useCopy();
   const toast = useToast((s) => s.show);
+  const navigate = useNavigate();
   const isDir = entry.kind === "dir";
   const on = pane.open.has(id);
   const p = pathsFor(place, entry);
-  const pad = { paddingLeft: 8 + depth * 14 };
+  const from = entry.source;
   if (renaming)
     return (
-      <div className="py-1 pr-1.5" style={pad}>
+      <div className="py-1 pr-1.5" style={{ paddingLeft: 8 + depth * 14 }}>
         <NameInput
           value={entry.name}
           label={`New name for ${entry.path}`}
@@ -238,35 +235,27 @@ function Row({ pane, entry, id, depth, place, src, vol }: { pane: PaneProps; ent
         />
       </div>
     );
-  const click = () => (isDir ? pane.onToggle(id) : pane.onOpen(entry.path, vol));
   return (
     <>
-      <div
-        className={cn(
-          "group flex h-[28px] items-center gap-1 pr-1 font-mono text-[12.5px]",
-          pane.current === id ? "bg-accent-weak text-accent" : "hover:bg-surface-2",
-          anchor && pane.current !== id && "bg-surface-2",
-        )}
-        style={pad}
-        role="treeitem"
-        aria-selected={pane.current === id}
-        aria-expanded={isDir ? on : undefined}
-        data-testid="file-row"
-        data-path={entry.path}
-        data-vol={vol}
+      <TreeRow
+        entry={entry}
+        depth={depth}
+        open={on}
+        selected={pane.current === id}
+        muted={entry.read_only && pane.current !== id}
+        className={cn(anchor && pane.current !== id && "bg-surface-2")}
+        onClick={() => (isDir ? pane.onToggle(id) : pane.onOpen(entry.path, vol))}
+        title={from ? `${entry.path}\n${sourceLine(from)}` : entry.path}
+        after={from ? <SourceMarks src={from} /> : null}
+        data={{ vol }}
         onContextMenu={(ev) => (ev.preventDefault(), setAnchor(pointAnchor(ev)))}
-      >
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-1 text-left" onClick={click} title={entry.path}>
-          <span className="w-4 shrink-0 text-muted">{isDir ? on ? <ChevronDown {...ICON} /> : <ChevronRight {...ICON} /> : null}</span>
-          {!isDir && <span className="shrink-0 text-muted">{iconFor(entry.kind)}</span>}
-          <span className={cn("min-w-0 flex-1 truncate", entry.read_only && pane.current !== id && "text-muted")}>
-            {entry.name}
-            {isDir ? "/" : ""}
-          </span>
-        </button>
-        {!isDir && entry.size != null && entry.size >= 1e6 && <span className="shrink-0 font-sans text-[11px] text-muted">{bytes(entry.size)}</span>}
-        <MoreButton label={`More for ${entry.name}`} onOpen={setAnchor} />
-      </div>
+        trailing={
+          <>
+            {!isDir && entry.size != null && entry.size >= 1e6 && <span className="ml-auto shrink-0 font-sans text-[11px] text-muted">{bytes(entry.size)}</span>}
+            <MoreButton label={`More for ${entry.name}`} onOpen={setAnchor} />
+          </>
+        }
+      />
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(null)} label={`${entry.name} menu`} width={320} className="p-1.5">
           <MenuList label={`${entry.name} menu`}>
@@ -290,11 +279,22 @@ function Row({ pane, entry, id, depth, place, src, vol }: { pane: PaneProps; ent
                 Rename
               </MenuItem>
             )}
+            {from && (
+              <MenuItem
+                disabled={from.deleted || !from.available}
+                onSelect={() => (setAnchor(null), void navigate({ to: "/journal/$expId/files", params: { expId: from.experiment_id }, search: { path: from.path } }))}
+                hint={from.deleted ? "the source experiment was removed" : !from.available ? "not there any more" : undefined}
+                title={from.deleted || !from.available ? undefined : `${from.title} · ${from.path}`}
+              >
+                Open the source
+              </MenuItem>
+            )}
             {pane.desktop && (
               <MenuItem onSelect={() => (setAnchor(null), void reveal(src, entry.path).catch((err: unknown) => toast(err instanceof Error ? err.message : "Couldn't open Finder.")))}>
                 Show in Finder
               </MenuItem>
             )}
+            {from && <span className="block px-2 pt-1 text-[11.5px] text-muted">{sourceLine(from)}.</span>}
             {p.note && <span className="block px-2 pt-1 text-[11.5px] text-muted">{p.note}.</span>}
             {p.macOnly && <span className="block px-2 pt-1 text-[11.5px] text-muted">Runs and remote kernels don't get this file in their copy of the folder.</span>}
           </MenuList>

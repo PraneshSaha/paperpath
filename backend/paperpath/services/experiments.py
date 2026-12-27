@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -111,10 +112,12 @@ def create(
     item_ids: list[str] | None = None,
     purpose: tuple[str, int] | None = None,
     done_when: str = "",
+    staged: Any = None,
 ) -> str:
     """A new experiment and its folder, testing the given questions (M11). `purpose` (purpose, paper id)
     links that paper as the experiment's pass 4 or reproduce paper (M16); `done_when` goes into main.py's
-    docstring."""
+    docstring. `staged` (a fork's staging tree, `forks.Staged`, M17) becomes the folder instead of the
+    scaffold: `forks.record` inserts its rows and moves it into place as the last step."""
     eid = _id("exp")
     title = _title(title)
     hyp = (hypothesis or "").strip()[:4000]
@@ -144,6 +147,11 @@ def create(
         from paperpath.services import reproduce
 
         reproduce.activate(c, purpose[1])
+    if staged is not None:
+        from paperpath.services import forks
+
+        forks.record(c, home, eid, staged)
+        return eid
     d = folder(home, eid)
     d.mkdir(parents=True, exist_ok=False)
     (d / "main.py").write_text(scaffold_main(title, hyp, done_when), encoding="utf-8")
@@ -242,7 +250,7 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
             (eid,),
         )
     ]
-    from paperpath.services import milestones, research_items
+    from paperpath.services import forks, milestones, research_items
 
     items = research_items.items(c, experiment_id=eid)  # the questions under test, in the order added
     live = c.execute(
@@ -255,6 +263,9 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
         "items": items, "live_run": live[0] if live else None, "folder": str(folder(home, eid)),
         "machines": json.loads(r[11]) if r[11] else {},  # {provider: machine}; missing: Compute's defaults
         "milestones": milestones.of(c, eid),  # started coding → first run → done (M15 §15.6)
+        # M17: what it was forked from, its live forks, and whether it's in the experiment graph
+        "parents": forks.parents_of(c, eid), "children": forks.children_of(c, eid),
+        "in_graph": eid in forks.in_lineage(c),
     }  # fmt: skip
 
 
@@ -266,6 +277,9 @@ def listing(c: sqlite3.Connection) -> list[dict[str, Any]]:
         "FROM experiments e WHERE e.deleted_at IS NULL ORDER BY coalesce("
         "(SELECT max(created_at) FROM journal_entries j WHERE j.experiment_id = e.id), e.updated_at) DESC"
     ).fetchall()
+    from paperpath.services import forks
+
+    parents = forks.first_parents(c)
     return [
         {
             "id": r[0],
@@ -274,6 +288,7 @@ def listing(c: sqlite3.Connection) -> list[dict[str, Any]]:
             "updated_at": r[3],
             "last_entry_at": r[4],
             "papers": r[5].split("\x1f") if r[5] else [],
+            "parents": parents.get(r[0], []),  # M17: forked from, in order
         }
         for r in rows
     ]
@@ -578,27 +593,42 @@ def safe_rel(path: str, suffixes: tuple[str, ...] = EDITABLE) -> str:
     return str(p)
 
 
-def _walk(root: Path) -> list[Path]:
-    out: list[Any] = []
-    if not root.is_dir():
-        return out
-    for p in sorted(root.rglob("*")):
-        rel = p.relative_to(root).parts
-        if (
-            p.is_file()
-            and not p.is_symlink()
-            and not any(x.startswith(".") for x in rel)
-            and rel[0] not in SKIP_DIRS
-            and "__pycache__" not in rel
-        ):
-            out.append(p)
+def walk(root: Path, under: tuple[str, ...] = ()) -> list[Path]:
+    """The experiment's own files, sorted: regular files only (no links, no specials), no dot-names, no
+    `__pycache__`, nothing under the top-level `SKIP_DIRS`. The one walker (docs/phases/M17.md §17.1.4): it
+    prunes before descending, so the kernel overlay and `.paperpath/` are never entered. `under` walks one
+    folder of it (its parts, already checked by the caller)."""
+    if under and (under[0] in SKIP_DIRS or any(x.startswith(".") or x == "__pycache__" for x in under)):
+        return []
+    top = root.joinpath(*under)
+    if not top.is_dir() or top.is_symlink():
+        return []
+    out: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        d = Path(dirpath)
+        at_top = d == root
+        dirnames[:] = [
+            n for n in dirnames
+            if not n.startswith(".") and n != "__pycache__" and not (at_top and n in SKIP_DIRS)
+            and not (d / n).is_symlink()
+        ]  # fmt: skip
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            p = d / name
+            try:
+                if stat.S_ISREG(os.lstat(p).st_mode):
+                    out.append(p)
+            except OSError:
+                continue
+    out.sort()
     return out
 
 
 def files(home: Path, eid: str) -> list[dict[str, Any]]:
     root = folder(home, eid)
     out: list[Any] = []
-    for p in _walk(root):
+    for p in walk(root):
         rel = p.relative_to(root).as_posix()
         size = p.stat().st_size
         editable = p.name.endswith(EDITABLE) and size <= MAX_FILE and len(p.relative_to(root).parts) <= 3
@@ -642,18 +672,10 @@ def _renamable(rel: str) -> bool:
     return True
 
 
-def plan_rename(home: Path, eid: str, rel: str, name: str) -> tuple[Path, Path, str]:
-    """Where `rel` goes when it's renamed to `name` in the same folder: (from, to, the new path). Nothing
-    moves here; the caller renames last, after any other change it makes in the same transaction. The new
-    path equals `rel` when nothing changes (a case-only rename doesn't count as nothing)."""
-    root = folder(home, eid)
-    listed = {p.relative_to(root).as_posix(): p for p in _walk(root)}
-    if rel not in listed:
-        raise ExperimentError("That file doesn't exist.", 404)
-    if rel in FIXED:
-        raise ExperimentError(f"PaperPath uses {rel} by name, so it keeps it.", 409)
-    if not _renamable(rel):
-        raise ExperimentError("That file can't be renamed here.", 409)
+def rename_target(rel: str, name: str) -> str:
+    """The path `rel` gets when renamed to `name` in its own folder, by the file rename rules (a notebook
+    stays one, a file without a suffix keeps its name as its ending, never onto a FIXED name). One rule for
+    the workspace's rename and a fork's "keep both" (M17 §17.1.3)."""
     name = name.strip()
     if not name or "/" in name or "\\" in name:
         raise ExperimentError("Give a new name (renaming doesn't move a file to another folder).")
@@ -666,6 +688,22 @@ def plan_rename(home: Path, eid: str, rel: str, name: str) -> tuple[Path, Path, 
         raise ExperimentError(f"“{PurePosixPath(rel).name}” keeps its {keeps[0]} ending.")
     if new in FIXED:
         raise ExperimentError(f"PaperPath uses {new} by name: pick another.", 409)
+    return new
+
+
+def plan_rename(home: Path, eid: str, rel: str, name: str) -> tuple[Path, Path, str]:
+    """Where `rel` goes when it's renamed to `name` in the same folder: (from, to, the new path). Nothing
+    moves here; the caller renames last, after any other change it makes in the same transaction. The new
+    path equals `rel` when nothing changes (a case-only rename doesn't count as nothing)."""
+    root = folder(home, eid)
+    listed = {p.relative_to(root).as_posix(): p for p in walk(root)}
+    if rel not in listed:
+        raise ExperimentError("That file doesn't exist.", 404)
+    if rel in FIXED:
+        raise ExperimentError(f"PaperPath uses {rel} by name, so it keeps it.", 409)
+    if not _renamable(rel):
+        raise ExperimentError("That file can't be renamed here.", 409)
+    new = rename_target(rel, name)
     src, dst = listed[rel], root / new
     check_inside(root, src)
     check_inside(root, dst)
@@ -718,10 +756,31 @@ def requirements(home: Path, eid: str) -> tuple[list[str], list[str]]:
     lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
     kept = envs.normalise(lines)
     stripped = [ln.strip() for ln in lines]
-    dropped = [
-        s for s in stripped if s and not s.startswith("#") and (s.startswith(("-", ".", "/")) or "://" in s)
-    ]
+    dropped = [s for s in stripped if dropped_line(s)]
     return kept, dropped
+
+
+def req_line(row: str) -> str:
+    """A requirements row without its comment, stripped."""
+    return row.split("#", 1)[0].strip()
+
+
+def req_index(rows: list[str]) -> dict[str, int]:
+    """Canonical package name → the index of the first row naming it, for rows `is_req` accepts. The one
+    primitive behind a live install's merge (`add_requirements`) and a fork's (`forks.merge_requirements`)."""
+    from paperpath.runners import _pp_pkgs as pkgs
+
+    where: dict[str, int] = {}
+    for i, row in enumerate(rows):
+        s = req_line(row)
+        if s and pkgs.is_req(s):
+            where.setdefault(pkgs.canon(pkgs.name_of(s)), i)
+    return where
+
+
+def dropped_line(s: str) -> bool:
+    """A requirements line that's never installed (options, URLs, paths): shown, kept, not installed."""
+    return bool(s) and not s.startswith("#") and (s.startswith(("-", ".", "/")) or "://" in s)
 
 
 def add_requirements(home: Path, eid: str, lines: list[str]) -> list[str]:
@@ -734,11 +793,7 @@ def add_requirements(home: Path, eid: str, lines: list[str]) -> list[str]:
     p = folder(home, eid) / "requirements.txt"
     text = p.read_text(encoding="utf-8") if p.is_file() else ""
     rows = text.splitlines()
-    where: dict[str, int] = {}
-    for i, row in enumerate(rows):
-        s = row.split("#", 1)[0].strip()
-        if s and pkgs.is_req(s):
-            where.setdefault(pkgs.canon(pkgs.name_of(s)), i)
+    where = req_index(rows)
     changed: list[str] = []
     for raw in lines:
         line = " ".join(raw.split())
@@ -764,9 +819,7 @@ def add_requirements(home: Path, eid: str, lines: list[str]) -> list[str]:
 
 def snapshot(src: Path, dst: Path) -> None:
     """The experiment's files for one run (not runs/, outputs/, dot-folders or caches), at most 50 MB."""
-    picked = [
-        p for p in _walk(src) if not (p.suffix == ".ipynb" and p.stat().st_size > MAX_SNAPSHOT_NOTEBOOK)
-    ]
+    picked = [p for p in walk(src) if not (p.suffix == ".ipynb" and p.stat().st_size > MAX_SNAPSHOT_NOTEBOOK)]
     total = sum(p.stat().st_size for p in picked)
     if total > MAX_SNAPSHOT:
         raise ExperimentError(

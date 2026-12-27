@@ -26,6 +26,8 @@ export interface TreeEntry {
   in_snapshot: boolean;
   /** a volume folder's file count */
   files?: number | null;
+  /** copied from a parent experiment (M17) */
+  source?: import("./journal").FileSource | null;
 }
 export interface Listing {
   dir: string;

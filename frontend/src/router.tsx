@@ -14,6 +14,7 @@ import { HabitPrefs } from "./routes/prefs/HabitPrefs";
 import { Providers } from "./routes/prefs/Providers";
 import { Roles } from "./routes/prefs/Roles";
 import { SpikeB } from "./routes/SpikeB";
+import { researchSearch } from "./lib/researchSearch";
 import { passesSearch } from "./lib/passesSearch";
 
 // Routes are spelled out (not built by a helper) so TanStack Router keeps literal paths and <Link to> is type-checked.
@@ -78,11 +79,8 @@ const researchPage = createRoute({
   getParentRoute: () => root,
   path: "/research",
   // item: the question open in its drawer; answers=1: its Possible answers instead (M12)
-  validateSearch: (s: Record<string, unknown>): { view?: "journal" | "discussions"; item?: string; answers?: 1 } => ({
-    ...(s.view === "journal" || s.view === "discussions" ? { view: s.view } : {}),
-    ...(typeof s.item === "string" && s.item ? { item: s.item.slice(0, 40) } : {}),
-    ...(String(s.answers) === "1" ? { answers: 1 as const } : {}),
-  }),
+  // graph: the experiment graph narrowed to that experiment's family; scope=line: its line (M17)
+  validateSearch: researchSearch,
   component: lazyRouteComponent(() => import("./routes/research/Research"), "ResearchPage"),
 });
 // A discussion with your research agents (M10)

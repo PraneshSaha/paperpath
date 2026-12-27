@@ -7,7 +7,7 @@ import { useFocusOn } from "../../lib/focusBeat";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Menu as MenuIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FilePane } from "../../components/journal/FilePane";
+import { SourceMarks, sourceLine, FilePane } from "../../components/journal/FilePane";
 import { ImageView, OtherCard, TextFile, type Source } from "../../components/journal/FileView";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
@@ -237,6 +237,18 @@ function Workspace({ e }: { e: Experiment }) {
         {ent && src?.kind === "exp" && (ent.kind === "notebook" || (ent.kind === "text" && ent.editable)) && (
           <span className={cn("whitespace-nowrap text-[12px]", status === "error" ? "text-bad" : "text-muted")} data-testid={ent.kind === "notebook" ? "nb-status" : "save-state"}>
             {statusText}
+          </span>
+        )}
+        {ent?.source && src?.kind === "exp" && (
+          <span className="flex min-w-0 items-center gap-1 truncate text-[12px] text-muted" data-testid="file-source">
+            <SourceMarks src={ent.source} />
+            {ent.source.deleted || !ent.source.available ? (
+              <span className="truncate">{sourceLine(ent.source)}</span>
+            ) : (
+              <Link to="/journal/$expId/files" params={{ expId: ent.source.experiment_id }} search={{ path: ent.source.path }} className="truncate hover:underline">
+                {sourceLine(ent.source)}
+              </Link>
+            )}
           </span>
         )}
         <span className="flex-1" />

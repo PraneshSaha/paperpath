@@ -11,6 +11,9 @@ Nothing here deletes recursively except `_purge`, which removes one named entry 
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import ctypes.util
+import errno
 import fnmatch
 import hashlib
 import json
@@ -159,6 +162,76 @@ def _room_for(home: Path, nbytes: int) -> None:
             f"Not enough free disk for this copy ({nbytes / 1024**3:.1f} GB needed, {free / 1024**3:.1f} GB free).",
             409,
         )
+
+
+CHUNK = 8 << 20
+CLONE_NOFOLLOW = 0x0001  # clonefile(2): clone a link as a link (then refused below), never its target
+_libc: Any = None
+
+
+def _clonefile(src: Path, dst: Path) -> bool:
+    """An APFS clone of one file (instant, no extra space); False where clones don't work (another disk,
+    not macOS)."""
+    global _libc
+    if not hasattr(os, "uname") or os.uname().sysname != "Darwin":
+        return False
+    if _libc is None:
+        _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    return _libc.clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW) == 0  # type: ignore[no-any-return]
+
+
+def clone_file(src: Path, dst: Path, on_chunk: Callable[[int], None] | None = None) -> int:
+    """`dst` (new) as a copy of the regular file `src`, never following a link: a clone where the disk
+    allows, else a chunked copy opened with O_NOFOLLOW whose size and mtime must not move while it's read
+    (retried once, then 409). `on_chunk(n)` hears every n bytes done (a clone is one call) and may raise to
+    stop. Mode gains u+rw, mtime is kept. Returns the size copied. The one file copy (volume adds, forks)."""
+    for attempt in (0, 1):
+        if _clonefile(src, dst):
+            st = os.lstat(dst)
+            if not stat.S_ISREG(st.st_mode):
+                dst.unlink()
+                raise VolumeError(f"{src.name} isn't a regular file, so it isn't copied.", 409)
+            if on_chunk:
+                on_chunk(st.st_size)
+            break
+        if _copy_nofollow(src, dst, on_chunk):
+            break
+        dst.unlink(missing_ok=True)
+        if attempt:
+            raise VolumeError(f"{src.name} changed while it was copied: try again.", 409)
+    st = os.lstat(dst)
+    if not stat.S_ISREG(st.st_mode):
+        dst.unlink()
+        raise VolumeError(f"{src.name} isn't a regular file, so it isn't copied.", 409)
+    dst.chmod(stat.S_IMODE(st.st_mode) | stat.S_IWUSR | stat.S_IRUSR)
+    return st.st_size
+
+
+def _copy_nofollow(src: Path, dst: Path, on_chunk: Callable[[int], None] | None) -> bool:
+    """One chunked copy; False when the source moved (size or mtime) while it was read."""
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno == errno.ELOOP:  # a link
+            raise VolumeError(f"{src.name} is a link, so it isn't copied.", 409) from None
+        raise
+    with os.fdopen(fd, "rb") as r:
+        before = os.fstat(r.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise VolumeError(f"{src.name} isn't a regular file, so it isn't copied.", 409)
+        wfd = os.open(
+            dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(before.st_mode) | 0o600
+        )
+        with os.fdopen(wfd, "wb") as w:
+            while chunk := r.read(CHUNK):
+                w.write(chunk)
+                if on_chunk:
+                    on_chunk(len(chunk))
+        after = os.stat(src, follow_symlinks=False)
+    if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        return False
+    os.utime(dst, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False)
+    return True
 
 
 def clone_tree(home: Path, src: Path, dst: Path) -> None:

@@ -22,6 +22,33 @@ export interface ExperimentBrief {
   updated_at: string;
   last_entry_at: string | null;
   papers: string[];
+  /** M17: the experiments it was forked from, in order */
+  parents: string[];
+}
+/** M17: the fork graph, once for every view (removed experiments only while a live descendant keeps them). */
+export interface LineageNode {
+  id: string;
+  title: string;
+  status: ExperimentStatus;
+  deleted: boolean;
+  created_at: string;
+}
+export interface Lineage {
+  nodes: LineageNode[];
+  /** [parent, child] */
+  edges: [string, string][];
+}
+/** A copied file's provenance (M17 §17.1.7). */
+export interface FileSource {
+  experiment_id: string;
+  title: string;
+  /** in the parent's folder when it was forked */
+  path: string;
+  deleted: boolean;
+  /** the child's bytes differ from what it got */
+  changed: boolean;
+  /** the parent's file is still there to open */
+  available: boolean;
 }
 export interface ExpFile {
   path: string;
@@ -33,6 +60,8 @@ export interface ExpFile {
   renamable: boolean;
   /** a notebook whose kernel hasn't ended: stop it before renaming */
   kernel_live: boolean;
+  /** copied from a parent (M17) */
+  source?: FileSource | null;
 }
 export interface ExpRun {
   id: string;
@@ -79,6 +108,10 @@ export interface Experiment {
   nb_env: { hash: string; state: EnvState | null };
   /** started coding → first run → done (M15) */
   milestones: import("./speed").Milestones;
+  /** M17: what it was forked from (with files copied), its live forks, and whether it's in the graph */
+  parents: { id: string; title: string; deleted: boolean; files: number }[];
+  children: { id: string; title: string }[];
+  in_graph: boolean;
 }
 export interface EntryRun {
   id: string;
@@ -143,6 +176,67 @@ export interface NewExperiment {
   reproduce_paper_id?: number | null;
   /** pass 4's "Done when", written into main.py's docstring */
   done_when?: string;
+  /** M17: copy picked files from up to four parents */
+  fork?: ForkRequest;
+}
+/** One parent of a fork: a ticked folder is one include, an unticked file under it one exclude. */
+export interface ForkParentPick {
+  experiment_id: string;
+  include: string[];
+  exclude: string[];
+}
+export type ClashChoice =
+  | { path: string; take: string }
+  | { path: string; rename: { experiment_id: string; to: string } }
+  | { path: string; leave_out: string };
+export interface ForkRequest {
+  parents: ForkParentPick[];
+  clear_outputs: boolean;
+  digest: string;
+  clashes: ClashChoice[];
+  requirements: Record<string, string>;
+  volumes: { volume_id: string; mode: "ro" | "rw" }[];
+}
+export interface ClashOption {
+  experiment_id: string;
+  path: string;
+  size: number;
+  sha256: string | null;
+  renamable: boolean;
+  /** the "keep both" prefill, or null when it fails the rename rules */
+  suggest: string | null;
+}
+export interface Clash {
+  path: string;
+  key: string;
+  main: boolean;
+  /** parents holding a folder where this is a file */
+  folder_from: string[];
+  options: ClashOption[];
+  identical: boolean;
+  renamable: boolean;
+}
+export interface ReqLine {
+  line: string;
+  from: string[];
+}
+/** What a fork would copy (the server's plan): counts per parent, clashes and conflicts to resolve. */
+export interface ForkPlan {
+  digest: string;
+  parents: { id: string; title: string; status: ExperimentStatus; short: string; files: number; total: number; bytes: number; requirements: boolean }[];
+  clashes: Clash[];
+  requirements: {
+    lines: { name: string; line: string | null; from: string[] }[];
+    conflicts: { name: string; options: ReqLine[] }[];
+    installed: ReqLine[];
+    never_installed: ReqLine[];
+    verbatim: string | null;
+  };
+  volumes: { items: { volume_id: string; name: string; modes: Record<string, "ro" | "rw">; conflict: boolean }[]; conflicts: string[] };
+  notebooks: { count: number; bytes: number; byte_cloned: { experiment_id: string; path: string; why: string }[] };
+  totals: { files: number; bytes: number; over_snapshot: boolean };
+  prefill: { title: string; hypothesis: string; papers: PaperBrief[]; command: string; timeout_s: number };
+  warnings: string[];
 }
 /** Why an experiment is linked to a paper (M16): its pass 4 code, toward Reproduce, or nothing. */
 export type Purpose = "pass4" | "reproduce";
@@ -168,7 +262,9 @@ export function slug(s: string): string {
 }
 
 export const journal = {
-  experiments: () => get<{ experiments: ExperimentBrief[] }>("/experiments"),
+  experiments: () => get<{ experiments: ExperimentBrief[]; lineage: Lineage }>("/experiments"),
+  /** M17: what a fork would copy (read only) */
+  forkPlan: (b: { parents: ForkParentPick[]; clear_outputs: boolean }) => post<ForkPlan>("/experiments/fork-plan", b),
   prefill: (itemIds: string[]) => get<Prefill>(`/experiments/prefill?${itemIds.map((i) => `item_ids=${enc(i)}`).join("&")}`),
   linkItems: (id: string, itemIds: string[]) => put<{ ok: boolean }>(`/experiments/${enc(id)}/items`, { item_ids: itemIds }),
   unlinkItem: (id: string, itemId: string) => del(`/experiments/${enc(id)}/items/${enc(itemId)}`),

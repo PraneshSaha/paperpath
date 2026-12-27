@@ -604,6 +604,9 @@ def rename_notebook(c: sqlite3.Connection, home: Path, eid: str, old: str, name:
     c.execute(
         "UPDATE notebook_sessions SET notebook = ? WHERE experiment_id = ? AND notebook = ?", (new, eid, old)
     )
+    from paperpath.services import forks
+
+    forks.moved(c, eid, old, new)  # provenance follows the file (M17 §17.1.7)
     ex.apply_rename(src, dst)
     nbs.moved(home, eid, old, new)
     return new

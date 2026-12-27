@@ -3,23 +3,25 @@
  * by day, beside your experiments (docs/phases/M9a.md §9.2). Discussions: your agent discussions (M10). */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
 import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { Composer, EntryItem } from "../../components/journal/Entry";
 import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
+import { ExperimentGraph, ExperimentGraphCard, type Scope } from "../../components/journal/ExperimentGraph";
+import { STATUS_TONE } from "../../components/journal/status";
 import { Board } from "../../components/research/Board";
 import { EmptyState, Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
-import { Card } from "../../components/ui/card";
+import { Card, CardHeader, Label } from "../../components/ui/card";
 import { Page } from "../../components/ui/page";
-import { Pill, type Tone } from "../../components/ui/pill";
+import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
-import { byDay, dayLabel, journal, type ExperimentStatus } from "../../lib/journal";
+import { byDay, dayLabel, journal, type Lineage } from "../../lib/journal";
+import { families, family } from "../../lib/lineage";
 import { bank } from "../../lib/passes";
 import { useSSE } from "../../lib/sse";
 
-export const STATUS_TONE: Record<ExperimentStatus, Tone> = { planned: "neutral", running: "acc", done: "good", dropped: "warn" };
 export type ResearchView = "board" | "journal" | "discussions";
 type Show = "all" | "note" | "run" | "finding";
 const VIEWS: { id: ResearchView; label: string }[] = [
@@ -43,6 +45,7 @@ export function ResearchPage() {
   // the shared paper filter: papers your questions are about
   const all = useQuery({ queryKey: ["bank", "board-papers"], queryFn: () => bank.list() });
   const papers = [...new Map((all.data?.items ?? []).flatMap((i) => i.papers).map((p) => [p.id, p])).values()].sort((a, b) => a.title.localeCompare(b.title));
+  // rebuilt from known keys: switching view drops the question and the graph's focus (graph, scope)
   const go = (v: ResearchView) => void navigate({ to: "/research", search: v === "board" ? {} : { view: v } });
   return (
     <Page
@@ -101,7 +104,7 @@ export function ResearchPage() {
           onAnswers={(id) => void navigate({ to: "/research", search: id ? { item: id, answers: 1 } : {} })}
         />
       )}
-      {view === "journal" && <JournalView paperId={paperId} />}
+      {view === "journal" && <JournalView paperId={paperId} graph={search.graph ?? null} scope={search.scope === "line" ? "line" : "family"} />}
       {view === "discussions" && (
         <Card className="min-w-0">
           <DiscussionList empty="No discussions yet. Start one from the Journal (“Discuss these entries…”), an experiment or a question." />
@@ -115,7 +118,7 @@ export function ResearchPage() {
 }
 
 /** The journal: the timeline beside your experiments (unchanged from M9a, with findings in it). */
-function JournalView({ paperId }: { paperId: number | null }) {
+function JournalView({ paperId, graph, scope }: { paperId: number | null; graph: string | null; scope: Scope }) {
   const [show, setShow] = useState<Show>("all");
   const [exp, setExp] = useState("");
   const exps = useQuery({ queryKey: ["journal", "experiments"], queryFn: journal.experiments });
@@ -125,7 +128,10 @@ function JournalView({ paperId }: { paperId: number | null }) {
   });
   const list = exps.data?.experiments ?? [];
   const groups = byDay(ents.data?.entries ?? []);
+  const titles = new Map([...(exps.data?.lineage.nodes ?? []).map((n) => [n.id, n.title] as const), ...list.map((x) => [x.id, x.title] as const)]);
   return (
+    <div className="flex flex-col gap-4">
+    {exps.data && <ResearchGraph lineage={exps.data.lineage} graph={graph} scope={scope} />}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
       <Card className="min-w-0 gap-4" data-testid="journal-timeline">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -178,6 +184,7 @@ function JournalView({ paperId }: { paperId: number | null }) {
                   <Pill tone={STATUS_TONE[x.status]}>{x.status}</Pill>
                 </span>
                 <span className="text-xs text-muted">
+                  {x.parents.length ? `fork of ${titles.get(x.parents[0]) ?? "an experiment"}${x.parents.length > 1 ? ` + ${x.parents.length - 1}` : ""} · ` : ""}
                   {x.papers.length ? `${x.papers.length} paper${x.papers.length === 1 ? "" : "s"} · ` : ""}
                   {x.last_entry_at ? `last entry ${lastEntry(dayLabel(x.last_entry_at))}` : "no entries yet"}
                 </span>
@@ -195,5 +202,66 @@ function JournalView({ paperId }: { paperId: number | null }) {
         </QueryState>
       </section>
     </div>
+    </div>
+  );
+}
+
+/** The experiment graph on Research → Journal (M17 §17.1.8): family by family, or one family when `graph`
+ * names an experiment in it (the focus lives in the route, so Back returns to all families). */
+function ResearchGraph({ lineage, graph, scope }: { lineage: Lineage; graph: string | null; scope: Scope }) {
+  const navigate = useNavigate();
+  const [missing, setMissing] = useState(false);
+  const known = graph !== null && lineage.nodes.some((n) => n.id === graph);
+  useEffect(() => {
+    if (graph !== null && !known) {
+      setMissing(true);
+      void navigate({ to: "/research", search: { view: "journal" }, replace: true });
+    }
+  }, [graph, known, navigate]);
+  const open = (id: string) => void navigate({ to: "/journal/$expId", params: { expId: id } });
+  const focus = (id: string, s?: Scope) => (setMissing(false), void navigate({ to: "/research", search: { view: "journal", graph: id, ...(s === "line" ? { scope: "line" as const } : {}) } }));
+  if (!lineage.nodes.length) return missing ? <p className="m-0 text-[12.5px] text-muted">That experiment isn't in the graph.</p> : null;
+  if (graph && known) {
+    const title = lineage.nodes.find((n) => n.id === graph)?.title ?? "";
+    return (
+      <ExperimentGraphCard
+        lineage={lineage}
+        here={graph}
+        title={`Graph of ${title}`}
+        scope={scope}
+        onScope={(s) => focus(graph, s)}
+        onOpen={open}
+        action={() => (
+          <Button size="sm" variant="ghost" onClick={() => void navigate({ to: "/research", search: { view: "journal" } })} data-testid="show-all-families">
+            Show all families
+          </Button>
+        )}
+      />
+    );
+  }
+  const fams = families(lineage);
+  return (
+    <Card className="min-w-0" data-testid="experiment-graph">
+      <CardHeader title={<h2>Experiment graph</h2>} badges={<span className="text-[12px] text-muted">{fams.length} famil{fams.length === 1 ? "y" : "ies"} · click one to open it, or pick a family</span>} />
+      {missing && (
+        <p className="m-0 text-[12.5px] text-muted" data-testid="graph-missing">
+          That experiment isn't in the graph.
+        </p>
+      )}
+      {fams.map((f) => (
+        <section key={f.root.id} className="flex flex-col gap-2 border-t border-line pt-2" aria-label={`Family of ${f.root.title}`} data-testid="graph-family">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label>
+              {f.root.title} · {f.size}
+            </Label>
+            <Button size="sm" variant="ghost" onClick={() => focus(f.root.id)} data-testid="show-family">
+              Show only this family
+            </Button>
+          </div>
+          <ExperimentGraph lineage={lineage} ids={family(lineage, f.root.id)} onOpen={open} />
+        </section>
+      ))}
+      <span className="text-[12px] text-muted">Only experiments with a parent or a fork are drawn; a removed parent stays as a dashed node while its forks live.</span>
+    </Card>
   );
 }

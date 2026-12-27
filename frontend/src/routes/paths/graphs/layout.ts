@@ -170,3 +170,55 @@ export function shortTitle(t: string): string {
   const head = t.split(/[:—]/)[0].trim();
   return head.length <= 22 ? head : wrapTitle(head, 21, 1)[0];
 }
+
+export interface DagLayout {
+  width: number;
+  height: number;
+  /** top-left corner of each node box */
+  pos: Record<string, Pos>;
+  /** an experiment's column: 1 + its deepest parent's (0 with none) */
+  rank: Record<string, number>;
+}
+
+/**
+ * A generic left → right DAG (the experiment graph, M17): columns by generation (1 + the deepest parent's), rows by
+ * dagre so edges cross little. `w`/`h` are the node box size.
+ */
+export function dagLayout(ids: string[], edges: [string, string][], w = NODE_W, h = NODE_H, gapX = 56, gapY = 14): DagLayout {
+  const known = new Set(ids);
+  const kept = edges.filter(([a, b]) => known.has(a) && known.has(b));
+  const parents = new Map<string, string[]>();
+  for (const [a, b] of kept) parents.set(b, [...(parents.get(b) ?? []), a]);
+  const rank: Record<string, number> = {};
+  const rankOf = (id: string, seen = new Set<string>()): number => {
+    if (rank[id] !== undefined) return rank[id];
+    if (seen.has(id)) return 0; // a cycle can't be stored; never loop on bad data
+    seen.add(id);
+    const ps = parents.get(id) ?? [];
+    return (rank[id] = ps.length ? 1 + Math.max(...ps.map((p) => rankOf(p, seen))) : 0);
+  };
+  ids.forEach((id) => rankOf(id));
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir: "LR", nodesep: gapY, ranksep: gapX, marginx: 0, marginy: 0 });
+  g.setDefaultEdgeLabel(() => ({}));
+  for (const id of ids) g.setNode(id, { width: w, height: h });
+  for (const [a, b] of kept) g.setEdge(a, b, { minlen: Math.max(1, rank[b] - rank[a]) });
+  dagre.layout(g);
+  // rows from dagre within each column, packed so nodes in a column never overlap
+  const cols = new Map<number, string[]>();
+  for (const id of ids) cols.set(rank[id], [...(cols.get(rank[id]) ?? []), id]);
+  const pos: Record<string, Pos> = {};
+  let height = 0;
+  for (const [c, xs] of cols) {
+    xs.sort((a, b) => g.node(a).y - g.node(b).y);
+    let next = 0;
+    for (const id of xs) {
+      const y = Math.max(next, Math.round(g.node(id).y - h / 2));
+      pos[id] = { x: c * (w + gapX), y };
+      next = y + h + gapY;
+      height = Math.max(height, y + h);
+    }
+  }
+  const width = ids.length ? (Math.max(...ids.map((id) => rank[id])) + 1) * (w + gapX) - gapX : 0;
+  return { width, height, pos, rank };
+}

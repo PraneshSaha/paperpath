@@ -204,6 +204,27 @@
 .gnode.sel circle.dot, .gnode:focus-visible circle.dot { stroke: var(--fg); }
 .gedge { fill: none; stroke: var(--muted); stroke-width: 1.2; opacity: 0.55; }
 .gedge.spine { stroke: var(--fg); stroke-width: 2; opacity: 0.85; }
+/* the experiment graph (M17): status-toned pills; `here` marks the current experiment, `del` a removed one */
+.egraph { overflow-x: auto; overscroll-behavior-x: contain; max-width: 100%; }
+.egraph svg { display: block; }
+.enode { cursor: pointer; }
+.enode:focus { outline: none; }
+.enode rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.enode:hover rect, .enode:focus-visible rect { stroke: var(--accent); stroke-width: 2; }
+.enode text { fill: var(--fg); font-family: var(--f-ui); font-size: 12px; }
+.enode circle.done { fill: var(--good); }
+.enode circle.running { fill: var(--accent); }
+.enode circle.planned { fill: var(--muted); }
+.enode circle.dropped { fill: var(--warn); }
+.enode.here { cursor: default; }
+.enode.here rect { fill: var(--accent-weak); stroke: var(--accent); stroke-width: 2; }
+.enode.here text { font-weight: 600; }
+.enode.here .this { fill: var(--accent); font-size: 10.5px; font-weight: 600; }
+.enode.del { cursor: default; }
+.enode.del rect { stroke-dasharray: 4 3; fill: var(--bg); }
+.enode.del text { fill: var(--muted); text-decoration: line-through; }
+.eedge { fill: none; stroke: var(--muted); stroke-width: 1.2; opacity: 0.7; }
+.eedge.del { stroke-dasharray: 3 3; }
 .stage-band { fill: var(--surface-2); opacity: 0.6; }
 .stage-lbl { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; font-family: var(--f-ui); }
 .cnode { cursor: pointer; }

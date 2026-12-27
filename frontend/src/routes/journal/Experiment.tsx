@@ -9,6 +9,10 @@ import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
 import { DiscussionList } from "../../components/discussion/DiscussionList";
 import { EnvConfirm } from "../../components/impl/EnvConfirm";
 import { Composer, EntryItem, RUN_LABEL, RUN_TONE } from "../../components/journal/Entry";
+import { ExperimentGraphCard } from "../../components/journal/ExperimentGraph";
+import { SourceMarks, sourceLine } from "../../components/journal/FilePane";
+import { StartExperimentDrawer } from "../../components/journal/StartExperiment";
+import { GitFork } from "lucide-react";
 import { FindingDrawer, type FindingTarget } from "../../components/research/FindingForm";
 import { MetricList } from "../../components/research/Metrics";
 import { QuestionsUnderTest } from "../../components/research/QuestionsUnderTest";
@@ -45,6 +49,8 @@ export function ExperimentPage() {
   useSSE((e) => {
     if (e.experiment_id === expId || e.type === "impl.env") void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
     if (e.experiment_id === expId) void qc.invalidateQueries({ queryKey: ["journal", "entries", "exp", expId] });
+    // a fork anywhere in the family changes this page's graph (M17)
+    if (e.type === "journal.changed") void qc.invalidateQueries({ queryKey: ["journal", "experiments"] });
   }, ["journal.changed", "impl.changed", "impl.env"]);
   return (
     <div className="wrap">
@@ -67,6 +73,7 @@ function Body({ e }: { e: Experiment }) {
     <>
       <Header e={e} onStatus={(s) => update.mutate({ status: s })} />
       <ErrorText error={update.error} />
+      {e.in_graph && <GraphCard e={e} />}
       <MilestoneStrip m={e.milestones} />
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -111,6 +118,7 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
   const [unlinking, setUnlinking] = useState<PaperBrief | null>(null); // a link with a purpose (M16): ask first
   const [confirm, setConfirm] = useState(false);
   const [discuss, setDiscuss] = useState(false);
+  const [forking, setForking] = useState(false);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["journal"] });
   const link = useMutation({ mutationFn: ({ id, on }: { id: number; on: boolean }) => journal.link(e.id, id, on), onSuccess: () => (setLinking(false), refresh()) });
   const open = useMutation({ mutationFn: () => journal.open(e.id) });
@@ -147,6 +155,10 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
             Discuss…
           </Button>
           <DiscussDrawer open={discuss} onClose={() => setDiscuss(false)} kind="experiment" experimentId={e.id} title={e.title} />
+          <Button size="sm" onClick={() => setForking(true)} data-testid="fork-experiment">
+            Fork…
+          </Button>
+          <StartExperimentDrawer open={forking} onClose={() => setForking(false)} forkFrom={forking ? { id: e.id, title: e.title } : undefined} />
           <Button size="sm" variant="ghost" onClick={() => open.mutate()} title={e.folder}>
             Open folder
           </Button>
@@ -170,6 +182,7 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
         </Toolbar>
       </div>
       {e.hypothesis && <p className="m-0 max-w-[75ch] text-muted">{e.hypothesis}</p>}
+      <LineageLine e={e} />
       <div className="flex flex-wrap items-center gap-1.5">
         {e.papers.map((p) => (
           <Pill key={p.id} wrap className="max-w-full">
@@ -219,6 +232,88 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
   );
 }
 
+const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+
+/** "Forked from A · 4 files, B · 2 files" and "Forks: …" (the Path lineage style); none without relatives (M17). */
+export function LineageLine({ e }: { e: Experiment }) {
+  if (!e.parents.length && !e.children.length) return null;
+  const jump = () => {
+    const h = document.getElementById("experiment-graph-title");
+    h?.scrollIntoView({ behavior: "smooth", block: "start" });
+    h?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="flex flex-col gap-0.5 text-[13px] text-muted" data-testid="lineage">
+      {e.parents.length > 0 && (
+        <span>
+          <GitFork size={13} strokeWidth={1.6} className="mr-1 inline align-[-2px]" aria-hidden />
+          Forked from{" "}
+          {e.parents.map((p, i) => (
+            <span key={p.id}>
+              {i > 0 && ", "}
+              {p.deleted ? (
+                <>
+                  <s>{p.title}</s> (removed)
+                </>
+              ) : (
+                <Link to="/journal/$expId" params={{ expId: p.id }} className="text-accent hover:underline">
+                  {p.title}
+                </Link>
+              )}{" "}
+              · {files(p.files)}
+            </span>
+          ))}
+        </span>
+      )}
+      <span>
+        Forks:{" "}
+        {e.children.length
+          ? e.children.map((c, i) => (
+              <span key={c.id}>
+                {i > 0 && ", "}
+                <Link to="/journal/$expId" params={{ expId: c.id }} className="text-accent hover:underline">
+                  {c.title}
+                </Link>
+              </span>
+            ))
+          : "none yet"}
+        {e.in_graph && (
+          <>
+            {" · "}
+            <a href="#experiment-graph-title" className="text-accent hover:underline" onClick={(ev) => (ev.preventDefault(), jump())} data-testid="see-graph">
+              see the graph ↓
+            </a>
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** The graph around this experiment: its family or its line (M17 §17.1.9), with a way to Research. */
+function GraphCard({ e }: { e: Experiment }) {
+  const navigate = useNavigate();
+  const all = useQuery({ queryKey: ["journal", "experiments"], queryFn: journal.experiments });
+  return (
+    <QueryState pending={all.isPending} error={all.error}>
+      {all.data && (
+        <ExperimentGraphCard
+          lineage={all.data.lineage}
+          here={e.id}
+          id="experiment-graph-title"
+          title="Experiment graph"
+          onOpen={(id) => void navigate({ to: "/journal/$expId", params: { expId: id } })}
+          action={(scope) => (
+            <Link to="/research" search={{ view: "journal", graph: e.id, ...(scope === "line" ? { scope: "line" as const } : {}) }} className="text-[12.5px] text-accent hover:underline" data-testid="open-in-research">
+              Open in Research ↗
+            </Link>
+          )}
+        />
+      )}
+    </QueryState>
+  );
+}
+
 /** The experiment folder's top level; any row opens it full screen in the workspace (M9a §9.11). */
 function Files({ e }: { e: Experiment }) {
   const top = useQuery({ queryKey: ["ws-tree", e.id, "", 0], queryFn: () => workspace.tree(e.id, "") });
@@ -248,9 +343,12 @@ function Files({ e }: { e: Experiment }) {
                 className={cn("flex min-h-[32px] items-center gap-2 bg-surface px-2.5 font-mono text-[12.5px] text-fg no-underline hover:bg-surface-2", f.read_only && "text-muted")}
                 data-testid={f.kind === "notebook" ? "nb-link" : "file-link"}
               >
-                <span className="min-w-0 flex-1 truncate">
-                  {f.name}
-                  {f.kind === "dir" ? "/" : ""}
+                <span className="flex min-w-0 flex-1 items-center gap-1.5" title={f.source ? sourceLine(f.source) : undefined}>
+                  <span className="truncate">
+                    {f.name}
+                    {f.kind === "dir" ? "/" : ""}
+                  </span>
+                  {f.source && <SourceMarks src={f.source} />}
                 </span>
                 <span className="font-sans text-[11px] text-muted">{f.kind === "notebook" ? "notebook " : f.kind === "dir" ? "folder " : ""}↗</span>
               </Link>

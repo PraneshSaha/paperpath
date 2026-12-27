@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -12,7 +14,7 @@ from pydantic import BaseModel, Field
 from paperpath.api.deps import RT
 from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
-from paperpath.services import desktop, impl, kernels, milestones, volumes
+from paperpath.services import desktop, forks, impl, kernels, milestones, volumes
 from paperpath.services import exp_files as xf
 from paperpath.services import experiments as svc
 from paperpath.services import notebooks as nbs
@@ -25,6 +27,8 @@ class _Err:
         return None
 
     def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
+        if isinstance(e, forks.ForkError) and e.detail is not None:
+            raise HTTPException(e.status, e.detail) from None
         if isinstance(e, svc.ExperimentError | desktop.DesktopError):
             raise HTTPException(e.status, str(e)) from None
         if isinstance(e, impl.ImplError):
@@ -40,6 +44,46 @@ def _changed(rt: Any, eid: str | None = None) -> None:
 
 
 # ---- experiments ---------------------------------------------------------------------------------------
+_Path = Annotated[str, Field(max_length=1000)]
+
+
+class ForkParent(BaseModel):
+    experiment_id: str = Field(max_length=40)
+    include: list[_Path] = Field(default_factory=list, max_length=forks.MAX_RULES)
+    exclude: list[_Path] = Field(default_factory=list, max_length=forks.MAX_RULES)
+
+
+class ForkPlanIn(BaseModel):
+    parents: list[ForkParent] = Field(min_length=1, max_length=forks.MAX_PARENTS)
+    clear_outputs: bool = False
+
+
+class ForkRename(BaseModel):
+    experiment_id: str = Field(max_length=40)
+    to: str = Field(max_length=120)
+
+
+class ForkClash(BaseModel):
+    path: _Path
+    take: str | None = Field(default=None, max_length=40)
+    rename: ForkRename | None = None
+    leave_out: str | None = Field(default=None, max_length=40)
+
+
+class ForkVolume(BaseModel):
+    volume_id: str = Field(max_length=20)
+    mode: Literal["ro", "rw"]
+
+
+class ForkIn(ForkPlanIn):
+    digest: str = Field(max_length=64)
+    clashes: list[ForkClash] = Field(default_factory=list, max_length=2000)
+    requirements: dict[str, Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=dict, max_length=500
+    )
+    volumes: list[ForkVolume] | None = Field(default=None, max_length=200)
+
+
 class NewExperiment(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     hypothesis: str = Field(default="", max_length=4000)
@@ -49,6 +93,7 @@ class NewExperiment(BaseModel):
     pass4_paper_id: int | None = None
     reproduce_paper_id: int | None = None
     done_when: str = Field(default="", max_length=1000)  # pass 4's "Done when", into main.py's docstring
+    fork: ForkIn | None = None  # M17: copy picked files from up to four parents
 
 
 class ItemsIn(BaseModel):
@@ -58,7 +103,70 @@ class ItemsIn(BaseModel):
 @router.get("/experiments")
 async def list_experiments(rt: RT) -> dict[str, Any]:
     with rt.db.read() as c:
-        return {"experiments": svc.listing(c)}
+        # M17: the fork edges, once, for every graph view (nodes by `forks.in_lineage`)
+        return {"experiments": svc.listing(c), "lineage": forks.lineage(c)}
+
+
+async def _plan(rt: Any, body: ForkPlanIn) -> forks.Plan:
+    """The fork's plan: the parents read on a read connection, the files walked and hashed in a thread."""
+    with rt.db.read() as c:
+        parents = forks.gather(c, [p.model_dump() for p in body.parents])
+    return await asyncio.to_thread(forks.build, _home(rt), parents, body.clear_outputs)
+
+
+@router.post("/experiments/fork-plan")
+async def fork_plan(body: ForkPlanIn, rt: RT) -> dict[str, Any]:
+    """What a fork would copy, the clashes and conflicts to resolve, and the digest Create sends back."""
+    with _Err():
+        return (await _plan(rt, body)).view()
+
+
+async def _fresh(rt: Any, body: ForkPlanIn, e: forks.ForkError) -> forks.ForkError:
+    """A changed plan answers 409 with the fresh plan (the drawer re-renders it, ticks kept)."""
+    if e.changed:
+        with contextlib.suppress(svc.ExperimentError):
+            e.plan = (await _plan(rt, body)).view()
+    return e
+
+
+async def _create_fork(rt: Any, body: NewExperiment, fork: ForkIn) -> str:
+    """Plan → resolve → stage (thread, notebook locks on the loop) → record in the write (§17.1.4)."""
+    home = _home(rt)
+    plan = await _plan(rt, fork)
+    if plan.digest != fork.digest:
+        e = forks.ForkError(forks.CHANGED, 409, changed=True)
+        e.plan = plan.view()
+        raise e
+    final = forks.resolve(plan, [c.model_dump(exclude_none=True) for c in fork.clashes], fork.requirements,
+                          [v.model_dump() for v in fork.volumes] if fork.volumes is not None else None)  # fmt: skip
+    staged: forks.Staged | None = None
+    try:
+        async with contextlib.AsyncExitStack() as locks:
+            for eid, rel in sorted({(s.eid, s.rel) for _d, s in final.files if s.kind == "nb"}):
+                await locks.enter_async_context(nbs.lock(home, eid, rel))
+            job = asyncio.ensure_future(
+                asyncio.to_thread(forks.stage, home, plan, final, body.title, body.hypothesis)
+            )
+            try:
+                staged = await asyncio.shield(job)
+            except asyncio.CancelledError:
+                with contextlib.suppress(BaseException):
+                    staged = await job  # the thread finishes before its tree is dropped
+                raise
+        try:
+            async with rt.db.write() as c:
+                return svc.create(c, home, title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
+                                  staged=staged)  # fmt: skip
+        except BaseException:
+            forks.set_aside(
+                staged
+            )  # the folder was moved in, then the write failed: moved aside, never deleted
+            raise
+    except forks.ForkError as e:
+        raise await _fresh(rt, fork, e) from None
+    finally:
+        if staged is not None:
+            forks.discard(home, staged)
 
 
 @router.get("/experiments/prefill")
@@ -81,11 +189,19 @@ async def create(body: NewExperiment, rt: RT) -> dict[str, Any]:
         if body.reproduce_paper_id is not None
         else None
     )
+    if body.fork is not None and (purpose is not None or body.item_ids):
+        raise HTTPException(422, "A fork doesn't take questions or a pass 4 / Reproduce paper.")
     with _Err():
-        async with rt.db.write() as c:
-            eid = svc.create(c, _home(rt), title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
-                             item_ids=body.item_ids, purpose=purpose, done_when=body.done_when)  # fmt: skip
+        if body.fork is not None:
+            eid = await _create_fork(rt, body, body.fork)
+        else:
+            async with rt.db.write() as c:
+                eid = svc.create(c, _home(rt), title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
+                                 item_ids=body.item_ids, purpose=purpose, done_when=body.done_when)  # fmt: skip
     _changed(rt, eid)
+    if body.fork is not None:
+        for p in body.fork.parents:
+            _changed(rt, p.experiment_id)  # their "Forks:" line
     if body.item_ids:
         rt.bus.publish("passes.changed")  # their stage is now testing
     if purpose is not None:
@@ -142,7 +258,30 @@ async def get(eid: str, rt: RT) -> dict[str, Any]:
         busy = kernels.live_notebooks(c, eid)
     for f in e["files"]:
         f["kernel_live"] = f["path"] in busy  # its kernel must stop before it's renamed
+    await _sources(rt, eid, e["files"], None)
     return e
+
+
+async def _sources(rt: Any, eid: str, entries: list[dict[str, Any]], folder: str | None) -> None:
+    """Each file entry's provenance (`source`, M17 §17.1.7): checked in a thread; rows whose file is gone
+    are dropped, and a matching hash records the new mtime, in one short write."""
+    with rt.db.read() as c:
+        rows = forks.source_rows(c, eid)
+    listed = {x["path"] for x in entries}
+
+    def here(path: str) -> bool:  # one folder of the pane: also the rows of files gone from it
+        return folder is not None and (path.rsplit("/", 1)[0] if "/" in path else "") == folder
+
+    rows = {k: v for k, v in rows.items() if k in listed or here(k)}
+    src: dict[str, dict[str, Any]] = {}
+    if rows:
+        src, stale, touch = await asyncio.to_thread(forks.check, _home(rt), eid, rows)
+        if stale or touch:
+            async with rt.db.write() as c:
+                forks.tidy(c, eid, stale, touch)
+    for x in entries:
+        if x.get("kind") != "dir":
+            x["source"] = src.get(x["path"])
 
 
 class ExperimentPatch(BaseModel):
@@ -254,7 +393,9 @@ async def tree(eid: str, rt: RT, dir: str = "", offset: int = 0, limit: int = xf
         svc.get(c, _home(rt), eid)
         live = kernels.live_notebooks(c, eid)
     with _Err():
-        return xf.exp_tree(_home(rt), eid, dir, offset, limit, live)
+        t = xf.exp_tree(_home(rt), eid, dir, offset, limit, live)
+    await _sources(rt, eid, t["entries"], t["dir"])
+    return t
 
 
 @router.get("/experiments/{eid}/entry")
@@ -263,7 +404,9 @@ async def entry(eid: str, path: str, rt: RT) -> dict[str, Any]:
         svc.get(c, _home(rt), eid)
         live = kernels.live_notebooks(c, eid)
     with _Err():
-        return {"root": str(svc.folder(_home(rt), eid)), "entry": xf.exp_entry(_home(rt), eid, path, live)}
+        e = xf.exp_entry(_home(rt), eid, path, live)
+    await _sources(rt, eid, [e], None)
+    return {"root": str(svc.folder(_home(rt), eid)), "entry": e}
 
 
 @router.get("/experiments/{eid}/file")
@@ -320,12 +463,18 @@ async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
         coding = milestones.coding_open(c, eid) and milestones.file_changes_code(
             _home(rt), eid, body.path, body.text
         )
+        had_source = bool(forks.source_rows(c, eid, [body.path]))
+    with _Err():
+        creates = had_source and not (svc.folder(_home(rt), eid) / svc.safe_rel(body.path)).exists()
     marked = False
     if coding:  # the first changed file is Started coding (M15 §15.6.1); a write transaction only then
         async with rt.db.write() as c:
             marked = milestones.mark(c, eid, "coding")
     with _Err():
         svc.write_file(_home(rt), eid, body.path, body.text)
+    if creates:  # made anew where a copied file was (deleted in Finder): not the copied file
+        async with rt.db.write() as c:
+            forks.dropped(c, eid, svc.safe_rel(body.path))
     if marked or body.path == "requirements.txt":  # an open kernel bar shows what changed (§9b.13)
         _changed(rt, eid)
     return {"ok": True}
@@ -352,7 +501,9 @@ async def rename_file(eid: str, body: RenameIn, rt: RT) -> dict[str, Any]:
         else:
             src, dst, new = svc.plan_rename(home, eid, body.path, body.name)
             if new != body.path:
-                svc.apply_rename(src, dst)
+                async with rt.db.write() as c:  # provenance follows the file; the rename is last
+                    forks.moved(c, eid, body.path, new)
+                    svc.apply_rename(src, dst)
     _changed(rt, eid)
     return {"path": new}
 
@@ -361,7 +512,11 @@ async def rename_file(eid: str, body: RenameIn, rt: RT) -> dict[str, Any]:
 async def delete_file(eid: str, path: str, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
-        svc.delete_file(_home(rt), eid, path)
+    with _Err():
+        rel = svc.safe_rel(path)
+        async with rt.db.write() as c:  # the provenance row goes; the file is deleted last
+            forks.dropped(c, eid, rel)
+            svc.delete_file(_home(rt), eid, rel)
     return {"ok": True}
 
 
@@ -501,6 +656,7 @@ async def delete_notebook(eid: str, path: str, rt: RT) -> dict[str, Any]:
         async with nbs.lock(_home(rt), eid, path), rt.db.write() as c:
             if kernels.live(c, eid, path):
                 raise HTTPException(409, "A kernel is running for this notebook: stop it first.")
+            forks.dropped(c, eid, path)
             nbs.delete(_home(rt), eid, path)
     _changed(rt, eid)
     return {"ok": True}

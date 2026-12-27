@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
-import ctypes.util
 import logging
 import os
 import re
@@ -245,19 +243,6 @@ def drop_upload(home: Path, uid: str) -> None:
 
 
 # ---- copying ---------------------------------------------------------------------------------------------
-_libc: Any = None
-
-
-def _clone_file(src: Path, dst: Path) -> bool:
-    """An APFS clone of one file (instant, no extra space); False where clones don't work (another disk)."""
-    global _libc
-    if not hasattr(os, "uname") or os.uname().sysname != "Darwin":
-        return False
-    if _libc is None:
-        _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-    return _libc.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0  # type: ignore[no-any-return]
-
-
 class _Job:
     """One add's progress and its Stop, shared between the worker thread and the route."""
 
@@ -301,15 +286,12 @@ def _copy(src: Path, dst: Path, job: _Job) -> None:
         raise vol.VolumeError(
             f"{src.name} is over {vol.MAX_FILE // 1024**3} GB, the most a volume file can be."
         )
-    if not _clone_file(src, dst):
-        with src.open("rb") as r, dst.open("wb") as w:
-            while chunk := r.read(CHUNK):
-                job.check()
-                w.write(chunk)
-                job.tick(len(chunk))
-    else:
-        job.tick(size)
-    dst.chmod(stat.S_IMODE(dst.stat().st_mode) | stat.S_IWUSR | stat.S_IRUSR)
+
+    def chunk(n: int) -> None:
+        job.check()
+        job.tick(n)
+
+    vol.clone_file(src, dst, chunk)
 
 
 def _unzip(home: Path, zpath: Path, into: str, tree: Path, job: _Job) -> None:

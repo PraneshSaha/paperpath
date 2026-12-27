@@ -957,6 +957,27 @@ class ExperimentVolumes(SQLModel, table=True):
     mode: str
 
 
+class ExperimentParents(SQLModel, table=True):
+    __tablename__ = "experiment_parents"
+    child_id: str = Field(primary_key=True)
+    parent_id: str = Field(primary_key=True)
+    position: int
+    files: int
+    created_at: str
+
+
+class ExperimentFileSources(SQLModel, table=True):
+    __tablename__ = "experiment_file_sources"
+    experiment_id: str = Field(primary_key=True)
+    path: str = Field(primary_key=True)
+    source_experiment_id: str
+    source_path: str
+    sha256: str
+    size: int
+    mtime_ns: int
+    created_at: str
+
+
 class Findings(SQLModel, table=True):
     __tablename__ = "findings"
     id: str = Field(primary_key=True)

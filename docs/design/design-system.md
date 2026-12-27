@@ -126,6 +126,10 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `PassTimeline`, `paperTimeLine` | `speed/PassTimeline.tsx` | a paper's five passes on the wide view above the pass card: done passes as bars with their active time, the current one dashed to now with "so far", open ones "not started", a partial one "reading only", "no time recorded"; `paperTimeLine` is the one-line summary under the title ("Done in …" / "… so far") |
 | `MilestoneStrip` | `speed/MilestoneStrip.tsx` | an experiment's three milestones under its header: Started coding · First run · Done, each on / off / unknown (`data-state`), "edited outside the app" for an approximate start, "notebook cell" / "command run", the segment times between them ("so far" while open, "active from …" when recording began mid-segment), dropped marked `data-dropped` |
 | `PathExperiments` | `path/PathExperiments.tsx` | a path's Experiments card (M15): counts by stored status (done, running; planned and dropped minor), "k of n papers have one", `WeekBars lg`, the comparison sentence, then each paper in path order with `PassDots` and its `ExperimentChip`s; a finished paper with none gets "no experiment" + New experiment (the pass-4 `StartExperimentDrawer`, the paper attached) |
+| `ExperimentGraph`, `ExperimentGraphCard`, `outlineRows` | `journal/ExperimentGraph.tsx` | the experiment graph (M17), the one drawing for every view: an SVG laid out by `dagLayout` (`routes/paths/graphs/layout.ts`; generations left → right), 196×32 `.enode` pills with a status circle (done good, running accent, planned and dropped muted), `.eedge` curves. The current experiment is `.here` (accent border, bold, a "this" tag, `aria-current="page"`, not a link); a removed one is `.del` (dashed, struck through, "(removed)", not a link) and so are the edges out of it. Other nodes are `role=link`, Tab-focusable, Enter opens. At most 60 per family, then "and N more". At ≤640px an outline instead: each experiment under its first parent (↳), "also from …" for its other parents, status `Pill`s, the current row bold with an `acc` "this" `Pill`. `ExperimentGraphCard`: a `Card` with the heading, a `Segmented` "What to show" (Whole family · n / Its line only · n), an action slot and a line saying which set is drawn |
+| `TreeDir`, `TreeRow` | `journal/FileTree.tsx` | **the one file tree** (M17): a folder paged 200 at a time through `workspace.tree` / `volTree` ("Show more", "Empty"), open folders listing theirs below, and the 28px mono row (indent, chevron, optional lead, icon, name, marks, trailing slot). `FilePane` draws its rows with ⋯ menus; the fork drawer draws them with tri-state checkboxes |
+| `StartFrom`, `TickTree`, `Clashes`, `Requirements`, `Volumes`, `Notebooks`, `useFork` | `journal/ForkFrom.tsx` | forking in the Start experiment drawer (M17): "Start from" (up to four parents from a search, already-picked ones greyed), a bordered block per parent (link, status `Pill`, "N files · size", collapse, ×) over its `TickTree` (run-written folders greyed "made by runs, not copied"; `requirements.txt` fixed "merged below"); "Same name" cards (warn border until resolved; radios Use the one from X / Keep both: rename … with a prefilled mono box checked as you type / Leave out; main.py defaults to the first parent; "identical in both" needs nothing); `requirements.txt` as a `bg-code` list with conflicts as `warn-weak` rows and pin radios + edit…; inherited volumes with a checkbox and `Segmented` Read-only / Read-write (read-only by default; read-write warns "Both experiments write the same volume."); Notebooks with Clear outputs and the notebooks kept as bytes. Ticks are rules (`lib/forkTicks.ts`), the plan comes from the server, debounced |
+| `SourceMarks`, `sourceLine` | `journal/FilePane.tsx` | a copied file's provenance (M17): a 12px `GitFork` glyph after the name (its label "From X · path"), a 6px warn dot when it changed since the fork; the same words in the pane row's tooltip and ⋯ menu (with Open the source, disabled with the reason when the source is removed or gone), the workspace header and the experiment page's Files card |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -287,7 +291,17 @@ Rules:
   breadcrumb leads to Research → Journal. Left: Files (file list + lazy `CodeEditor`, autosave, + New file, dropped requirement lines
   in a warn `Callout`), then its journal. Right (360px): Run (command, runner select limited to Local and
   SSH, time limit, `EnvConfirm` with `noun="experiment"` until the env is ready, Run/Stop, live console)
-  and Runs.
+  and Runs. M17: Fork… beside Discuss… opens the drawer as "Fork an experiment" with this experiment as the
+  first parent and everything ticked. Under the hypothesis a muted lineage line in the Path lineage style
+  ("Forked from A · 4 files, ~~B~~ (removed) · 1 file", "Forks: … / none yet", "see the graph ↓" focusing the
+  card's heading); only when it has relatives. Then the `ExperimentGraphCard` (only when it is in the graph)
+  with "Open in Research ↗" keeping the scope.
+- **Research → Journal graph (M17)**: when any experiment has a parent or a fork, a full-width "Experiment
+  graph" card above the timeline: one section per family (newest first, a `Label` "root title · n", "Show
+  only this family"), each an `ExperimentGraph`. `/research?view=journal&graph=<exp id>` (`&scope=line`) is
+  the focused view: `ExperimentGraphCard` "Graph of <title>" with "Show all families"; Back returns. An id
+  not in the graph says "That experiment isn't in the graph." and is replaced away. Experiment cards say
+  "fork of <first parent> (+ N)". The graph lives here, not on the Board.
 - **Find answers (M12)** (`components/research/Answers.tsx`, `routes/reader/ReadingFor.tsx`): one line on a
   question's card (Board, and each question in the reader's Questions tab), `AnswersLine`: **Find answers**
   (`Button sm` with the search icon; "Find more" once answered; its title says what leaves the computer), a
@@ -431,6 +445,13 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-27 (M17)**: forking experiments. New `ExperimentGraph` / `ExperimentGraphCard` (`.egraph`,
+  `.enode` with `.here` / `.del`, `.eedge`), `FileTree.tsx` (`TreeDir`, `TreeRow`: `FilePane`'s old `Dir` and
+  `Row` are gone, the pane renders through them), `ForkFrom.tsx` (the drawer's Start from and its choices),
+  `SourceMarks` / `sourceLine`, `components/journal/status.ts` (`STATUS_TONE`, moved out of Research),
+  `lib/lineage.ts`, `lib/forkTicks.ts`, `lib/researchSearch.ts` and `dagLayout` in `layout.ts`. House style:
+  the current item is accent, bold and "this" (never a link); a removed one is dashed and struck through
+  with "(removed)" (never a link).
 - **2026-12-27 (M16)**: pass 4 is "Implement one core mechanism". New `Modal` (ui), `Pass4.tsx`
   (`ChooseMechanism`, `MechCard`, `ReplaceDialog`, `Pass4Code`, `CodePill`, `ReopenConfirm`, `codeGate`) and
   `Reproduce.tsx` (`ReproduceChip`, `ReproduceCard`, `showReproduceCard`); `AnswerBox` takes `filled` and
