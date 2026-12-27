@@ -116,6 +116,13 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `BackBar` | `ui/bits.tsx` | the way back after stepping aside from a conversation (`.backbar`, sticky, `accent-weak`, a ghost "← …" button): "Back to the discussion" (the wide view's drawer making way for an answer box), "Back to Pass N review" (the reader's Edit answer) |
 | `PrimaryControl`, `PassDots` | `path/Primary.tsx` | the one primary control, on one line, everywhere a paper sits on a path (list row, detail card, reader header, wide view): suggested → outlined "Suggested" pill (`.pill-sugg`, the reason as its title) + Mark primary + Dismiss; otherwise a star toggle (`.primary-on` when pressed, `aria-pressed`). `full` adds "Clear my choice" after a dismissal. `PassDots`: five `.pdots` (done green, started accent, open ring) with a spoken label |
 | `AnswerBox`, `PassAccordion`, `PassActions`, `DimensionsEditor` | `path/Passes.tsx` | the five passes, shared by the reader's Passes tab and the wide view: an answer saves after a pause and on blur; selecting text in it pops → Question / → Experiment idea; each pass is a `.pass-box` `<details>` with a `.pnum` circle and a status pill, then Discuss this pass / Mark done. Dimensions are `.dim-row`s (name and question, answer, Edit / Remove); suggestions are `.dim-row.sugg` with Keep / Skip. `showAnswerBox(paperId, key, focus)`: the one scroll + flash (+ focus, not on phones) of an answer box, for the wide view's answer chips and the reader's Edit answer |
+| `WeekBars` | `ui/weekbars.tsx` | done per week (M15), oldest first: `lg` (44px, an axis "12 weeks ago" … "this week", the current week outlined dashed because it isn't over) on a path's Experiments card, `sm` (16px, no axis) in Today's per-path table. A zero week is a baseline tick (`data-zero`); one `role=img` with every value in its label |
+| `ExperimentChip`, `EXPERIMENT_TONE` | `journal/ExperimentChip.tsx` | an experiment as a `Pill` linking to it: stored status as tone (done good, running accent, planned neutral, dropped neutral and struck through), "title · status" or a `note` ("done (time not recorded)"); `asStatic` drops the link |
+| `useFocusBeat`, `useFocusOn`, `shouldBeat` | `lib/focusBeat.ts` | **the one idle rule** for timed surfaces (M15): a beat every 15 s while the tab is visible, focused and had input in the last minute (document listeners, capture + passive, so nested scrollers count). The reader sends its progress PUT on it; the wide view, an experiment, its workspace and a discussion `useFocusOn({paper_id \| experiment_id \| discussion_id})` → `POST /focus` |
+| `LearningSpeedCard`, `TrendTable` | `speed/LearningSpeedCard.tsx`, `speed/TrendTable.tsx` | Today's Learning speed (M15): the top line (the most recent pass in progress, "+N more"), per-pass bars per paper, the pass trend table (values under 3, a median at 3, first 3 → latest 3 from 4, green when faster; a partial pass is "reading only" and struck out of the numbers; "no time recorded" for a pass with no slots), an Active hours / Elapsed days `Segmented` that switches every number, then the Experiments section (segments Started coding → First run → Done) and the per-path table (`WeekBars sm`, a "No path" row last). Every span goes through `formatSpan` (lib/speed.ts) |
+| `PassTimeline`, `paperTimeLine` | `speed/PassTimeline.tsx` | a paper's five passes on the wide view above the pass card: done passes as bars with their active time, the current one dashed to now with "so far", open ones "not started", a partial one "reading only", "no time recorded"; `paperTimeLine` is the one-line summary under the title ("Done in …" / "… so far") |
+| `MilestoneStrip` | `speed/MilestoneStrip.tsx` | an experiment's three milestones under its header: Started coding · First run · Done, each on / off / unknown (`data-state`), "edited outside the app" for an approximate start, "notebook cell" / "command run", the segment times between them ("so far" while open, "active from …" when recording began mid-segment), dropped marked `data-dropped` |
+| `PathExperiments` | `path/PathExperiments.tsx` | a path's Experiments card (M15): counts by stored status (done, running; planned and dropped minor), "k of n papers have one", `WeekBars lg`, the comparison sentence, then each paper in path order with `PassDots` and its `ExperimentChip`s; a finished paper with none gets "no experiment" + New experiment (the pass-4 `StartExperimentDrawer`, the paper attached) |
 
 Rules:
 - New patterns become a component here first, then get used. No `className="card …"` in a screen
@@ -297,6 +304,14 @@ Rules:
   `FindingForm`, with the paper cited and "answers it" ticked), Not relevant and "← Back to possible answers".
   `FindingForm` has a **Paper** field (a removable `Pill`, or "+ Cite a paper" → `PaperSearch`).
 
+- **Learning speed** (M15): Today shows `LearningSpeedCard` after the home grid; the wide view puts the
+  paper-time line under the title, `PassTimeline` above the pass card and each pass's time in the rail
+  (`.sp-rail-time`); an experiment shows `MilestoneStrip` after its header; a built path (archived ones too)
+  shows `PathExperiments` after the `RequirePass` line (after `BuiltOn` when archived). Active time is
+  counted in 15 s slots by `useFocusBeat`, never by a component's own timer; numbers are the server's.
+  At ≤760px bars wrap under their row's label, trend-table rows stack (label and typical, then each paper),
+  the milestone strip stacks, the rail's times hide and the per-path table drops its week bars.
+
 ## 5. Product rules expressed in UI
 - **AI providers:**
   - **Recommended:** an API key, listed first and pre-selected.
@@ -404,6 +419,12 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-26 (M15)**: learning speed. New `WeekBars`, `ExperimentChip`, `useFocusBeat` / `useFocusOn`
+  (`shouldBeat` moved out of the reader's geometry), `LearningSpeedCard` + `TrendTable`, `PassTimeline`,
+  `MilestoneStrip`, `PathExperiments`; `formatSpan` is the one span formatter; `nodeTone` moved to
+  `lib/learn.ts` for reuse. Styles under the M15 block (`sp-*`, `ms-*`, `wk*`, `xp-*`). Deviation from the
+  mock: a paper with no acronym in its title or abstract shows its full title (truncated), not an invented
+  short name.
 - **2026-12-26 (M9b §9b.13)**: installs into a running kernel. `Callout` gains the `good` tone; new
   `PipResult` (`.nb-pip` rows toned good / warn / bad, `.nb-pip-run` spinner line) for a cell's `%pip
   install`; the requirements notice (`ReqsChanged`) replaces §9b.12's "stop and start" bar with the states

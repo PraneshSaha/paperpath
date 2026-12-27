@@ -23,7 +23,8 @@ import { blockReason, ExplainPopover, startAsk, useAvailability } from "./ask";
 import { AnnotationCard, CitationCard, SelectionMenu } from "./cards";
 import { PassageCard, QuestionForm, useQuestionSaved } from "./questions";
 import { ReadingFor } from "./ReadingFor";
-import { contains, mergeRects, rectsOverlap, shouldBeat, toCssBox, toPdfRect, union, type Box } from "./geometry";
+import { contains, mergeRects, rectsOverlap, toCssBox, toPdfRect, union, type Box } from "./geometry";
+import { useFocusBeat } from "../../lib/focusBeat";
 import { AboveLayer, BelowLayer } from "./overlays";
 import { Panel } from "./Panel";
 import { useReader, type PanelTab } from "./store";
@@ -563,29 +564,10 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     showCard(step === "passes" ? "passes" : step);
   };
 
-  // ---- reading progress: heartbeat every 15 s while visible, focused and recently active ----
-  const lastInput = useRef(Date.now());
+  // ---- reading progress: heartbeat every 15 s while visible, focused and recently active (lib/focusBeat) ----
   const pageRef = useRef(page);
   pageRef.current = page;
-  useEffect(() => {
-    const mark = () => (lastInput.current = Date.now());
-    const el = container.current;
-    window.addEventListener("pointerdown", mark);
-    window.addEventListener("keydown", mark);
-    window.addEventListener("wheel", mark, { passive: true });
-    el?.addEventListener("scroll", mark, { passive: true });
-    const beat = setInterval(() => {
-      const ok = shouldBeat({ visible: document.visibilityState === "visible", focused: document.hasFocus(), lastInput: lastInput.current, now: Date.now() });
-      if (ok) void reader.progress(paperId, { page: pageRef.current - 1, active_s: 15 }).then(atEnd, () => undefined);
-    }, 15_000);
-    return () => {
-      clearInterval(beat);
-      window.removeEventListener("pointerdown", mark);
-      window.removeEventListener("keydown", mark);
-      window.removeEventListener("wheel", mark);
-      el?.removeEventListener("scroll", mark);
-    };
-  }, [paperId]);
+  useFocusBeat(() => void reader.progress(paperId, { page: pageRef.current - 1, active_s: 15 }).then(atEnd, () => undefined));
   // record the page soon after it changes (no active time), so pages you flip through count as seen
   useEffect(() => {
     if (!pdf) return;

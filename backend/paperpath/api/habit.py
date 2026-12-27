@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from paperpath.api.deps import DB, RT
 from paperpath.review import fsrs
-from paperpath.services import prefs, research, steps, streak
+from paperpath.services import focus, prefs, research, speed, steps, streak
 from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["habit"])
@@ -20,6 +20,44 @@ router = APIRouter(tags=["habit"])
 async def get_streak(db: DB) -> dict[str, Any]:
     async with db.write() as c:  # a lazy rollover may close days
         return streak.summary(c)
+
+
+class FocusIn(BaseModel):
+    paper_id: int | None = None
+    experiment_id: str | None = Field(default=None, max_length=40)
+    discussion_id: str | None = Field(default=None, max_length=40)
+    active_s: int = Field(ge=0, le=60)
+
+
+@router.post("/focus", status_code=204)
+async def post_focus(body: FocusIn, db: DB) -> None:
+    """A focus beat from a page outside the reader (docs/phases/M15.md §15.1.3): the wide passes view, an
+    experiment's pages, a discussion. Exactly one target; the surface follows from it. No points."""
+    targets: list[tuple[focus.TargetKind, int | str, focus.Surface]] = []
+    if body.paper_id is not None:
+        targets.append(("paper", body.paper_id, "passes"))
+    if body.experiment_id is not None:
+        targets.append(("experiment", body.experiment_id, "experiment"))
+    if body.discussion_id is not None:
+        targets.append(("discussion", body.discussion_id, "discussion"))
+    if len(targets) != 1:
+        raise HTTPException(422, "Send exactly one of paper_id, experiment_id or discussion_id.")
+    kind, target, surface = targets[0]
+    if body.active_s <= 0:
+        return
+    try:
+        async with db.write() as c:
+            focus.record(c, kind, target, surface, body.active_s)
+    except focus.FocusError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@router.get("/learning-speed")
+async def learning_speed(db: DB) -> dict[str, Any]:
+    """Time per pass of every primary paper, the trends, papers in progress, experiments' milestones and
+    experiments per path (docs/phases/M15.md §15.3)."""
+    with db.read() as c:
+        return speed.learning_speed(c)
 
 
 @router.get("/streak/heatmap")

@@ -371,17 +371,21 @@ def apply(home: Path, eid: str, rel: str, ops: list[dict[str, Any]]) -> dict[str
     refused: list[dict[str, Any]] = []
     inserted: list[str] = []
     changed = fixed
+    code_changed = False  # Started coding (M15): an op that changes a code cell's code, not an id fix-up
     for i, op in enumerate(ops):
         try:
-            if _one(nb, op, inserted):
-                changed = True
+            one, code = _one(nb, op, inserted)
+            changed = changed or one
+            code_changed = code_changed or code
         except NotebookError as e:
             refused.append({"index": i, "reason": str(e)})
     if changed:
         _write(p, nb)
         raw = None
     v = _view(p, rel, nb, raw)
-    v.update(external=external or v["external"], refused=refused, inserted=inserted)
+    v.update(
+        external=external or v["external"], refused=refused, inserted=inserted, code_changed=code_changed
+    )
     return v
 
 
@@ -406,7 +410,9 @@ def _new_cell(kind: str, source: str = "", cid: str | None = None) -> Any:
     return c
 
 
-def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
+def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> tuple[bool, bool]:
+    """Apply one operation: (the notebook changed, a code cell's code changed). Moving or deleting cells
+    and Markdown edits change the notebook but not its code."""
     kind = op.get("op")
     if kind == "set_source":
         i = _find(nb, op.get("id"))
@@ -414,15 +420,15 @@ def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
         if not isinstance(src, str) or len(src) > MAX_SOURCE:
             raise NotebookError("A cell's text must be under 1 MB.")
         if _src(nb.cells[i].get("source")) == src:
-            return False
+            return False, False
         nb.cells[i]["source"] = src
         # "an edited cell ran" ticks the research checklist's built (M10b, M9b-1b)
         nb.cells[i].setdefault("metadata", {})["paperpath_edited"] = datetime.now(UTC).isoformat()
-        return True
+        return True, nb.cells[i].get("cell_type") == "code"
     if kind == "insert":
         cid = op.get("id")
         if isinstance(cid, str) and any(c["id"] == cid for c in nb.cells):
-            return False  # a retry of an insert that already landed
+            return False, False  # a retry of an insert that already landed
         at = _after(nb, op.get("after"))
         cell = _new_cell(
             str(op.get("type", "code")),
@@ -431,16 +437,16 @@ def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
         )
         nb.cells.insert(at, cell)
         inserted.append(cell["id"])
-        return True
+        return True, cell["cell_type"] == "code" and bool(_src(cell.get("source")).strip())
     if kind == "delete":
         try:
             i = _find(nb, op.get("id"))
         except NotebookError:
-            return False  # already gone
+            return False, False  # already gone
         del nb.cells[i]
         if not nb.cells:
             nb.cells.append(_new_cell("code"))
-        return True
+        return True, False
     if kind == "move":
         i = _find(nb, op.get("id"))
         cell = nb.cells.pop(i)
@@ -450,16 +456,16 @@ def _one(nb: Any, op: dict[str, Any], inserted: list[str]) -> bool:
             nb.cells.insert(i, cell)
             raise
         nb.cells.insert(at, cell)
-        return at != i
+        return at != i, False
     if kind == "set_type":
         i = _find(nb, op.get("id"))
         old = nb.cells[i]
         new = str(op.get("type"))
         if old.get("cell_type") == new:
-            return False
+            return False, False
         cell = _new_cell(new, _src(old.get("source")), old["id"])
         nb.cells[i] = cell
-        return True
+        return True, new == "code" and bool(_src(cell.get("source")).strip())
     raise NotebookError("Unknown change.")
 
 

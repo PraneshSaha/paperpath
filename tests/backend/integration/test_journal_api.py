@@ -229,8 +229,17 @@ def test_local_run_snapshot_outputs_entry_cleanup_export(client, world):
     )
     assert client.patch(f"/api/journal/{ent['id']}", json={"body": "Seed 3 works."}).status_code == 200
     assert client.delete(f"/api/journal/{ent['id']}").status_code == 409  # a run's entry stays
-    # the experiment moved to running; /runs lists it under the experiment
-    assert client.get(f"/api/experiments/{eid}").json()["status"] == "running"
+    # the experiment moved to running (its First run, M15); /runs lists it under the experiment
+    got = client.get(f"/api/experiments/{eid}").json()
+    assert got["status"] == "running"
+    ms = got["milestones"]
+    assert ms["coding_at"] and not ms["coding_approx"] and ms["first_run_kind"] == "run"
+    # M15: running the untouched scaffold isn't the learner's code: no First run, the status stays planned
+    other = client.post("/api/experiments", json={"title": "Untouched scaffold"}).json()["id"]
+    (Path(client.get(f"/api/experiments/{other}").json()["folder"]) / "requirements.txt").write_text("")
+    assert _run(client, other)["status"] == "succeeded"
+    untouched = client.get(f"/api/experiments/{other}").json()
+    assert untouched["status"] == "planned" and untouched["milestones"]["first_run_at"] is None
     listed = next(x for x in client.get("/api/runs").json()["runs"] if x["id"] == run["id"])
     assert listed["experiment"] == {"id": eid, "title": e["title"]} and listed["level"] is None
     # Clean up keeps the env an experiment uses

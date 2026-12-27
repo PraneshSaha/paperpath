@@ -318,16 +318,23 @@ def test_citations_resolve_to_entries(lib_client, pdfs):
     assert multi and set(multi[0]["entries"]) == {c["entries"][1]["id"], c["entries"][2]["id"]}  # "[2, 3]"
 
 
-def test_progress_heartbeat_and_finish(lib_client, pdfs):
+def test_progress_heartbeat_and_finish(lib_client, pdfs, monkeypatch):
+    from paperpath.services import focus
+
+    clock = iter(range(1_900_000_000, 1_900_010_000, 15))  # one beat per 15 s slot
+    monkeypatch.setattr(focus, "_now_s", lambda now=None: next(clock))
     pid = upload(lib_client, pdfs["gridpool"])["imported"][0]["paper_id"]
     wait_idle(lib_client)
     for page in (0, 1, 2):
         out = lib_client.put(f"/api/papers/{pid}/progress", json={"page": page, "active_s": 15}).json()
-    assert out["pages_seen"] == 3 and out["active_seconds"] == 45 and out["finished"]
-    # caps: a single beat counts at most 20 s
-    out = lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "active_s": 60}).json()
-    assert out["active_seconds"] == 65
+    assert out["pages_seen"] == 3 and out["finished"] and "active_seconds" not in out
+    # a beat is one slot whatever it claims; a page-flip PUT (no time) writes none
+    lib_client.put(f"/api/papers/{pid}/progress", json={"page": 2, "active_s": 60})
+    lib_client.put(f"/api/papers/{pid}/progress", json={"page": 1})
     item = next(i for i in lib_client.get("/api/library/papers").json()["items"] if i["id"] == pid)
+    # M15: reading time is read slots × 15, in the library list and the reader boot alike
+    assert item["progress"]["reading_s"] == 4 * focus.SLOT
+    assert lib_client.get(f"/api/papers/{pid}/reader").json()["progress"]["reading_s"] == 4 * focus.SLOT
     assert item["status"] == "finished"
     finished = lib_client.get("/api/library/papers", params={"status": "finished"}).json()["items"]
     assert [i["id"] for i in finished] == [pid]

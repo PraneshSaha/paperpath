@@ -17,7 +17,8 @@ import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { post } from "../../lib/api";
 import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode, type Regen } from "../../lib/paths";
-import { NODE_STATUS_LABEL, quiz as quizApi } from "../../lib/learn";
+import { NODE_STATUS_LABEL, nodeTone, quiz as quizApi } from "../../lib/learn";
+import { PathExperiments } from "../../components/path/PathExperiments";
 import { openProblems, type ExtendKind } from "../../lib/openProblems";
 import { cn } from "../../lib/utils";
 import { BuildProgress } from "./NewPath";
@@ -139,6 +140,7 @@ function PathView({ p }: { p: Path }) {
       {built && draft && <DraftBanner p={p} sel={node} />}
       {built && <BuiltOn p={p} />}
       {built && p.status === "active" && <RequirePass p={p} />}
+      {built && !draft && <PathExperiments p={p} />}
 
       {built && (
         <>
@@ -544,10 +546,6 @@ function Carried({ note }: { note: string }) {
       {note}
     </div>
   );
-}
-
-export function nodeTone(st: string): "acc" | "good" | "warn" | "neutral" {
-  return st === "available" || st === "reading" ? "acc" : st === "done" ? "good" : st === "needs_review" || st === "retake" ? "warn" : "neutral";
 }
 
 function RequirePass({ p }: { p: Path }) {

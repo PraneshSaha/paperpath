@@ -75,6 +75,8 @@ export interface Experiment {
   env: { hash: string; packages: string[]; dropped: string[]; state: EnvState | null };
   /** the notebook kernel's own environment (requirements + ipykernel), M9b */
   nb_env: { hash: string; state: EnvState | null };
+  /** started coding → first run → done (M15) */
+  milestones: import("./speed").Milestones;
 }
 export interface EntryRun {
   id: string;

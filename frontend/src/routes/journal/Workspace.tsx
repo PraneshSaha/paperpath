@@ -3,6 +3,7 @@
  * text in the code editor (saved as you type when PaperPath edits it); images as a preview; anything else
  * as a card with its paths. Run stays on the experiment page: "Run…" saves what's typed and goes there. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useFocusOn } from "../../lib/focusBeat";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Menu as MenuIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -48,6 +49,7 @@ export function WorkspacePage() {
   const { expId } = useParams({ from: "/journal/$expId/files" });
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
+  useFocusOn({ experiment_id: expId }); // workspace and notebook time is experiment time (M15)
   useSSE(
     (ev) => {
       const id = (ev as { experiment_id?: string }).experiment_id;

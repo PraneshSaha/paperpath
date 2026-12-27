@@ -369,7 +369,6 @@ class ReadingProgress(SQLModel, table=True):
     last_page: int | None = Field(default=None)
     max_page: int | None = Field(default=None)
     pages_seen_json: str | None = Field(default=None)
-    active_seconds: int | None = Field(default=None)
     finished_at: str | None = Field(default=None)
     steps_met_at: str | None = Field(default=None)
     reopened_at: str | None = Field(default=None)
@@ -465,6 +464,23 @@ class PassScores(SQLModel, table=True):
     agent_run_id: str | None = Field(default=None)
     created_at: str
     finished_at: str | None = Field(default=None)
+
+
+class FocusSlots(SQLModel, table=True):
+    __tablename__ = "focus_slots"
+    slot: int | None = Field(primary_key=True, default=None)
+    paper_id: int | None = Field(default=None)
+    experiment_id: str | None = Field(default=None)
+    pass_no: int | None = Field(default=None)
+    surface: str
+    source: str
+
+
+class PassTime(SQLModel, table=True):
+    __tablename__ = "pass_time"
+    paper_id: int | None = Field(primary_key=True, default=None)
+    pass_no: int | None = Field(primary_key=True, default=None)
+    partial: int
 
 # --- 05_quiz_review ----------------------------------------------------------------------------
 
@@ -772,6 +788,12 @@ class Experiments(SQLModel, table=True):
     updated_at: str
     deleted_at: str | None = Field(default=None)
     machine_json: str | None = Field(default=None)
+    coding_at: str | None = Field(default=None)
+    coding_approx: int
+    first_run_at: str | None = Field(default=None)
+    first_run_kind: str | None = Field(default=None)
+    done_at: str | None = Field(default=None)
+    done_day: str | None = Field(default=None)
 
 
 class ExperimentPapers(SQLModel, table=True):

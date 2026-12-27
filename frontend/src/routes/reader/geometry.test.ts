@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeRects, shouldBeat, toCssBox, toPdfRect, union, sameLineOverlap, rectsOverlap, layoutMargin } from "./geometry";
+import { mergeRects, toCssBox, toPdfRect, union, sameLineOverlap, rectsOverlap, layoutMargin } from "./geometry";
 
 const r = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
 
@@ -37,16 +37,6 @@ describe("pdf <-> css mapping", () => {
     const pdf = toPdfRect(vp, r(20, 40, 120, 60));
     expect(pdf).toEqual([10, 270, 60, 280]);
     expect(toCssBox(vp, pdf)).toEqual(r(20, 40, 120, 60));
-  });
-});
-
-describe("shouldBeat", () => {
-  const now = 1_000_000;
-  it("needs visible, focused and recent input", () => {
-    expect(shouldBeat({ visible: true, focused: true, lastInput: now - 5_000, now })).toBe(true);
-    expect(shouldBeat({ visible: false, focused: true, lastInput: now, now })).toBe(false);
-    expect(shouldBeat({ visible: true, focused: false, lastInput: now, now })).toBe(false);
-    expect(shouldBeat({ visible: true, focused: true, lastInput: now - 61_000, now })).toBe(false);
   });
 });
 

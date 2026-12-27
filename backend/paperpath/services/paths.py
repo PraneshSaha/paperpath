@@ -668,6 +668,9 @@ def finalise(c: sqlite3.Connection, path_id: str) -> list[int]:
     from paperpath.services import steps
 
     steps.reopen_on_path(c, path_id)  # finished papers it makes primary on an active path (M10a)
+    from paperpath.services import focus
+
+    focus.reattribute_path(c, path_id)  # their earlier slots get their passes (M15)
     return list(
         dict.fromkeys(
             [
@@ -719,6 +722,9 @@ def update_path(c: sqlite3.Connection, path_id: str, *, title: str | None, archi
             from paperpath.services import steps
 
             steps.reopen_on_path(c, path_id)  # its primary papers are gated again (M10a)
+            from paperpath.services import focus
+
+            focus.reattribute_path(c, path_id)  # beats while archived stored no pass (M15)
 
 
 def delete_path(c: sqlite3.Connection, path_id: str) -> None:

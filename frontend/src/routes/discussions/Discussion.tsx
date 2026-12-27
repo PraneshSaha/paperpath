@@ -1,6 +1,7 @@
 /** A discussion with your research agents (docs/phases/M10.md §10.2): the transcript, the composer with
  * @mentions and rounds, Stop, members and papers, and the tokens used against the cap. */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useFocusOn } from "../../lib/focusBeat";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useState } from "react";
@@ -22,6 +23,7 @@ import { cn } from "../../lib/utils";
 export function DiscussionPage() {
   const { id } = useParams({ from: "/discussions/$id" });
   const q = useDiscussion(id);
+  useFocusOn({ discussion_id: id }); // counts toward its paper or experiment (M15)
   return (
     <div className="wrap">
       <QueryState pending={q.isPending} error={q.error}>

@@ -26,6 +26,9 @@ import { useMediaQuery } from "../../lib/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { keepEscInThreadHeader, ThreadView } from "../reader/ask";
 import { useReader } from "../reader/store";
+import { PassTimeline, paperTimeLine } from "../../components/speed/PassTimeline";
+import { useFocusOn } from "../../lib/focusBeat";
+import { formatSpan } from "../../lib/speed";
 
 const STATE_WORD = { done: "done", started: "started", open: "open" } as const;
 
@@ -34,7 +37,8 @@ export function PassesPage() {
   const { path, pass, thread, about, answer_n } = useSearch({ from: "/read/$paperId/passes" });
   const navigate = useNavigate({ from: "/read/$paperId/passes" });
   const id = Number(paperId);
-  const q = usePaperPasses(id, path ?? null);
+  const q = usePaperPasses(id, path ?? null, true);
+  useFocusOn({ paper_id: id }); // answers and pass reviews here count as the current pass's time (M15)
   const steps = useSteps(id, path ?? null);
   const d = q.data;
   // the lock rule needs to know whether the paper is primary: wait for it rather than show a pass that locks
@@ -106,6 +110,11 @@ export function PassesPage() {
                   </span>
                   {d.path && <> · dimensions of “{d.path.title}”</>}
                 </span>
+                {d.time && (
+                  <span className="text-[13px] tabular-nums text-muted" data-testid="paper-time">
+                    {paperTimeLine(d.time)}
+                  </span>
+                )}
               </div>
               {d.path && <PrimaryControl pathId={d.path.id} paperId={id} state={d.path.state} />}
             </header>
@@ -117,7 +126,10 @@ export function PassesPage() {
             )}
             <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1200px]:grid-cols-[230px_minmax(0,1fr)_minmax(300px,0.7fr)]")}>
               <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
-              <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} onShowReview={thread && reviewPass === shown ? showReview : undefined} />
+              <div className="flex min-w-0 flex-col gap-4">
+                {d.time && <PassTimeline time={d.time} />}
+                <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} onShowReview={thread && reviewPass === shown ? showReview : undefined} />
+              </div>
               {thread && wide && (
                 <aside ref={column} aria-label="Discussion" data-testid="wide-discussion" className="sticky top-3 flex max-h-[calc(100vh-24px)] min-w-0 flex-col rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow)]">
                   <div className="flex items-center gap-1 border-b border-line px-3 py-2">
@@ -161,6 +173,7 @@ function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: 
         const st = data.strip[i];
         const locked = isPassLocked(data.strip, n, inOrder);
         const score = data.scores?.[String(n)];
+        const time = data.time?.passes;
         return (
           <button
             key={ps.key}
@@ -183,6 +196,7 @@ function PassRail({ data, shown, inOrder, onPick }: { data: PaperPasses; shown: 
             <span className="min-w-0 flex-1 max-[760px]:hidden">{ps.title}</span>
             {locked && <span className="text-[11.5px] text-muted max-[760px]:hidden">After pass {n - 1}</span>}
             <ScoreBadge s={score} n={n} />
+            {time?.[i]?.active_s ? <span className="sp-rail-time">{formatSpan(time[i].active_s)}</span> : null}
           </button>
         );
       })}

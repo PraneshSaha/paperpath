@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from paperpath.runners import base, envs, machines, modal_client, proc, remote, runpod
-from paperpath.services import impl, secrets, volume_sync, volumes
+from paperpath.services import impl, milestones, secrets, volume_sync, volumes
 
 log = logging.getLogger(__name__)
 
@@ -820,18 +820,24 @@ def _lease_billed(
     c.execute(f"UPDATE {table} SET {col} = ?, cost_actual = ? WHERE id = ?", (json.dumps(ref), cost, lid))
 
 
-async def _set_ref(db: Any, rid: str, ref: dict[str, Any], **cols: Any) -> None:
+async def _set_ref(drv: Remote, rid: str, ref: dict[str, Any], **cols: Any) -> None:
     """Save the lease's ref (and columns) at once. A session keeps its own status (the kernel's), so only
-    its money columns are written here."""
+    its money columns are written here. A run reaching running is its experiment's First run (M15): the one
+    hook for SSH, RunPod and Modal."""
     table, col = lease_table(rid)
     if table == "notebook_sessions":
         cols = {k: v for k, v in cols.items() if k in _SESSION_COLS}
     sets = ", ".join(f"{k} = ?" for k in cols)
-    async with db.write() as c:
+    first = None
+    async with drv.rt.db.write() as c:
         c.execute(
             f"UPDATE {table} SET {col} = ?{', ' + sets if sets else ''} WHERE id = ?",
             (json.dumps(ref), *cols.values(), rid),
         )
+        if table == "impl_runs" and cols.get("status") == "running":
+            first = milestones.first_run_for_run(c, drv.home, rid)
+    if first:
+        drv.rt.bus.publish("journal.changed", experiment_id=first)
 
 
 def live_handles(c: sqlite3.Connection, provider: str) -> set[str]:
@@ -893,7 +899,7 @@ class SshBackend:
     async def acquire(self, rid: str, spec: base.RunSpec, runner: dict[str, Any], ref: dict[str, Any],
                       confirm: dict[str, Any], stop: asyncio.Event) -> remote.Target:  # fmt: skip
         ref["target"] = runner["config"]
-        await _set_ref(self.drv.rt.db, rid, ref, status="running", started_at=_now())
+        await _set_ref(self.drv, rid, ref, status="running", started_at=_now())
         self.drv.publish(spec.owner, rid, "running")
         t = self.target(ref)
         self.drv.line(rid, f"Connecting to {t.dest}…")
@@ -984,7 +990,7 @@ class RunpodBackend(SshBackend):
             grace_s=max(runpod.GRACE_S, est["volumes"]["keep_s"]),
         )
         # (1) the name is saved before anything exists on RunPod
-        await _set_ref(db, rid, ref, status="provisioning", started_at=_now(), price_per_hr=est["price_per_hr"],
+        await _set_ref(self.drv, rid, ref, status="provisioning", started_at=_now(), price_per_hr=est["price_per_hr"],
                        cost_estimate=est["total"], budget_cap=est["budget"], deadman_deadline=deadline.isoformat(), cost_actual=0)  # fmt: skip
         self.drv.publish(spec.owner, rid, "provisioning")
         self.drv.line(rid, f"Starting a {est['machine_name']} pod on RunPod ({est['cloud'].lower()} cloud, ${est['price_per_hr']:.2f}/hr, "
@@ -1005,7 +1011,7 @@ class RunpodBackend(SshBackend):
                                       args=runpod.pod_args(), disk_gb=machines.runpod_cpu_disk_gb(m, cpu, disk))  # fmt: skip
             pod_id = str(pod["id"])
             ref["pod_id"] = pod_id
-            await _set_ref(db, rid, ref)
+            await _set_ref(self.drv, rid, ref)
             # Fable 6: the pod's own hourly price, checked against what you confirmed
             cost = float(pod.get("cost") or 0)
             if cost > est["price_per_hr"] * runpod.PRICE_SLACK + 0.005:
@@ -1031,7 +1037,7 @@ class RunpodBackend(SshBackend):
                 raise runpod.RunPodError("The pod didn't become reachable within 10 minutes.")
         host, port, user = ssh
         ref["target"] = {"host": host, "port": port, "user": user, "remote_dir": runpod.remote_dir(pod_id)}
-        await _set_ref(db, rid, ref, status="running")
+        await _set_ref(self.drv, rid, ref, status="running")
         self.drv.publish(spec.owner, rid, "running")
         t = self.target(ref)
         for i in range(60):  # sshd inside the pod may come up a little after RUNNING
@@ -1206,7 +1212,7 @@ class ModalBackend:
                    machine=est["machine"], machine_name=est["machine_name"], budget=est["budget"],
                    timeout=est["sandbox_timeout"],
                    grace_s=modal_client.GRACE_S)  # fmt: skip
-        await _set_ref(db, rid, ref, status="provisioning", price_per_hr=est["price_per_hr"],
+        await _set_ref(self.drv, rid, ref, status="provisioning", price_per_hr=est["price_per_hr"],
                        cost_estimate=est["total"], budget_cap=est["budget"], cost_actual=0)  # fmt: skip
         self.drv.publish(spec.owner, rid, "provisioning")
         pk = ", ".join(spec.requirements) or "no extra packages"
@@ -1248,12 +1254,11 @@ class ModalBackend:
 
     async def start(self, t: ModalHandle, rid: str, spec: base.RunSpec) -> None:
         """(3) Create the sandbox: billing starts here, and so does the run."""
-        db = self.drv.rt.db
         timeout = int(t.ref["timeout"])
         deadline = datetime.now(UTC) + timedelta(seconds=timeout + 30)
         t.ref["deadline"] = deadline.isoformat()
         await _set_ref(
-            db, rid, t.ref, status="running", started_at=_now(), deadman_deadline=deadline.isoformat()
+            self.drv, rid, t.ref, status="running", started_at=_now(), deadman_deadline=deadline.isoformat()
         )
         self.drv.publish(spec.owner, rid, "running")
         d = f"{modal_client.VOL}/runs/{rid}"
@@ -1268,7 +1273,7 @@ class ModalBackend:
                               tags=t.ref["tags"], timeout=timeout, gpu=m["gpu"] or None,
                               cpu=(req_cpu, float(m["cpu"])), memory=(req_mib, int(m["memory_gib"]) * 1024))  # fmt: skip
         t.ref["sandbox_id"] = sid
-        await _set_ref(db, rid, t.ref)
+        await _set_ref(self.drv, rid, t.ref)
         self.drv.line(
             rid,
             f"Sandbox {sid} started ({machines.modal_name(m)}; Modal stops it after {timeout // 60} min).",
@@ -1280,7 +1285,7 @@ class ModalBackend:
         timeout = int(t.ref["timeout"])
         deadline = datetime.now(UTC) + timedelta(seconds=timeout + 30)
         t.ref["deadline"] = deadline.isoformat()
-        await _set_ref(self.drv.rt.db, sid, t.ref)
+        await _set_ref(self.drv, sid, t.ref)
         image = self.images.pop(sid, None)
         if image is None:
             raise RunnerError("The image for this kernel wasn't built. Start it again.", 409)
@@ -1291,7 +1296,7 @@ class ModalBackend:
                              gpu=m["gpu"] or None, cpu=(req_cpu, float(m["cpu"])),
                              memory=(req_mib, int(m["memory_gib"]) * 1024), session=True)  # fmt: skip
         t.ref["sandbox_id"] = sb
-        await _set_ref(self.drv.rt.db, sid, t.ref)
+        await _set_ref(self.drv, sid, t.ref)
         self.drv.line(
             sid, f"Sandbox {sb} started ({machines.modal_name(m)}; Modal stops it after {timeout // 60} min)."
         )
@@ -1744,7 +1749,7 @@ class Remote:
             self.line(rid, note)
         if state.get("seconds"):  # how long the command ran: billing stopped soon after (run_cost)
             ref["ran_s"] = float(state["seconds"])
-            await _set_ref(self.rt.db, rid, ref)
+            await _set_ref(self, rid, ref)
         rc = state.get("returncode")
         if rc in (137, -9) and not state.get("cancelled") and not state.get("timed_out"):
             self.line(rid, "The run was killed (exit 137): it most likely ran out of memory."

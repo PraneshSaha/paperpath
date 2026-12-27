@@ -20,8 +20,8 @@ from pydantic import BaseModel, Field
 from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
 from paperpath.services import annotations as ann
+from paperpath.services import focus, prefs, steps, streak
 from paperpath.services import library as lib
-from paperpath.services import prefs, steps, streak
 from paperpath.services import quiz as qsvc
 
 router = APIRouter(tags=["reader"])
@@ -56,9 +56,10 @@ async def reader_bootstrap(paper_id: int, db: DB) -> dict[str, Any]:
             raise HTTPException(404, "no such paper")
         f = lib.current_file(c, paper_id)
         rp = c.execute(
-            "SELECT last_page, max_page, active_seconds, finished_at FROM reading_progress WHERE paper_id = ?",
+            "SELECT last_page, max_page, finished_at FROM reading_progress WHERE paper_id = ?",
             (paper_id,),
         ).fetchone()
+        reading_s = focus.reading_s(c, [paper_id]).get(paper_id, 0)
         tags = prefs.get_pref(c, "reader_highlight_tags")
         theme = prefs.get_pref(c, "reader_theme")
         n_ann = c.execute(
@@ -95,7 +96,7 @@ async def reader_bootstrap(paper_id: int, db: DB) -> dict[str, Any]:
         },
         "progress": None
         if rp is None
-        else {"last_page": rp[0], "max_page": rp[1], "active_seconds": rp[2] or 0, "finished": bool(rp[3])},
+        else {"last_page": rp[0], "max_page": rp[1], "reading_s": reading_s, "finished": bool(rp[2])},
         "tags": tags,
         "theme": theme,
         "annotation_count": n_ann,
@@ -496,13 +497,12 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
     page = min(body.page, max(0, pages - 1)) if pages else body.page
     async with db.write() as c:
         r = c.execute(
-            "SELECT last_page, max_page, pages_seen_json, active_seconds, finished_at FROM reading_progress WHERE paper_id = ?",
+            "SELECT last_page, max_page, pages_seen_json, finished_at FROM reading_progress WHERE paper_id = ?",
             (paper_id,),
         ).fetchone()
         seen = set(json.loads(r[2] or "[]")) if r else set()
         seen.add(page)
-        active = (r[3] or 0 if r else 0) + min(body.active_s, 20)
-        finished_at = r[4] if r else None
+        finished_at = r[3] if r else None
         stamp: str | bool | None = False  # steps_met_at: False = leave as is (M10a)
         at_end = bool(pages) and len(seen) >= max(1, int(pages * 0.9)) and page >= pages - 1
         if body.finished is True:
@@ -518,24 +518,18 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         elif at_end and finished_at is None and not steps.steps(c, paper_id)["primary"]:
             finished_at = queue.now()  # reading to the end finishes a paper, but never a primary one
         c.execute(
-            "INSERT INTO reading_progress(paper_id, last_page, max_page, pages_seen_json, active_seconds, finished_at) "
-            "VALUES (?,?,?,?,?,?) ON CONFLICT(paper_id) DO UPDATE SET last_page = excluded.last_page, "
+            "INSERT INTO reading_progress(paper_id, last_page, max_page, pages_seen_json, finished_at) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(paper_id) DO UPDATE SET last_page = excluded.last_page, "
             "max_page = excluded.max_page, pages_seen_json = excluded.pages_seen_json, "
-            "active_seconds = excluded.active_seconds, finished_at = excluded.finished_at",
-            (
-                paper_id,
-                page,
-                max(page, (r[1] or 0) if r else 0),
-                json.dumps(sorted(seen)),
-                active,
-                finished_at,
-            ),
+            "finished_at = excluded.finished_at",
+            (paper_id, page, max(page, (r[1] or 0) if r else 0), json.dumps(sorted(seen)), finished_at),
         )
         if stamp is not False:
             c.execute("UPDATE reading_progress SET steps_met_at = ? WHERE paper_id = ?", (stamp, paper_id))
         nxt = steps.steps(c, paper_id)["next"] if at_end and finished_at is None else None
         # M4: focus points, the node's "reading" status, and the quiz written ahead at 70% of pages
         earned = streak.record_reading(c, paper_id, body.active_s)
+        focus.record(c, "paper", paper_id, "read", body.active_s)  # M15: the slot, with the current pass
         qsvc.mark_reading(c, paper_id)
         quiz_jobs = qsvc.maybe_pregenerate(
             c, paper_id, len(seen) / pages if pages else 0.0, bool(finished_at)
@@ -553,7 +547,6 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
     return {
         "last_page": page,
         "pages_seen": len(seen),
-        "active_seconds": active,
         "finished": bool(finished_at),
         "next_step": nxt,  # read to the end of a primary paper: what to do next (passes | quiz | impl | finish)
     }

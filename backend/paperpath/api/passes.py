@@ -12,6 +12,7 @@ from paperpath.api.deps import RT
 from paperpath.services import pass_scores as scores_svc
 from paperpath.services import passes as svc
 from paperpath.services import research_items as items_svc
+from paperpath.services import speed
 
 router = APIRouter(tags=["passes"])
 
@@ -158,6 +159,7 @@ async def paper_passes(paper_id: int, rt: RT, path_id: str | None = None) -> dic
             out = svc.paper_passes(c, paper_id, out["path"]["id"])
     with rt.db.read() as c:
         out["scores"] = scores_svc.summaries(c, paper_id, out["path"]["id"] if out["path"] else None)
+        out["time"] = speed.paper_time(c, paper_id)  # how long each pass took (M15)
     out["grader"] = {"ok": scores_svc.grader_reason(rt) is None, "reason": scores_svc.grader_reason(rt)}
     return out
 

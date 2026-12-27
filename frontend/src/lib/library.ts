@@ -35,7 +35,7 @@ export interface PaperItem {
     name?: string | null;
     in_place?: boolean;
   } | null;
-  progress: { last_page: number; max_page: number; active_seconds: number; finished: boolean } | null;
+  progress: { last_page: number; max_page: number; reading_s: number; finished: boolean } | null;
   job?: JobBrief | null;
 }
 
@@ -108,7 +108,7 @@ export interface ReaderSettings {
 export interface ReaderBoot {
   paper: { id: number; title: string; year: number | null; authors: string[]; arxiv_id: string | null; doi: string | null; venue: string | null };
   file: { id: number; page_count: number | null; parse_status: ParseStatus; parse_error: string | null; sha256: string; exists: boolean } | null;
-  progress: { last_page: number; max_page: number; active_seconds: number; finished: boolean } | null;
+  progress: { last_page: number; max_page: number; reading_s: number; finished: boolean } | null;
   tags: HighlightTag[];
   theme: ReaderTheme;
   annotation_count: number;
@@ -233,7 +233,7 @@ export const reader = {
   exportPdf: (fileId: number) => post<{ count: number; name: string; url: string; path: string }>(`/files/${fileId}/export`),
   exportedUrl: (fileId: number) => `/api/files/${fileId}/annotated.pdf?t=${encodeURIComponent(token())}`,
   progress: (paperId: number, body: { page: number; active_s?: number; finished?: boolean }) =>
-    put<{ last_page: number; pages_seen: number; active_seconds: number; finished: boolean; next_step?: NextStep | null }>(`/papers/${paperId}/progress`, body),
+    put<{ last_page: number; pages_seen: number; finished: boolean; next_step?: NextStep | null }>(`/papers/${paperId}/progress`, body),
   settings: () => get<ReaderSettings>("/settings/reader"),
   saveSettings: (s: ReaderSettings) => put<ReaderSettings>("/settings/reader", s),
   /** M13: this one setting, never the whole object (that PUT rewrites tags and can queue a re-embed) */

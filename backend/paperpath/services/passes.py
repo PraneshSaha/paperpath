@@ -94,6 +94,9 @@ def set_primary(c: sqlite3.Connection, path_id: str, paper_id: int, value: bool 
             from paperpath.services import steps
 
             steps.reopen_unmet(c, [paper_id])  # a finished paper made primary follows the steps (M10a)
+            from paperpath.services import focus
+
+            focus.reattribute(c, [paper_id])  # its earlier slots get their passes (M15)
     return primary_states(c, path_id)[paper_id]
 
 

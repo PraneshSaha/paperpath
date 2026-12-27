@@ -524,3 +524,98 @@ button.primary-on { background: var(--accent-weak); color: var(--accent); border
 .answer-chip.static:hover { border-color: var(--line); color: var(--muted); }
 [data-role="user"] .answer-chip.static { align-self: flex-start; margin: 0; background: var(--surface); }
 .backbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 6px; padding: 4px 8px; background: var(--accent-weak); font-size: 12.5px; }
+
+/* ---- Learning speed (M15): pass time, the trend table, the timeline, milestones, experiments per path ----
+   Passes are ordered, so their bars are one hue (accent) in five steps; nothing here adds a colour token. */
+.sp-p1 { background: color-mix(in srgb, var(--accent) 30%, var(--surface)); }
+.sp-p2 { background: color-mix(in srgb, var(--accent) 48%, var(--surface)); }
+.sp-p3 { background: color-mix(in srgb, var(--accent) 64%, var(--surface)); }
+.sp-p4 { background: color-mix(in srgb, var(--accent) 82%, var(--surface)); }
+.sp-p5 { background: var(--accent); }
+.sp-hatch { background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--surface) 55%, transparent) 4px 7px); }
+.sp-now { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; background: var(--surface-2); border-radius: var(--radius-control); padding: 9px 12px; font-size: 13px; }
+.sp-why { font-size: 12px; color: var(--muted); background: var(--surface-2); border-radius: 6px; padding: 8px 10px; }
+.sp-scroll { overflow-x: auto; }
+.sp-trend { font-size: 13px; }
+.sp-trend th { padding: 0 8px 6px 0; border-bottom: 0; white-space: nowrap; }
+.sp-trend td { padding: 7px 8px 7px 0; border-top: 1px solid var(--line); border-bottom: 0; }
+.sp-trend td.sp-sum { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sp-faster { color: var(--good); font-weight: 600; }
+.sp-vals { display: flex; flex-wrap: wrap; gap: 4px 10px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; }
+.sp-vals b { color: var(--fg); font-weight: 500; }
+.sp-vals .sp-out { text-decoration: line-through; opacity: 0.8; }
+.sp-dots { display: inline-flex; align-items: center; gap: 6px; height: 16px; }
+.sp-dots i { display: block; width: 8px; border-radius: 2px; background: var(--accent); }
+.sp-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.sp-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sp-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.sp-bars { display: flex; flex-direction: column; gap: 8px; }
+.sp-row { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr) 64px; gap: 10px; align-items: center; font-size: 13px; text-align: left; border: 0; background: transparent; padding: 2px 0; color: var(--fg); cursor: pointer; border-radius: 4px; }
+.sp-row:hover .sp-tt { text-decoration: underline; }
+.sp-row .sp-t { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sp-row .sp-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-row .sp-t > :not(.sp-tt) { flex: none; }
+.sp-stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--surface-2); min-width: 0; }
+.sp-stack i { display: block; height: 100%; border-right: 1px solid var(--surface); }
+.sp-tl { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px 10px; align-items: center; font-size: 12.5px; }
+.sp-tl .sp-axis { position: relative; height: 18px; border-bottom: 1px solid var(--line); }
+.sp-tl .sp-axis span { position: absolute; bottom: 2px; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.sp-tl .sp-axis span:first-child { transform: none; }
+.sp-tl .sp-axis span:last-child:not(:first-child) { transform: translateX(-100%); }
+.sp-track { position: relative; height: 30px; background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / var(--day) 100%; }
+.sp-tbar { position: absolute; top: 6px; height: 12px; border-radius: 3px; min-width: 4px; }
+.sp-tbar.sp-cur { background: transparent; border: 1.5px dashed var(--accent); }
+.sp-tlab { position: absolute; top: 19px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+details.card > summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+details.card > summary::-webkit-details-marker { display: none; }
+.sp-rail-time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* milestone strip: three steps and the two segments between them; stacked at ≤760px */
+.ms { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.ms-step { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 220px; }
+.ms-step b { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.ms-step span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ms-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 2px solid var(--line); background: var(--surface); }
+.ms-dot[data-s="on"] { background: var(--good); border-color: var(--good); }
+.ms-dot[data-s="unknown"] { border-style: dashed; border-color: var(--muted); }
+.ms-seg { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; font-size: 11.5px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.ms-seg i { display: block; width: 100%; height: 2px; background: var(--line); }
+.ms-seg[data-s="done"] i { background: var(--good); }
+.ms-seg[data-s="open"] i { background: repeating-linear-gradient(90deg, var(--accent) 0 5px, transparent 5px 9px); }
+.ms[data-dropped="true"] { opacity: 0.55; }
+/* WeekBars: done per week; zero weeks a baseline tick, the current week outlined dashed (lg) */
+.wk { display: flex; align-items: flex-end; gap: 3px; height: 44px; }
+.wk[data-size="sm"] { height: 16px; gap: 2px; }
+.wk i { display: block; flex: 1; min-width: 6px; border-radius: 2px 2px 0 0; background: var(--good); }
+.wk[data-size="sm"] i { min-width: 3px; }
+.wk i[data-zero="true"] { background: var(--line); height: 2px !important; }
+.wk i[data-cur="true"] { outline: 1.5px dashed var(--good); outline-offset: 1px; }
+.wk-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.xp-counts { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; }
+.xp-counts b { font-size: 22px; font-weight: 700; }
+.xp-counts .xp-minor b { font-size: 16px; }
+.xp-paper { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.xp-paper .xp-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xp-chips { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; align-items: center; }
+.xp-tab { display: grid; grid-template-columns: minmax(0, 1fr) 60px 60px 60px minmax(90px, 140px); gap: 8px; align-items: center; font-size: 13px; padding: 7px 0; border-top: 1px solid var(--line); }
+.xp-tab[data-head] { border-top: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 600; }
+.xp-tab .xp-n { text-align: right; font-variant-numeric: tabular-nums; }
+.xp-tab .xp-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .sp-row { grid-template-columns: minmax(0, 1fr) 56px; }
+  .sp-row .sp-stack { grid-column: 1 / -1; grid-row: 2; }
+  .sp-tl { grid-template-columns: 52px minmax(0, 1fr); }
+  /* trend tables: each row stacks (label, typical, then each paper) instead of scrolling sideways */
+  .sp-trend thead { display: none; }
+  .sp-trend, .sp-trend tbody, .sp-trend tr { display: block; }
+  .sp-trend tr { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .sp-trend td { display: block; border-top: 0; padding: 0; }
+  .sp-trend td:nth-child(3) { flex-basis: 100%; order: 9; }
+  .sp-rail-time { display: none; }
+  .ms { grid-template-columns: auto minmax(0, 1fr); }
+  .ms-seg { grid-column: 2; align-items: flex-start; text-align: left; }
+  .ms-seg i { width: 2px; height: 14px; }
+  .xp-paper { grid-template-columns: minmax(0, 1fr); }
+  .xp-chips { justify-content: flex-start; }
+  .xp-tab { grid-template-columns: minmax(0, 1fr) 44px 44px 44px; }
+  .xp-tab .xp-sp { display: none; }
+}

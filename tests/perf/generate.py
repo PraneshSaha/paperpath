@@ -470,7 +470,24 @@ def build(out: Path, scale: float = 1.0, seed: int = 42) -> dict[str, float]:
     )
     insd(
         "reading_progress",
-        [dict(paper_id=p, last_page=3, max_page=9, pages_seen_json="[]", active_seconds=600) for p in lib],
+        [dict(paper_id=p, last_page=3, max_page=9, pages_seen_json="[]") for p in lib],
+    )
+    # M15 focus slots: 200k over 50 primary papers whatever the scale (a year at 2 h a day is under 200k)
+    per = 4000
+    insd(
+        "focus_slots",
+        [
+            dict(
+                slot=1_700_000_000 // 15 + j * per + k,
+                paper_id=lib[j],
+                experiment_id=None,
+                pass_no=1 + k * 5 // per,
+                surface="read" if k % 3 else "passes",
+                source="live",
+            )
+            for j in range(min(50, len(lib)))
+            for k in range(per)
+        ],
     )
 
     # quizzes & review --------------------------------------------------------------------------

@@ -347,16 +347,28 @@ def merge_papers(c: sqlite3.Connection, *, src: int, dst: int) -> None:
     c.execute("DELETE FROM research_item_papers WHERE paper_id = ?", (src,))
     for table, col in _PAPER_REFS:
         c.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (dst, src))
-    # reading progress: keep whichever row has more reading in it
-    a = c.execute("SELECT active_seconds FROM reading_progress WHERE paper_id = ?", (src,)).fetchone()
-    b = c.execute("SELECT active_seconds FROM reading_progress WHERE paper_id = ?", (dst,)).fetchone()
-    if a and (not b or (a[0] or 0) > (b[0] or 0)):
+    # reading progress: keep whichever row has more reading in it (read slots, counted before they move)
+    from paperpath.services import focus
+
+    read = focus.reading_s(c, [src, dst])
+    a = c.execute("SELECT 1 FROM reading_progress WHERE paper_id = ?", (src,)).fetchone()
+    b = c.execute("SELECT 1 FROM reading_progress WHERE paper_id = ?", (dst,)).fetchone()
+    if a and (not b or read.get(src, 0) > read.get(dst, 0)):
         c.execute("DELETE FROM reading_progress WHERE paper_id = ?", (dst,))
         c.execute("UPDATE reading_progress SET paper_id = ? WHERE paper_id = ?", (dst, src))
+    # focus time (M15): a slot is the key, so moving them can't clash; the stored partial verdicts follow
+    c.execute("UPDATE focus_slots SET paper_id = ? WHERE paper_id = ?", (dst, src))
+    c.execute(
+        "INSERT OR IGNORE INTO pass_time(paper_id, pass_no, partial) SELECT ?, pass_no, partial FROM pass_time "
+        "WHERE paper_id = ?",
+        (dst, src),
+    )
+    c.execute("DELETE FROM pass_time WHERE paper_id = ?", (src,))
     c.execute("DELETE FROM papers WHERE id = ?", (src,))
     from paperpath.services import steps
 
     steps.reopen_unmet(c, [dst])  # progress may have moved onto a primary paper (M10a)
+    focus.reattribute(c, [dst])
 
 
 # ---- removal ----------------------------------------------------------------------------------------

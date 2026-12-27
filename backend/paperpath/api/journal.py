@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from paperpath.api.deps import RT
 from paperpath.api.impl import PaidConfirm
 from paperpath.runners import envs
-from paperpath.services import desktop, impl, kernels, volumes
+from paperpath.services import desktop, impl, kernels, milestones, volumes
 from paperpath.services import exp_files as xf
 from paperpath.services import experiments as svc
 from paperpath.services import notebooks as nbs
@@ -276,8 +276,16 @@ class FileIn(BaseModel):
 async def write_file(eid: str, body: FileIn, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
+        coding = milestones.coding_open(c, eid) and milestones.file_changes_code(
+            _home(rt), eid, body.path, body.text
+        )
+    marked = False
+    if coding:  # the first changed file is Started coding (M15 §15.6.1); a write transaction only then
+        async with rt.db.write() as c:
+            marked = milestones.mark(c, eid, "coding")
+    with _Err():
         svc.write_file(_home(rt), eid, body.path, body.text)
-    if body.path == "requirements.txt":  # an open kernel bar shows what changed (§9b.13)
+    if marked or body.path == "requirements.txt":  # an open kernel bar shows what changed (§9b.13)
         _changed(rt, eid)
     return {"ok": True}
 
@@ -369,10 +377,15 @@ class CellOps(BaseModel):
 async def patch_notebook(eid: str, path: str, body: CellOps, rt: RT) -> dict[str, Any]:
     with _Err(), rt.db.read() as c:
         svc.get(c, _home(rt), eid)
+        coding = milestones.coding_open(c, eid)
     with _Err():
         async with nbs.lock(_home(rt), eid, path):
             v = nbs.apply(_home(rt), eid, path, body.ops)
     rt.bus.publish("notebook.changed", experiment_id=eid, path=v["path"], rev=v["rev"])
+    if v.pop("code_changed") and coding:  # a changed code cell is Started coding (M15 §15.6.1)
+        async with rt.db.write() as c:
+            if milestones.mark(c, eid, "coding"):
+                _changed(rt, eid)
     return _decorate(rt, eid, v)
 
 

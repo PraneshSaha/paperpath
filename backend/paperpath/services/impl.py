@@ -28,7 +28,7 @@ from paperpath.jobs import queue
 from paperpath.runners import datasets as ds
 from paperpath.runners import envs, proc, workspace
 from paperpath.runners.base import EXPERIMENT_KINDS, Owner, RunSpec
-from paperpath.services import streak, volumes
+from paperpath.services import milestones, streak, volumes
 
 log = logging.getLogger(__name__)
 
@@ -1018,11 +1018,7 @@ class Manager:
                     f"{runner['name']} gets volumes next.",
                     409,
                 )
-            c.execute(
-                "UPDATE experiments SET env_hash = ?, status = CASE WHEN status = 'planned' THEN 'running' ELSE status END, "
-                "updated_at = ? WHERE id = ?",
-                (h, _now(), exp_id),
-            )
+            c.execute("UPDATE experiments SET env_hash = ?, updated_at = ? WHERE id = ?", (h, _now(), exp_id))
             c.execute("UPDATE impl_envs SET used_at = ? WHERE hash = ?", (_now(), h))
         build = lambda c: exps.spec(c, self.home, exp_id, rid)  # noqa: E731
         if be.detached:
@@ -1059,7 +1055,10 @@ class Manager:
                 c.execute(
                     "UPDATE impl_runs SET status = 'running', started_at = ? WHERE id = ?", (_now(), rid)
                 )
+                first = milestones.first_run_for_run(c, self.home, rid)  # an experiment's First run (M15)
             bus.publish("impl.changed", **owner.fields, run_id=rid, status="running")
+            if first:
+                bus.publish("journal.changed", experiment_id=first)
             venv = envs.env_dir(self.home, spec.env_hash)
             python = envs.python_of(venv)
             cmd, env = spec.resolve(str(python))

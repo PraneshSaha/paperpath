@@ -11,7 +11,7 @@ const base: PaperItem = {
 };
 
 describe("statusText", () => {
-  const prog = (last_page: number) => ({ last_page, max_page: last_page, active_seconds: 0, finished: false });
+  const prog = (last_page: number) => ({ last_page, max_page: last_page, reading_s: 0, finished: false });
   const attn = (f: Partial<NonNullable<PaperItem["file"]>>) => statusText({ ...base, status: "attention", file: { ...base.file!, ...f } });
 
   it("shows the 1-based page you're on out of the PDF's page count", () => {

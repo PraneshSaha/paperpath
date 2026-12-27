@@ -44,6 +44,8 @@ export interface PaperPasses {
   scores: Record<string, ScoreSummary>;
   /** M14: whether a grader model is set up, and why not */
   grader: { ok: boolean; reason: string | null };
+  /** M15: how long each pass took (null until the paper has a timed pass) */
+  time: import("./speed").PaperTime | null;
 }
 
 // ---- pass scores (docs/phases/M14.md) ----
@@ -281,9 +283,11 @@ export const findings = {
 };
 
 /** One paper's passes; refreshes when dimensions arrive or passes change elsewhere. */
-export function usePaperPasses(paperId: number, pathId: string | null) {
+/** `live`: the wide view refetches every minute while visible, so its pass times grow ("so far"). Answer boxes
+ * keep what's typed (their text is their own state). */
+export function usePaperPasses(paperId: number, pathId: string | null, live = false) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["passes", paperId, pathId], queryFn: () => passes.paper(paperId, pathId) });
+  const q = useQuery({ queryKey: ["passes", paperId, pathId], queryFn: () => passes.paper(paperId, pathId), refetchInterval: live ? 60_000 : false });
   useSSE(() => void qc.invalidateQueries({ queryKey: ["passes", paperId] }), ["passes.changed"]);
   return q;
 }

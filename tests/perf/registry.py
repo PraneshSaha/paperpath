@@ -46,6 +46,8 @@ WHITELIST: dict[str, str] = {
     "library.list_all": "one pass over the partial index ix_papers_in_library (library papers only) to count by "
     "status; the sort is over the library, not over every known paper",
     "reader.annotations": "sorts one paper's annotations (tens of rows) found via ix_annotations_paper_id_page",
+    "speed.pass_groups": "the Learning speed card's one grouped pass over the covering index (M15 §15.1.5); "
+    "every timed slot is the input",
 }
 
 QUERIES: list[Q] = [
@@ -350,6 +352,36 @@ QUERIES: list[Q] = [
         5,
         "SELECT p.* FROM role_routing r JOIN providers p ON p.id=r.provider_id WHERE r.role=?",
         ("reader_qa",),
+    ),
+    # ---- M15 learning speed -------------------------------------------------------------------------
+    Q(
+        "speed.pass_groups",
+        "UI",
+        150,
+        "SELECT paper_id, pass_no, COUNT(*), MIN(slot), MAX(slot) FROM focus_slots "
+        "WHERE paper_id IS NOT NULL AND pass_no IS NOT NULL GROUP BY paper_id, pass_no",
+    ),
+    Q(
+        "speed.paper_groups",
+        "UI",
+        20,
+        "SELECT paper_id, pass_no, COUNT(*), MIN(slot), MAX(slot) FROM focus_slots "
+        "WHERE paper_id = ? AND pass_no IS NOT NULL GROUP BY paper_id, pass_no",
+        (PAPER,),
+    ),
+    Q(
+        "library.reading_s",
+        "UI",
+        50,
+        f"SELECT paper_id, COUNT(*) FROM focus_slots WHERE paper_id IN ({inlist(list(range(1, 51)))}) "
+        "AND surface = 'read' GROUP BY paper_id",
+    ),
+    Q(
+        "experiments.segment_active",
+        "UI",
+        5,
+        "SELECT COUNT(*) FROM focus_slots WHERE experiment_id = ? AND slot >= ? AND slot < ?",
+        ("exp-000000000001", 0, 2**40),
     ),
 ]
 

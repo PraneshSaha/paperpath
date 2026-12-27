@@ -73,11 +73,6 @@ export function toCssBox(vp: ViewportLike, rect: readonly number[]): Box {
   return { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) };
 }
 
-/** Send a reading heartbeat only while the tab is visible and focused and the reader did something recently. */
-export function shouldBeat(s: { visible: boolean; focused: boolean; lastInput: number; now: number }, idleMs = 60_000): boolean {
-  return s.visible && s.focused && s.now - s.lastInput < idleMs;
-}
-
 /** Two PDF rects on the same line and touching sideways: x-overlap above 0 and y-overlap of at least half
  * the shorter one (the server's grouping rule, M13 §13.1 4; raw selection rects reach into the next line). */
 export function sameLineOverlap(a: readonly number[], b: readonly number[]): boolean {

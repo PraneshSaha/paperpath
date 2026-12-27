@@ -316,6 +316,11 @@ export const NODE_STATUS_LABEL: Record<string, string> = {
   retake: "retake needed",
 };
 
+/** A path node's status as a pill tone (the List view, the detail card, the Experiments card). */
+export function nodeTone(st: string): "acc" | "good" | "warn" | "neutral" {
+  return st === "available" || st === "reading" ? "acc" : st === "done" ? "good" : st === "needs_review" || st === "retake" ? "warn" : "neutral";
+}
+
 /** Whether the reminder should fire now: enabled, past the time today, not shown today, goal not met. */
 export function reminderDue(s: Pick<HabitSettings, "reminder_enabled" | "reminder_time">, now: Date, met: boolean, lastShown: string | null): boolean {
   if (!s.reminder_enabled || met) return false;

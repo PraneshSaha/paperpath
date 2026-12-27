@@ -31,7 +31,7 @@ CREATE TABLE experiments (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   deleted_at TEXT
-, machine_json TEXT);
+, machine_json TEXT, coding_at TEXT, coding_approx INTEGER NOT NULL DEFAULT 0 CHECK (coding_approx IN (0, 1)), first_run_at TEXT, first_run_kind TEXT CHECK (first_run_kind IN ('run', 'cell')), done_at TEXT, done_day TEXT);
 
 CREATE TABLE findings (
   id TEXT PRIMARY KEY CHECK (id GLOB 'fd-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),

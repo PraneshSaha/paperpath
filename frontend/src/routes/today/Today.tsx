@@ -11,6 +11,7 @@ import { QueryState } from "../../components/ui/state";
 import { heatColumns, ringDash, sparkPath, useToday, type Heatmap as HeatmapData, type Today as TodayData } from "../../lib/learn";
 import { cn } from "../../lib/utils";
 import { ResearchDayCard } from "./ResearchDay";
+import { LearningSpeedCard } from "../../components/speed/LearningSpeedCard";
 
 function FlameMark({ lit }: { lit: boolean }) {
   return (
@@ -320,6 +321,7 @@ export function Today() {
               <PointsCard t={t} />
               <HeatCard t={t} />
             </div>
+            <LearningSpeedCard />
             {t.research && <ResearchDayCard day={t.research} />}
             <div className="g-2">
               <PathCard t={t} />

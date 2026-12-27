@@ -1,6 +1,8 @@
 /** An experiment (docs/phases/M9a.md §9.2): its folder's files (opened in the workspace, §9.11), Run (command, runner, time
  * limit) on this Mac or an SSH host, its runs, and its journal. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MilestoneStrip } from "../../components/speed/MilestoneStrip";
+import { useFocusOn } from "../../lib/focusBeat";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { DiscussDrawer } from "../../components/discussion/DiscussDrawer";
@@ -38,6 +40,7 @@ export function ExperimentPage() {
   const { expId } = useParams({ from: "/journal/$expId" });
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["journal", "experiment", expId], queryFn: () => journal.get(expId) });
+  useFocusOn({ experiment_id: expId }); // experiment time (M15)
   useSSE((e) => {
     if (e.experiment_id === expId || e.type === "impl.env") void qc.invalidateQueries({ queryKey: ["journal", "experiment", expId] });
     if (e.experiment_id === expId) void qc.invalidateQueries({ queryKey: ["journal", "entries", "exp", expId] });
@@ -63,6 +66,7 @@ function Body({ e }: { e: Experiment }) {
     <>
       <Header e={e} onStatus={(s) => update.mutate({ status: s })} />
       <ErrorText error={update.error} />
+      <MilestoneStrip m={e.milestones} />
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="flex min-w-0 flex-col gap-4">
           <QuestionsUnderTest e={e} onRecord={setRecording} />

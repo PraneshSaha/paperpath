@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -221,7 +221,7 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
             (eid,),
         )
     ]
-    from paperpath.services import research_items
+    from paperpath.services import milestones, research_items
 
     items = research_items.items(c, experiment_id=eid)  # the questions under test, in the order added
     live = c.execute(
@@ -233,6 +233,7 @@ def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
         "runner_id": r[6], "env_hash": r[7], "created_at": r[8], "updated_at": r[9], "papers": papers,
         "items": items, "live_run": live[0] if live else None, "folder": str(folder(home, eid)),
         "machines": json.loads(r[11]) if r[11] else {},  # {provider: machine}; missing: Compute's defaults
+        "milestones": milestones.of(c, eid),  # started coding → first run → done (M15 §15.6)
     }  # fmt: skip
 
 
@@ -257,8 +258,138 @@ def listing(c: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
+def count_state(row: Any) -> str:
+    """One state per experiment, from its stored status (the chip, the experiment page and every count)."""
+    st = row["status"] if isinstance(row, dict) else row
+    return st if st in STATUSES else "planned"
+
+
+def per_path(
+    c: sqlite3.Connection, now: datetime | None = None, path_id: str | None = None
+) -> dict[str, Any]:
+    """Experiments counted per path (docs/phases/M15.md §15.7): an experiment belongs to every path holding
+    one of its papers, once per path. No `path_id`: every active path's row (archived ones left out of the
+    rows but not "No path"), the "No path" row and the totals. With `path_id`: that path's card, with its
+    papers and their experiments. A fixed number of queries; writes nothing."""
+    from datetime import timedelta
+
+    from paperpath.services import streak
+
+    today = streak.day_of(streak.local_now(now), streak.rollover_hour(c))
+    this_week = streak.week_of(today)
+    weeks = [this_week - timedelta(weeks=11 - i) for i in range(12)]
+    widx = {w.isoformat(): i for i, w in enumerate(weeks)}
+    paths = {
+        r[0]: {"title": r[1], "archived": r[2] is not None}
+        for r in c.execute(
+            "SELECT id, title, archived_at FROM paths WHERE status = 'active' OR id = ? ORDER BY updated_at DESC",
+            (path_id,),
+        )
+    }
+    exps: dict[str, dict[str, Any]] = {}
+    for eid, title, status, done_day, done_at, pid, node_path in c.execute(
+        "SELECT e.id, e.title, e.status, e.done_day, e.done_at, x.paper_id, n.path_id FROM experiments e "
+        "LEFT JOIN experiment_papers x ON x.experiment_id = e.id LEFT JOIN path_nodes n ON n.paper_id = x.paper_id "
+        "WHERE e.deleted_at IS NULL ORDER BY e.created_at"
+    ):
+        x = exps.setdefault(
+            eid,
+            {
+                "id": eid,
+                "title": title,
+                "state": count_state(status),
+                "done_day": done_day,
+                "done_at": done_at,
+                "papers": set(),
+                "paths": set(),
+            },
+        )
+        if pid is not None:
+            x["papers"].add(pid)
+        if node_path in paths:
+            x["paths"].add(node_path)
+            x.setdefault("on", set()).add((node_path, pid))
+
+    def week_counts(xs: list[dict[str, Any]]) -> list[int]:
+        out = [0] * len(weeks)
+        for x in xs:
+            if x["state"] == "done" and x["done_day"]:
+                i = widx.get(streak.week_of(date.fromisoformat(x["done_day"])).isoformat())
+                if i is not None:
+                    out[i] += 1
+        return out
+
+    def counts(xs: list[dict[str, Any]]) -> dict[str, int]:
+        return {s: sum(x["state"] == s for x in xs) for s in ("done", "running", "planned", "dropped")}
+
+    totals = dict(
+        c.execute(
+            "SELECT path_id, COUNT(DISTINCT paper_id) FROM path_nodes WHERE paper_id IS NOT NULL GROUP BY path_id"
+        ).fetchall()
+    )
+
+    def on_path(p: str) -> list[dict[str, Any]]:
+        return [x for x in exps.values() if p in x["paths"]]
+
+    def papers_with(p: str) -> int:
+        return len({pid for x in on_path(p) for (q, pid) in x.get("on", ()) if q == p})
+
+    if path_id is not None:
+        xs = on_path(path_id)
+        wk = week_counts(xs)
+        by_paper: dict[int, list[dict[str, Any]]] = {}
+        for x in xs:
+            for q, pid in x.get("on", ()):
+                if q == path_id:
+                    by_paper.setdefault(pid, []).append(
+                        {"id": x["id"], "title": x["title"], "state": x["state"], "done_at": x["done_at"]}
+                    )
+        plist: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for nid, pid, fin in c.execute(
+            "SELECT n.id, n.paper_id, rp.finished_at FROM path_nodes n LEFT JOIN reading_progress rp ON rp.paper_id = n.paper_id "
+            "WHERE n.path_id = ? AND n.paper_id IS NOT NULL ORDER BY n.stage_idx, n.order_idx",
+            (path_id,),
+        ):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            plist.append({"paper_id": pid, "node_id": nid, "finished": fin is not None,
+                          "experiments": by_paper.get(pid, [])})  # fmt: skip
+        return {
+            "path_id": path_id,
+            "total_papers": totals.get(path_id, 0),
+            "papers_with": papers_with(path_id),
+            "counts": counts(xs),
+            "done_untimed": sum(x["state"] == "done" and not x["done_day"] for x in xs),
+            "weeks": [{"start": w.isoformat(), "done": n} for w, n in zip(weeks, wk, strict=True)],
+            "compare": {"this_week": wk[-1], "last4": sum(wk[-4:]), "prev4": sum(wk[-8:-4])},
+            "papers": plist,
+        }
+    rows = [
+        {
+            "path_id": p,
+            "title": meta["title"],
+            **{k: v for k, v in counts(on_path(p)).items() if k in ("done", "running")},
+            "papers_with": papers_with(p),
+            "total_papers": totals.get(p, 0),
+            "weeks": week_counts(on_path(p)),
+        }
+        for p, meta in paths.items()
+        if not meta["archived"]
+    ]
+    none = [x for x in exps.values() if not x["paths"]]
+    if none:
+        k = counts(none)
+        rows.append({"path_id": None, "title": "No path", "done": k["done"], "running": k["running"],
+                     "papers_with": None, "total_papers": None, "weeks": week_counts(none)})  # fmt: skip
+    every = counts(list(exps.values()))
+    return {"total_done": every["done"], "total_running": every["running"], "rows": rows}
+
+
 def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
-    _row(c, eid)
+    """Done is a milestone: marking done stamps its time and habit day; moving off done clears them."""
+    old = _row(c, eid)[3]
     sets: dict[str, Any] = {}
     if body.get("title") is not None:
         sets["title"] = _title(body["title"])
@@ -290,6 +421,14 @@ def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
             f"UPDATE experiments SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?",
             (*sets.values(), eid),
         )
+    new = sets.get("status", old)
+    if new != old:
+        from paperpath.services import milestones
+
+        if new == "done":
+            milestones.mark(c, eid, "done")
+        elif old == "done":
+            milestones.clear_done(c, eid)
 
 
 def link_paper(c: sqlite3.Connection, eid: str, paper_id: int, on: bool) -> None:

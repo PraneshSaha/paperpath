@@ -78,6 +78,11 @@ class Runtime:
                 log.info("marked pass scores interrupted by the last shutdown as failed")
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
+        from paperpath.services import focus
+
+        async with rt.db.write() as c:  # its own transaction: M15's one-time backfill of focus time
+            if focus.backfill(c):
+                log.info("backfilled focus time from reading events and experiments' first runs")
         rt.parts["impl"] = impl.Manager(rt)
         from paperpath.services import kernels
 

@@ -49,6 +49,15 @@ CREATE TABLE conversations (
   format_version INTEGER NOT NULL, updated_at TEXT NOT NULL
 );
 
+CREATE TABLE focus_slots (
+  slot INTEGER PRIMARY KEY,
+  paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+  experiment_id TEXT REFERENCES experiments(id) ON DELETE SET NULL,
+  pass_no INTEGER CHECK (pass_no BETWEEN 1 AND 5),
+  surface TEXT NOT NULL CHECK (surface IN ('read', 'passes', 'discussion', 'experiment')),
+  source TEXT NOT NULL CHECK (source IN ('live', 'backfill'))
+);
+
 CREATE TABLE pass_answers (
   paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
   question_key TEXT NOT NULL,
@@ -82,7 +91,14 @@ CREATE TABLE pass_scores (
   finished_at TEXT
 );
 
-CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, active_seconds INTEGER, finished_at TEXT, steps_met_at TEXT, reopened_at TEXT, reopen_seen_at TEXT);
+CREATE TABLE pass_time (
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  pass_no INTEGER NOT NULL CHECK (pass_no BETWEEN 1 AND 5),
+  partial INTEGER NOT NULL CHECK (partial IN (0, 1)),
+  PRIMARY KEY (paper_id, pass_no)
+) WITHOUT ROWID;
+
+CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, finished_at TEXT, steps_met_at TEXT, reopened_at TEXT, reopen_seen_at TEXT);
 
 CREATE TABLE research_item_papers (
   item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
@@ -126,6 +142,10 @@ CREATE INDEX ix_conversations_lineage_id ON conversations(lineage_id);
 CREATE INDEX ix_conversations_scope_updated_at ON conversations(scope, updated_at);
 
 CREATE INDEX ix_conversations_updated_at ON conversations(updated_at);
+
+CREATE INDEX ix_focus_slots_experiment_id ON focus_slots(experiment_id, slot);
+
+CREATE INDEX ix_focus_slots_paper_id_pass_no ON focus_slots(paper_id, pass_no, slot, surface);
 
 CREATE INDEX ix_pass_scores_paper_file_id ON pass_scores(paper_file_id);
 

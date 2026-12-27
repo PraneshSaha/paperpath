@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
+from paperpath.services import focus
 from paperpath.services import library as lib
 
 router = APIRouter(tags=["library"])
@@ -29,7 +30,7 @@ PAGE = 50
 _ITEM_SQL = """
 SELECT p.id, p.title, p.year, p.venue, p.authors_json, p.created_at, p.arxiv_id, p.doi, p.citation_count,
        f.id AS file_id, f.parse_status, f.parse_error, f.identify_status, f.page_count, f.source, f.created_at AS added_at,
-       rp.last_page, rp.max_page, rp.active_seconds, rp.finished_at
+       rp.last_page, rp.max_page, rp.finished_at
 FROM papers p
 LEFT JOIN paper_files f ON f.id = (
     SELECT id FROM paper_files WHERE paper_id = p.id
@@ -51,7 +52,7 @@ def _status(r: dict[str, Any]) -> str:
     return "unread"
 
 
-def _item(r: dict[str, Any]) -> dict[str, Any]:
+def _item(r: dict[str, Any], reading_s: dict[int, int]) -> dict[str, Any]:
     authors = json.loads(r["authors_json"] or "[]")
     return {
         "id": r["id"],
@@ -79,7 +80,7 @@ def _item(r: dict[str, Any]) -> dict[str, Any]:
         else {
             "last_page": r["last_page"],
             "max_page": r["max_page"],
-            "active_seconds": r["active_seconds"] or 0,
+            "reading_s": reading_s.get(r["id"], 0),  # read slots × 15 (M15)
             "finished": bool(r["finished_at"]),
         },
     }
@@ -115,10 +116,11 @@ async def list_papers(
         params.append(fts)
     with db.read() as c:
         rows = _rows(c, f"{_ITEM_SQL} WHERE {where} ORDER BY {order}", tuple(params))
+        reading = focus.reading_s(c, [r["id"] for r in rows if r["last_page"] is not None])
         counts = {k: 0 for k in ("all", "unread", "reading", "finished", "attention", "metadata")}
         items = []
         for r in rows:
-            it = _item(r)
+            it = _item(r, reading)
             counts["all"] += 1
             counts[it["status"]] += 1
             if (
@@ -160,7 +162,7 @@ async def get_paper(paper_id: int, db: DB, rt: RT) -> dict[str, Any]:
         rows = _rows(c, f"{_ITEM_SQL} WHERE p.id = ?", (paper_id,))
         if not rows:
             raise HTTPException(404, "no such paper")
-        it = _item(rows[0])
+        it = _item(rows[0], focus.reading_s(c, [paper_id]))
         extra = c.execute(
             "SELECT abstract, tldr, s2_id, openalex_id, oa_pdf_url, is_in_library FROM papers WHERE id = ?",
             (paper_id,),

@@ -57,8 +57,8 @@ from paperpath.runners import _pp_pkgs as pkgs
 from paperpath.runners import base, envs, modal_client, remote, runpod
 from paperpath.runners.proc import scrubbed_env
 from paperpath.services import experiments as ex
+from paperpath.services import milestones, remote_runs, volume_sync, volumes
 from paperpath.services import notebooks as nbs
-from paperpath.services import remote_runs, volume_sync, volumes
 
 log = logging.getLogger(__name__)
 
@@ -1572,12 +1572,15 @@ class Kernels:
                     if payload is not None:
                         src = await asyncio.to_thread(nbs.source_of, self.home, eid, notebook, cell_id)
             added: list[str] = []
+            ran = False
             if status != state or done:
                 async with self.rt.db.write() as c:
                     c.execute(
                         "UPDATE notebook_requests SET state = ?, execution_count = ?, finished_at = ? WHERE session_id = ? AND gen = ? AND seq = ?",
                         (status, count if isinstance(count, int) else None, _now() if done else None, sid, gen, seq),
                     )  # fmt: skip
+                    if status in ("running", "ok", "error"):  # the learner's code ran: First run (M15)
+                        ran = milestones.first_run(c, self.home, eid, "cell")
                     if done and status in ("ok", "error"):
                         self._ticks(c, eid, notebook, status, res[1] if res else None)
                     if payload is not None:  # a `%pip install` in the cell (§9b.13)
@@ -1586,6 +1589,8 @@ class Kernels:
                 self.rt.bus.publish("notebook.changed", experiment_id=eid, path=notebook, rev=res[0])
             elif done:
                 self._publish(eid, notebook, None)
+            if ran:
+                self.rt.bus.publish("journal.changed", experiment_id=eid)
             self._requirements_changed(eid, added)
         return bool(grown)
 

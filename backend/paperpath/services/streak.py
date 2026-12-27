@@ -72,6 +72,11 @@ def day_of(dt: datetime, hour: int) -> date:
     return (dt - timedelta(hours=hour)).date()
 
 
+def week_of(day: date) -> date:
+    """The Monday of the habit day's week (weeks start on Monday)."""
+    return day - timedelta(days=day.weekday())
+
+
 def _bounds(c: sqlite3.Connection) -> tuple[int, int]:
     floor = int(prefs.get_pref(c, "daily_goal_floor") or 15)
     ceiling = int(prefs.get_pref(c, "daily_goal_ceiling") or 60)

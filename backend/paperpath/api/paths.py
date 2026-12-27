@@ -13,8 +13,9 @@ from pydantic import BaseModel, Field
 from paperpath.api.deps import DB, RT
 from paperpath.jobs import queue
 from paperpath.pathbuilder.pipeline import BuildOptions
+from paperpath.services import experiments as exps
+from paperpath.services import focus, streak
 from paperpath.services import paths as svc
-from paperpath.services import streak
 
 router = APIRouter(tags=["paths"])
 
@@ -188,6 +189,15 @@ async def get_path(path_id: str, db: DB) -> dict[str, Any]:
         raise _err(e) from None
 
 
+@router.get("/paths/{path_id}/experiments")
+async def path_experiments(path_id: str, db: DB) -> dict[str, Any]:
+    """Experiments on this path: counts, done per week, and each paper's experiments (M15 §15.7)."""
+    with db.read() as c:
+        if c.execute("SELECT 1 FROM paths WHERE id = ?", (path_id,)).fetchone() is None:
+            raise HTTPException(404, "That path doesn't exist.")
+        return exps.per_path(c, path_id=path_id)
+
+
 @router.get("/paths/{path_id}/candidates")
 async def candidates(path_id: str, db: DB, q: str = "", limit: int = 20) -> list[dict[str, Any]]:
     """Papers you could add: the build's candidate pool first, then your library."""
@@ -281,6 +291,7 @@ async def add_node(path_id: str, body: AddIn, db: DB, rt: RT) -> dict[str, Any]:
     try:
         async with db.write() as c:
             nid = svc.add_paper(c, path_id, pid)
+            focus.reattribute(c, [pid])  # primary here already (a re-added node): its slots get passes (M15)
     except svc.PathError as e:
         raise _err(e) from None
     _changed(rt, path_id)

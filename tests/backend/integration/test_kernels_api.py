@@ -108,6 +108,8 @@ def test_run_cells_batches_reattach_lost_and_stop(app_client, settings):
     c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={"cells": [ids[0]]})
     v = wait(lambda: (v := nb(c, e, rel)) and v["cells"][0]["execution_count"] == 1 and not v["marks"] and v)
     assert v and "42" in text(v["cells"][0])
+    ms = c.get(f"/api/experiments/{e}").json()["milestones"]  # M15: edited, then run
+    assert ms["coding_at"] and ms["first_run_kind"] == "cell"
 
     # run all: stops at the error, the rest is marked not run
     c.post(f"/api/experiments/{e}/notebook/run", params={"path": rel}, json={})
@@ -315,6 +317,9 @@ def test_the_notice_installs_new_lines_without_touching_any_cell(
         and not v["marks"]
     )
     assert ticks == []
+    # M15: the notice's install isn't the learner's code: no First run, the status stays planned
+    e_now = c.get(f"/api/experiments/{e}").json()
+    assert e_now["milestones"]["first_run_at"] is None and e_now["status"] == "planned"
     # survives the follower's own updates
     rt = c.app.app.state.runtime
     with rt.db.read() as cc:
@@ -332,6 +337,8 @@ def test_the_notice_installs_new_lines_without_touching_any_cell(
     assert wait(lambda: nb(c, e, rel)["kernel"]["install"] is None, 4)  # before the cell ends
     assert nb(c, e, rel)["kernel"]["reqs"]["installable"] == ["ppzq-dep"]  # offered again
     assert wait(lambda: "slept" in text(nb(c, e, rel)["cells"][0]), 20)
+    ran = c.get(f"/api/experiments/{e}").json()  # a real cell ran: First run (a notebook cell)
+    assert ran["milestones"]["first_run_kind"] == "cell" and ran["status"] == "running"
     # the install requests never count as cells run: no session entry for a kernel that only installed
     c.post(f"/api/experiments/{e}/notebook/kernel/stop", params={"path": rel})
     assert wait(lambda: nb(c, e, rel)["kernel"] is None, 30)
