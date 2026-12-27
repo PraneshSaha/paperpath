@@ -54,6 +54,15 @@ print("hello from the experiment")
 REQUIREMENTS = "numpy\n"
 
 
+def scaffold_main(title: str, hypothesis: str, done_when: str = "") -> str:
+    """The seeded main.py. A pass 4 experiment's docstring also says when it's done (M16)."""
+    text = MAIN_PY.format(title=title, hypothesis=hypothesis or "(write it here)")
+    dw = " ".join((done_when or "").split())[:600]
+    if dw:
+        text = text.replace("\n\nRun it with", f"\n\nDone when: {dw}\n\nRun it with", 1)
+    return text
+
+
 class ExperimentError(Exception):
     def __init__(self, msg: str, status: int = 422) -> None:
         super().__init__(msg)
@@ -100,12 +109,19 @@ def create(
     hypothesis: str = "",
     paper_ids: list[int] | None = None,
     item_ids: list[str] | None = None,
+    purpose: tuple[str, int] | None = None,
+    done_when: str = "",
 ) -> str:
-    """A new experiment and its folder, testing the given questions (M11)."""
+    """A new experiment and its folder, testing the given questions (M11). `purpose` (purpose, paper id)
+    links that paper as the experiment's pass 4 or reproduce paper (M16); `done_when` goes into main.py's
+    docstring."""
     eid = _id("exp")
     title = _title(title)
     hyp = (hypothesis or "").strip()[:4000]
     ids = _check_items(c, item_ids or [])
+    paper_ids = list(paper_ids or [])
+    if purpose is not None and purpose[1] not in paper_ids:
+        paper_ids.append(purpose[1])
     now = _now()
     c.execute(
         "INSERT INTO experiments(id, title, hypothesis, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
@@ -114,18 +130,23 @@ def create(
     for pid in dict.fromkeys(paper_ids or []):
         if c.execute("SELECT 1 FROM papers WHERE id = ?", (pid,)).fetchone() is None:
             raise ExperimentError("One of those papers doesn't exist.", 404)
-        c.execute("INSERT INTO experiment_papers(experiment_id, paper_id) VALUES (?,?)", (eid, pid))
+        c.execute(
+            "INSERT INTO experiment_papers(experiment_id, paper_id, purpose) VALUES (?,?,?)",
+            (eid, pid, purpose[0] if purpose is not None and purpose[1] == pid else None),
+        )
     if ids:
         _link(c, eid, ids, now)
         from paperpath.services import research
 
         research.tick(c, "next", source="experiment", label=f"Experiment testing your questions: {research.short(title)}",
                       link={"to": "experiment", "id": eid})  # fmt: skip
+    if purpose is not None and purpose[0] == "reproduce":
+        from paperpath.services import reproduce
+
+        reproduce.activate(c, purpose[1])
     d = folder(home, eid)
     d.mkdir(parents=True, exist_ok=False)
-    (d / "main.py").write_text(
-        MAIN_PY.format(title=title, hypothesis=hyp or "(write it here)"), encoding="utf-8"
-    )
+    (d / "main.py").write_text(scaffold_main(title, hyp, done_when), encoding="utf-8")
     (d / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8")
     return eid
 
@@ -214,9 +235,9 @@ def _row(c: sqlite3.Connection, eid: str) -> Any:
 def get(c: sqlite3.Connection, home: Path, eid: str) -> dict[str, Any]:
     r = _row(c, eid)
     papers = [
-        {"id": p[0], "title": p[1], "year": p[2]}
+        {"id": p[0], "title": p[1], "year": p[2], "purpose": p[3]}  # purpose: pass4 | reproduce | None (M16)
         for p in c.execute(
-            "SELECT p.id, p.title, p.year FROM experiment_papers x JOIN papers p ON p.id = x.paper_id "
+            "SELECT p.id, p.title, p.year, x.purpose FROM experiment_papers x JOIN papers p ON p.id = x.paper_id "
             "WHERE x.experiment_id = ? ORDER BY p.year, p.title",
             (eid,),
         )
@@ -432,6 +453,7 @@ def update(c: sqlite3.Connection, eid: str, body: dict[str, Any]) -> None:
 
 
 def link_paper(c: sqlite3.Connection, eid: str, paper_id: int, on: bool) -> None:
+    """Link or unlink a paper. Unlinking drops the link's purpose with it (pass 4 then needs code again)."""
     _row(c, eid)
     if on:
         if c.execute("SELECT 1 FROM papers WHERE id = ?", (paper_id,)).fetchone() is None:
@@ -441,6 +463,74 @@ def link_paper(c: sqlite3.Connection, eid: str, paper_id: int, on: bool) -> None
         )
     else:
         c.execute("DELETE FROM experiment_papers WHERE experiment_id = ? AND paper_id = ?", (eid, paper_id))
+
+
+PURPOSES = ("pass4", "reproduce")
+
+
+def set_purpose(c: sqlite3.Connection, eid: str, paper_id: int, purpose: str | None) -> None:
+    """Why this experiment is linked to this paper (M16 §16.1.5): its pass 4 code, toward Reproduce, or
+    nothing. Only the learner's press sets it. An experiment is pass 4's for at most one paper."""
+    _row(c, eid)
+    if purpose is not None and purpose not in PURPOSES:
+        raise ExperimentError("The purpose is pass4, reproduce or none.")
+    if (
+        c.execute(
+            "SELECT 1 FROM experiment_papers WHERE experiment_id = ? AND paper_id = ?", (eid, paper_id)
+        ).fetchone()
+        is None
+    ):
+        raise ExperimentError("That paper isn't linked to this experiment.", 404)
+    if purpose == "pass4":
+        other = c.execute(
+            "SELECT p.title FROM experiment_papers x JOIN papers p ON p.id = x.paper_id "
+            "WHERE x.experiment_id = ? AND x.purpose = 'pass4' AND x.paper_id != ?",
+            (eid, paper_id),
+        ).fetchone()
+        if other is not None:
+            raise ExperimentError(f"This experiment is already pass 4's for “{other[0]}”.", 409)
+    try:
+        c.execute(
+            "UPDATE experiment_papers SET purpose = ? WHERE experiment_id = ? AND paper_id = ?",
+            (purpose, eid, paper_id),
+        )
+    except sqlite3.IntegrityError:  # uq_experiment_papers_pass4, raced
+        raise ExperimentError("This experiment is already pass 4's for another paper.", 409) from None
+    if purpose == "reproduce":
+        from paperpath.services import reproduce
+
+        reproduce.activate(c, paper_id)  # counting toward Reproduce sets the goal (the learner's press)
+
+
+def purposes(c: sqlite3.Connection, eid: str) -> dict[int, str | None]:
+    """paper id → the link's purpose, for this experiment's papers."""
+    return {
+        int(r[0]): r[1]
+        for r in c.execute("SELECT paper_id, purpose FROM experiment_papers WHERE experiment_id = ?", (eid,))
+    }
+
+
+def linked(c: sqlite3.Connection, home: Path, paper_id: int, purpose: str | None) -> list[dict[str, Any]]:
+    """This paper's live experiments linked with `purpose` (None: no purpose), newest first, each with its
+    code evidence (`code_runs.evidence`)."""
+    from paperpath.services import code_runs
+
+    rows = c.execute(
+        "SELECT e.id, e.title, e.status FROM experiment_papers x JOIN experiments e ON e.id = x.experiment_id "
+        "WHERE x.paper_id = ? AND x.purpose IS ? AND e.deleted_at IS NULL ORDER BY e.created_at DESC",
+        (paper_id, purpose),
+    ).fetchall()
+    ev = code_runs.evidence(c, home, [r[0] for r in rows])
+    return [
+        {
+            "id": r[0],
+            "title": r[1],
+            "status": r[2],
+            "purpose": purpose,
+            "code": {k: ev[r[0]][k] for k in ("ok", "at", "how")},
+        }
+        for r in rows
+    ]
 
 
 def remove(c: sqlite3.Connection, home: Path, eid: str) -> str | None:

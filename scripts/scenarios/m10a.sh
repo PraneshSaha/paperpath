@@ -1,5 +1,5 @@
 #!/bin/zsh
-# M10a acceptance (docs/phases/M10a.md): a primary paper follows passes → quiz → implementation → finish,
+# M10a acceptance (docs/phases/M10a.md, M16): a primary paper follows passes → quiz → finish (Reproduce is optional, beside them),
 # driven through a real, headed browser.
 # Usage: m10a.sh <section>   run order: A P R N Z
 # Needs: AB, EVIDENCE, RESULTS (see lib.sh), PDFS (fixture PDFs), HOMEDIR (the scratch server's data folder),
@@ -66,16 +66,17 @@ P)  # the whole sequence in the reader
   check P1 "a primary paper opens with the step bar and its passes in view" '
     return [!!bar() && bar().dataset.next==="passes" && !q("[aria-pressed][title=\"Mark finished\"]") && panel() && /Passes/.test(q("aside nav [aria-current=page]")?.innerText||"") && !!q("[data-testid=passes-button]"),
       "next "+bar()?.dataset.next+", panel tab "+norm(q("aside nav [aria-current=page]")?.innerText||"")];'
-  check P2 "passes go in order: 2–5 wait, the quiz, implementation and Finish are locked" '
-    return [!!q("[data-testid=pass-locked-2]") && !!q("[data-testid=pass-locked-5]") && ["quiz","impl","finish"].every(i=>stepEl(i)?.classList.contains("off")) && /After the five passes/.test(cardEl("quiz")?.innerText||"") && q("[data-testid=steps-finish]")?.disabled,
-      ["quiz","impl","finish"].map(i=>i+":"+stepEl(i)?.className).join(" ")];'
+  check P2 "passes go in order: 2–5 wait, the quiz and Finish are locked; there is no Implement step" '
+    return [!!q("[data-testid=pass-locked-2]") && !!q("[data-testid=pass-locked-5]") && ["quiz","finish"].every(i=>stepEl(i)?.classList.contains("off")) && !stepEl("impl") && /After the five passes/.test(cardEl("quiz")?.innerText||"") && q("[data-testid=steps-finish]")?.disabled,
+      ["quiz","finish"].map(i=>i+":"+stepEl(i)?.className).join(" ")];'
   clickStep finish
   shot P3-before-finish
-  check P3 "Finish early lists what is left" 'const b=q("[data-testid=before-finish]"); return [!!b && /pass 1/.test(b.innerText) && /quiz/.test(b.innerText) && /implementation level 2/.test(b.innerText), norm(b?.innerText||"")];'
+  check P3 "Finish early lists what is left" 'const b=q("[data-testid=before-finish]"); return [!!b && /pass 1/.test(b.innerText) && /quiz/.test(b.innerText) && !/implement/i.test(b.innerText), norm(b?.innerText||"")];'
   $AB press Escape >/dev/null; sleep 0.4
   go "/paths/pa/papers/ndg/quiz"; waitJs 15 'q("[data-testid=quiz-locked]") || q("textarea")'
   shot P4-quiz-locked
   check P4 "the quiz page says it opens after the passes, with no questions" 'return [!!q("[data-testid=quiz-locked]") && !q("textarea"), norm(q("[data-testid=quiz-locked]")?.innerText||"").slice(0,90)];'
+  E4=$(pass4_code "$DB" $G)   # M16: pass 4 needs code from a pass 4 experiment
   openRead $G "?node=ndg"
   for n in 1 2 3 4 5; do
     js "q('[data-testid=done-$n]')?.click(); return 1;" >/dev/null; sleep 1.2
@@ -86,11 +87,8 @@ P)  # the whole sequence in the reader
   check P6 "…and the quiz now shows its question" 'return [!q("[data-testid=quiz-locked]") && /fixed grid/.test(document.body.innerText), q("textarea") ? "question shown" : "no question"];'
   sql "UPDATE path_nodes SET status = 'done' WHERE id = 'ndg';"   # passing the quiz (graded by M4's flow)
   openRead $G "?node=ndg"
-  check P7 "a passed quiz unlocks implementation: levels 1 and 2 are required" 'return [bar()?.dataset.next==="impl" && /Implement 0\/2/.test(bar().innerText) && /Open implementation/.test(cardEl("impl")?.innerText||""), norm(cardEl("impl")?.innerText||"").slice(0,120)];'
-  sql "INSERT INTO impl_exercises(id, path_node_id, paper_id, created_at) VALUES ('ex','ndg',$G,'$NOW');
-       INSERT INTO impl_levels(id, exercise_id, level, status, passed_at, created_at) VALUES ('l1','ex',1,'ready','$NOW','$NOW'),('l2','ex',2,'ready','$NOW','$NOW');"
-  openRead $G "?node=ndg"
-  check P8 "with every level passed, Finish is offered" 'return [bar()?.dataset.next==="finish" && !stepEl("finish").classList.contains("off") && !q("[data-testid=steps-finish]")?.disabled, "next "+bar()?.dataset.next];'
+  check P7 "a passed quiz goes straight to Finish; Reproduce is an optional chip outside the steps" 'const c=q("[data-testid=reproduce-chip]"); return [bar()?.dataset.next==="finish" && !!c && !bar().contains(c) && /optional/.test(c.innerText) && !!cardEl("reproduce"), "next "+bar()?.dataset.next+"; chip "+norm(c?.innerText||"")];'
+  check P8 "with no levels passed, Finish is offered" 'return [bar()?.dataset.next==="finish" && !stepEl("finish").classList.contains("off") && !q("[data-testid=steps-finish]")?.disabled, "next "+bar()?.dataset.next];'
   clickStep finish; sleep 1
   shot P9-finished
   check P9 "Finish marks it finished" 'return [/Finished/.test(stepEl("finish")?.innerText||"") && bar()?.dataset.next==="finished", norm(stepEl("finish")?.innerText||"")];'

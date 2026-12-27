@@ -112,7 +112,7 @@ export function primaryNote(state: PrimaryState, anchor: boolean): string {
     case "suggested":
       return "Suggested by PaperPath: a landmark this path is built around. Mark it primary to read it in five passes.";
     case "primary":
-      return `${anchor ? "You accepted PaperPath's suggestion." : "You marked this primary."} Read it in five passes: claim, mechanism, challenge, implement, critique. Your answers stay with the paper, even if the path is rebuilt.`;
+      return `${anchor ? "You accepted PaperPath's suggestion." : "You marked this primary."} Read it in five passes: claim, mechanism, challenge, one core mechanism in code, critique. Your answers stay with the paper, even if the path is rebuilt.`;
     case "dismissed":
       return "You dismissed PaperPath's suggestion. It stays dismissed after rebuilds; “Clear my choice” brings it back.";
     default:

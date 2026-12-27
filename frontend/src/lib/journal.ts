@@ -12,6 +12,8 @@ export interface PaperBrief {
   id: number;
   title: string;
   year: number | null;
+  /** on an experiment's page (M16): why it's linked */
+  purpose?: Purpose | null;
 }
 export interface ExperimentBrief {
   id: string;
@@ -136,7 +138,14 @@ export interface NewExperiment {
   hypothesis: string;
   paper_ids: number[];
   item_ids?: string[];
+  /** M16: link this paper as the experiment's pass 4 paper, or toward its Reproduce goal (one of them) */
+  pass4_paper_id?: number | null;
+  reproduce_paper_id?: number | null;
+  /** pass 4's "Done when", written into main.py's docstring */
+  done_when?: string;
 }
+/** Why an experiment is linked to a paper (M16): its pass 4 code, toward Reproduce, or nothing. */
+export type Purpose = "pass4" | "reproduce";
 export type ExperimentPatch = Partial<Pick<Experiment, "title" | "hypothesis" | "status" | "command" | "timeout_s" | "runner_id">>;
 
 function qs(p: Record<string, string | number | null | undefined>): string {
@@ -168,6 +177,8 @@ export const journal = {
   update: (id: string, b: ExperimentPatch) => patch<{ ok: boolean }>(`/experiments/${enc(id)}`, b),
   remove: (id: string) => api<{ moved_to: string | null }>(`/experiments/${enc(id)}`, { method: "DELETE" }),
   link: (id: string, paperId: number, on: boolean) => post<{ ok: boolean }>(`/experiments/${enc(id)}/papers`, { paper_id: paperId, on }),
+  /** M16: Use for pass 4 / Count toward Reproduce, and undo (null) */
+  setPurpose: (id: string, paperId: number, purpose: Purpose | null) => put<{ ok: boolean }>(`/experiments/${enc(id)}/papers/${paperId}/purpose`, { purpose }),
   open: (id: string) => post<{ ok: boolean }>(`/experiments/${enc(id)}/open`),
   exportMd: (id: string, title: string) => download(`/experiments/${enc(id)}/export`, `${slug(title)}.md`),
   readFile: (id: string, path: string) => get<{ path: string; text: string }>(`/experiments/${enc(id)}/file${qs({ path })}`),

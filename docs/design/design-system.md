@@ -79,6 +79,7 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `Popover`, `anchorOf` | `ui/popover.tsx` | a floating panel anchored to a rect (selection, citation, button). Flips above when there's no room, Esc and outside click close it, focus returns. Focus goes to a `data-autofocus` child if present (a note editor), else the first control |
 | `Menu`, `MenuList`, `MenuItem` | `ui/menu.tsx` | a button that opens a list of actions; arrow keys move. `MenuItem soon="M2"` is disabled and names its milestone, so layouts stay stable as features land |
 | `Drawer` | `ui/drawer.tsx` | a right-side panel over the page (paper details, arXiv search). Full width on phones |
+| `Modal` | `ui/modal.tsx` | a centred question that needs an answer before going on (M16: "Replace your answers?", "Reopen pass 4?", unlinking a paper whose link has a purpose). Radix Dialog: focus trapped, Esc cancels, focus returns; `initialFocus` = the safe choice (Keep mine, Cancel, Keep linked). min(620px, 100% − 32px), footer buttons at the end |
 | `Dropzone` | `ui/dropzone.tsx` | drop PDFs anywhere on a page; shows a dashed outline only while files are dragged |
 | `TagSwatch` | `ui/bits.tsx` | a highlight tag's colour dot (+ name); `on` marks the current one |
 | `Kbd` | `ui/bits.tsx` | a keyboard key in shortcut hints |
@@ -93,7 +94,9 @@ Colors are CSS variables on `:root`, redefined for dark mode under `prefers-colo
 | `ScoreRows` | `path/bits.tsx` | a selection-score breakdown: label ×weight, bar, value; a weight the source can't supply shows `n/a` and says why in its tooltip |
 | `ConceptDrawer`, `useConceptCard` | `path/ConceptDrawer.tsx` | the concept card, mounted once in the shell; anything (path chips, concept map, Ask chips) opens it with `useConceptCard.open({id} \| {name})` |
 | `SpineGraph`, `CitationGraph`, `ConceptMap` | `routes/paths/graphs/` | the path views: our own SVG over pure layout helpers (`layout.ts`: dagre, a year axis that compresses empty years, a deterministic d3-force run). Nodes are `role=button`, Tab-focusable, Enter selects; the box scrolls sideways, the page never does |
-| `PaperSteps` | `path/PaperSteps.tsx` | a path paper's stepper Read → Quiz → Implement (`.psteps`): done steps get a check, the current one `aria-current="step"`, later-milestone steps disabled and named. In the reader header (path papers) and on the quiz page |
+| `PaperSteps` | `path/PaperSteps.tsx` | a path paper's stepper Read › Quiz (`.psteps`); for a primary paper `PrimarySteps` Passes n/5 › Quiz › Finish. Done steps get a check, the current one `aria-current="step"`. Inside a `.stepsrow` with `ReproduceChip` after it, never inside the › sequence. In the reader header, the wide passes header, the quiz page and Guided reproduction |
+| `ReproduceChip`, `ReproduceCard` | `path/Reproduce.tsx` | the optional Reproduce goal (M16): a dashed chip "Reproduce · optional" (solid accent "· active", good "✓ Reproduced", `.repchip[data-s]`) that opens the card; the card "Going further: Reproduce" (Set a goal; the goal's experiments with status and code pills; Guided reproduction k/K · Open; Start a reproduction experiment; Mark reproduced… with a one-line note; Remove goal; Reopen). In the reader's Then cards and under the wide view's rail (after the pass card at ≤760px) |
+| `ChooseMechanism`, `MechCard`, `ReplaceDialog`, `Pass4Code`, `CodePill`, `ReopenConfirm`, `codeGate` | `path/Pass4.tsx` | pass 4 (M16), in the accordion and the wide view. Choose a mechanism (`.choose`; `.soft` when the learner's answers came first): empty, running (three `.mech-skel` + Stop), 2–3 `.mech` cards (name, what, why, "↳ question" `.mech-chip`s that flash that answer, Smallest experiment · ~h, Done when, a `.page-chip` with the quote as its title or a dashed "no page", Use this), chosen (Change), failed (Try again), no model (disabled + Preferences link). Use this over different words opens `ReplaceDialog`; Replace toasts "Answers replaced · Undo". `Pass4Code`: experiments linked as pass 4's (`.exp-row`: title, status `Pill`, `CodePill`, Open, Not pass 4's), Start an experiment (the journal drawer, prefilled), the collapsed "Experiments on this paper (n)" with Use for pass 4 / Count toward Reproduce. `codeGate` disables Mark done with the reason until code ran (primary papers); a pass 4 done before M16 asks before Reopen |
 | `Ring`, `Heatmap`, `Sparkline`, `FlameMark` | `routes/today/Today.tsx` | Today's focus-points ring (`ringDash`), 26-week heatmap (`heatColumns`; `data-l` 0–4, `f` = freeze day, outlined), the goal-trend line (`sparkPath`) and the streak flame (grey at 0). Pure helpers in `lib/learn.ts`, unit-tested |
 | `Flashcard` | `routes/review/Review.tsx` | one review card: source line with an "open p.N" link, serif front (`.flash`), answer box → Check → the back (`.fb`), the agent's grade and suggestion, four `.rate` buttons with their intervals; the suggestion is outlined (`.sugg`) |
 | `Composer` | `ai/composer.tsx` | the message box for a conversation: Enter sends, Shift+Enter is a newline, grows to 160px; turns into Stop while an answer runs; disabled with the reason as placeholder. `header` sits above the box (`.composer-header`; the box is `aria-describedby` it: a pass review's "Replying about", `.composer-about`), `footer` under it. `prefill` `{text, nonce}` appends text on a new line to the draft (never replaces it), focuses, caret at the end; empty text only focuses |
@@ -146,7 +149,7 @@ Rules:
   draft (what you can do, plus its actions) → a `Segmented` view switch → a two-column layout: the graph
   box (stage bands, solid spine, dashed branches, legend) with "Why weren't these included?" below it,
   and a 340px sticky detail `Card` (stage · role label, status pill, serif title, meta, why / focus /
-  skip, `ScoreRows`, concept chips, implementability with Change, then Read / Quiz / Implement with
+  skip, `ScoreRows`, concept chips, implementability with Change, then Read / Quiz / Reproduce with
   later milestones disabled and named). Stacks to one column under 1100px.
 - **Collection** (Library): `Page` → a `Toolbar` (search grows, sort `select`, one primary `Menu` for
   "Add") → a `Segmented` status filter with counts → a list of `Card tight` rows. Each row: a `CardHeader`
@@ -181,8 +184,9 @@ Rules:
   rename and inline delete (Delete + Keep, one sentence on what goes), "Go to the passage", the turns,
   and a `Composer`.
 
-- **Implement** (`routes/impl/Implement.tsx`): a full-width shell under the paper header. Top bar: back
-  link, title, `PaperSteps` at Implement, level pills (`.lvl`: done green, assisted labelled, locked off).
+- **Guided reproduction** (`routes/reproduce/Reproduce.tsx`, `/paths/:p/papers/:n/reproduce`, M16; M5's
+  engine): a full-width shell under the paper header. Top bar: "← Reproduce goal" (the wide view's card),
+  "Guided reproduction · optional", title, `PaperSteps` at reproduce, level pills (`.lvl`: done green, assisted labelled, locked off).
   Below, a three-column grid (`.impl`, 300 / 1fr / 380): spec, checklist, the paper's passage and the
   environment line on the left; file tabs (`.ftabs`; tests locked with a padlock, earlier levels' files
   labelled) over `CodeEditor` with Autosave · Reset file in the middle; Tests / Console / TensorBoard /
@@ -381,7 +385,15 @@ Rules:
     skeleton). The solution never reaches the page until Show solution is confirmed, which halves the
     points; hints escalate conceptual → line → snippet, three at most.
   - Tests are visible and read-only; failing tests show their docstring and assertion, with Explain.
-  - A paper tagged theory (or untagged) disables Implement with the reason, never a dead button.
+  - A paper tagged theory (or untagged) disables Reproduce on the path page with the reason, never a dead button.
+- **Pass 4 and Reproduce (M16):**
+  - Pass 4 is one core mechanism in code. On a primary paper Mark done is disabled, with the reason as its
+    title and a one-line note, until a cell or the command ran in an experiment linked as pass 4's; finished
+    passes are never reopened by this.
+  - Nothing gets a purpose on its own: only Use for pass 4 / Count toward Reproduce / the drawer's prefill.
+  - Use this never overwrites the learner's words unasked; an answer still equal to a suggestion says "from
+    a suggestion · not scored until you make it yours", and the scorecard says the same.
+  - Reproduce is never one of the steps and never gates finishing; it's marked done by hand with a note.
   - Local folders and ports are shown to the user but never in committed screenshots.
 - **Runners and cost:**
   - Choosing a remote runner first lists what each run uploads (files, hidden tests, packages, the
@@ -419,6 +431,15 @@ Rules:
   - Files are downloaded with the token in a header (`download()` in `lib/api.ts`), never a bare link.
 
 ## 6. Change log
+- **2026-12-27 (M16)**: pass 4 is "Implement one core mechanism". New `Modal` (ui), `Pass4.tsx`
+  (`ChooseMechanism`, `MechCard`, `ReplaceDialog`, `Pass4Code`, `CodePill`, `ReopenConfirm`, `codeGate`) and
+  `Reproduce.tsx` (`ReproduceChip`, `ReproduceCard`, `showReproduceCard`); `AnswerBox` takes `filled` and
+  follows answers written elsewhere while nothing unsaved is typed; `StartExperimentDrawer`'s prefill takes
+  `purpose` and `doneWhen`. `PaperSteps`/`PrimarySteps` lose Implement (Passes › Quiz › Finish; Read › Quiz)
+  and sit in a `.stepsrow` with the chip; the reader's `ImplCard` became the `ReproduceCard`; the Implement
+  page became Guided reproduction at `/reproduce` (no redirect); the path page's Implement button is
+  Reproduce and its header counts "k reproduced". Styles under the M16 block (`.choose`, `.mech*`,
+  `.page-chip`, `.repchip`, `.stepsrow`, `.exp-row`, `.two-up`, `.text-box`, `details.more`).
 - **2026-12-26 (M15)**: learning speed. New `WeekBars`, `ExperimentChip`, `useFocusBeat` / `useFocusOn`
   (`shouldBeat` moved out of the reader's geometry), `LearningSpeedCard` + `TrendTable`, `PassTimeline`,
   `MilestoneStrip`, `PathExperiments`; `formatSpan` is the one span formatter; `nodeTone` moved to

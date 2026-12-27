@@ -5,11 +5,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { ArrowLeft, Download, ExternalLink, X } from "lucide-react";
-import { DimensionsEditor, PassActions, PassBody, showAnswerBox, StartFromPass4, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
+import { DimensionsEditor, PassActions, PassBody, showAnswerBox, useOpenPassThreadInReader, type OpenReview } from "../../components/path/Passes";
 import { ScoreBadge, scoreWords } from "../../components/path/Scorecard";
 import { BackBar } from "../../components/ui/bits";
 import { isPassLocked, shownPass } from "../../components/path/passOrder";
 import { PassDots, PrimaryControl } from "../../components/path/Primary";
+import { PrimarySteps } from "../../components/path/PaperSteps";
+import { ChooseMechanism, Pass4Code } from "../../components/path/Pass4";
+import { ReproduceCard, ReproduceChip, showReproduceCard } from "../../components/path/Reproduce";
 import { useToast } from "../../components/toast";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
@@ -110,6 +113,12 @@ export function PassesPage() {
                   </span>
                   {d.path && <> · dimensions of “{d.path.title}”</>}
                 </span>
+                {steps.data?.primary && (
+                  <span className="stepsrow">
+                    <PrimarySteps s={steps.data} at="read" />
+                    <ReproduceChip status={steps.data.reproduce.status} paperId={id} onClick={showReproduceCard} />
+                  </span>
+                )}
                 {d.time && (
                   <span className="text-[13px] tabular-nums text-muted" data-testid="paper-time">
                     {paperTimeLine(d.time)}
@@ -125,7 +134,13 @@ export function PassesPage() {
               </BackBar>
             )}
             <div className={cn("grid items-start gap-4 min-[761px]:grid-cols-[230px_minmax(0,1fr)]", thread && wide && "min-[1200px]:grid-cols-[230px_minmax(0,1fr)_minmax(300px,0.7fr)]")}>
-              <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
+              {/* the Reproduce card sits under the rail; narrow, after the pass card (the wrapper dissolves) */}
+              <div className="flex min-w-0 flex-col gap-3 max-[760px]:contents">
+                <PassRail data={d} shown={shown} inOrder={inOrder} onPick={pick} />
+                <div className="max-[760px]:order-last">
+                  <ReproduceCard paperId={id} title={d.title} pathId={d.path?.id ?? path ?? null} />
+                </div>
+              </div>
               <div className="flex min-w-0 flex-col gap-4">
                 {d.time && <PassTimeline time={d.time} />}
                 <PassCard key={shown} data={d} n={shown} dimsOnly={dimsOnly} onDiscuss={openReview} onShowReview={thread && reviewPass === shown ? showReview : undefined} />
@@ -226,10 +241,11 @@ function PassCard({ data, n, dimsOnly, onDiscuss, onShowReview }: { data: PaperP
       <span className="text-xs text-muted">{ps.hint}</span>
       {critique && <span className="text-xs text-muted">Select a line in an answer to send it to your question bank.</span>}
       {dimsOnly && <Callout>Pass 2 opens once pass 1 is done. You can set this path's dimensions now; the answers come with pass 2.</Callout>}
+      {ps.key === "p4" && !dimsOnly && <ChooseMechanism data={data} />}
       {ps.dimensions && data.path ? <DimensionsEditor data={data} answers={!dimsOnly} /> : <PassBody data={data} ps={ps} />}
+      {ps.key === "p4" && !dimsOnly && <Pass4Code data={data} />}
       {!dimsOnly && <div className="flex flex-wrap items-start justify-between gap-2">
         <PassActions data={data} n={n} discussLabel={critique ? "Discuss the critique" : undefined} onDiscuss={onDiscuss} onShowReview={onShowReview} />
-        {ps.key === "p4" && <StartFromPass4 data={data} />}
         {critique && (
           <Button size="sm" onClick={() => notes.mutate()} disabled={notes.isPending} data-testid="notes-export">
             <Download size={14} strokeWidth={1.6} /> Export Markdown

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from paperpath.api.deps import RT
+from paperpath.services import experiments as exps
+from paperpath.services import mechanisms as mech
 from paperpath.services import pass_scores as scores_svc
 from paperpath.services import passes as svc
+from paperpath.services import reproduce as repro
 from paperpath.services import research_items as items_svc
 from paperpath.services import speed
 
@@ -22,7 +26,18 @@ class _Err:
         return None
 
     def __exit__(self, t: Any, e: BaseException | None, tb: Any) -> None:
-        if isinstance(e, svc.PassError | items_svc.ItemError | scores_svc.ScoreError):
+        if isinstance(e, svc.PassError) and e.missing:  # a structured detail: what Mark done still needs
+            raise HTTPException(e.status, {"message": str(e), "missing": e.missing}) from None
+        if isinstance(e, mech.MechanismError) and e.current is not None:  # "Replace your answers?"
+            raise HTTPException(e.status, {"message": str(e), "current": e.current}) from None
+        if isinstance(
+            e,
+            svc.PassError
+            | items_svc.ItemError
+            | scores_svc.ScoreError
+            | mech.MechanismError
+            | repro.ReproduceError,
+        ):
             raise HTTPException(e.status, str(e)) from None
 
 
@@ -157,10 +172,28 @@ async def paper_passes(paper_id: int, rt: RT, path_id: str | None = None) -> dic
         await _queue_dims(rt, out["path"]["id"])  # first open of Passes on this path
         with rt.db.read() as c:
             out = svc.paper_passes(c, paper_id, out["path"]["id"])
+    pid = out["path"]["id"] if out["path"] else None
     with rt.db.read() as c:
-        out["scores"] = scores_svc.summaries(c, paper_id, out["path"]["id"] if out["path"] else None)
+        out["scores"] = scores_svc.summaries(c, paper_id, pid)
         out["time"] = speed.paper_time(c, paper_id)  # how long each pass took (M15)
+        out["pass4"] = _pass4(rt, c, paper_id, pid)
     out["grader"] = {"ok": scores_svc.grader_reason(rt) is None, "reason": scores_svc.grader_reason(rt)}
+    return out
+
+
+def _pass4(rt: Any, c: Any, paper_id: int, path_id: str | None) -> dict[str, Any]:
+    """Pass 4's suggestions, its experiments (linked as pass 4's, then this paper's with no purpose) and,
+    on a primary paper, whether code has run (M16 §16.3)."""
+    from paperpath.services import steps
+
+    home = Path(rt.settings.home)
+    out: dict[str, Any] = {
+        "suggestion": mech.latest_card(c, paper_id, path_id),
+        "experiments": exps.linked(c, home, paper_id, "pass4") + exps.linked(c, home, paper_id, None),
+        "model": {"ok": mech.model_reason(rt) is None, "reason": mech.model_reason(rt)},
+    }
+    if steps.is_primary(c, paper_id):
+        out["code"] = svc.code_evidence(c, home, paper_id)
     return out
 
 
@@ -223,10 +256,88 @@ class DoneIn(BaseModel):
 async def set_done(paper_id: int, pass_no: int, body: DoneIn, rt: RT) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
-            svc.set_done(c, paper_id, pass_no, body.done)
+            svc.set_done(c, Path(rt.settings.home), paper_id, pass_no, body.done)
             strip = svc.pass_strip(c, paper_id)
     rt.bus.publish("passes.changed", paper_id=paper_id)
     return {"strip": strip}
+
+
+# ---- pass 4's suggested mechanisms (M16) ----------------------------------------------------------------
+class SuggestIn(BaseModel):
+    again: bool = False
+    path_id: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/papers/{paper_id}/mechanisms")
+async def suggest(paper_id: int, body: SuggestIn, rt: RT) -> dict[str, Any]:
+    """Suggest mechanisms: reuse the running or matching suggestion, else start one (`again`: always)."""
+    if reason := mech.model_reason(rt):
+        raise HTTPException(409, reason)
+    with _Err():
+        return await mech.launch(rt, paper_id, body.path_id, again=body.again)
+
+
+@router.get("/mechanisms/{suggestion_id}")
+async def get_mechanisms(suggestion_id: str, rt: RT, path_id: str | None = None) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        return mech.card(c, suggestion_id, path_id)
+
+
+class ChooseIn(BaseModel):
+    n: int | None  # None: Keep mine (writes nothing)
+    replace: bool = False
+
+
+@router.post("/mechanisms/{suggestion_id}/choose")
+async def choose(suggestion_id: str, body: ChooseIn, rt: RT) -> dict[str, Any]:
+    """Use this: the server writes the mechanism and the plan (never the result). 409 {current} when that
+    would replace different text and `replace` isn't set."""
+    with _Err():
+        async with rt.db.write() as c:
+            written = mech.choose(c, suggestion_id, body.n, replace=body.replace)
+            paper_id = c.execute(
+                "SELECT paper_id FROM mechanism_suggestions WHERE id = ?", (suggestion_id,)
+            ).fetchone()[0]
+            strip = svc.pass_strip(c, paper_id)
+    rt.bus.publish("passes.changed", paper_id=paper_id)
+    return {"answers": written, "strip": strip}
+
+
+@router.post("/mechanisms/{suggestion_id}/stop")
+async def stop_mechanisms(suggestion_id: str, rt: RT) -> dict[str, Any]:
+    with _Err():
+        await mech.stop(rt, suggestion_id)
+    return {"ok": True}
+
+
+# ---- the Reproduce goal (M16) -----------------------------------------------------------------------------
+@router.get("/papers/{paper_id}/reproduce")
+async def get_reproduce(paper_id: int, rt: RT, path_id: str | None = None) -> dict[str, Any]:
+    with _Err(), rt.db.read() as c:
+        return repro.view(c, Path(rt.settings.home), paper_id, path_id)
+
+
+class ReproduceIn(BaseModel):
+    status: Literal["active", "done"]
+    note: str | None = Field(default=None, max_length=1000)
+
+
+@router.put("/papers/{paper_id}/reproduce")
+async def set_reproduce(paper_id: int, body: ReproduceIn, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            repro.set_status(c, paper_id, body.status, body.note)
+    rt.bus.publish("steps.changed", paper_id=paper_id)
+    return {"ok": True}
+
+
+@router.delete("/papers/{paper_id}/reproduce")
+async def delete_reproduce(paper_id: int, rt: RT) -> dict[str, Any]:
+    with _Err():
+        async with rt.db.write() as c:
+            repro.remove(c, paper_id)
+    rt.bus.publish("steps.changed", paper_id=paper_id)
+    return {"ok": True}
 
 
 @router.get("/papers/{paper_id}/notes.md")

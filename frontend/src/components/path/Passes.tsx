@@ -1,7 +1,7 @@
 /** The five passes of a primary paper (docs/phases/M7.md §7.2–7.3), shared by the reader's Passes tab and the
  * wide view: answer boxes that save themselves, selection → question bank, Discuss / Mark done, pass 2's
  * dimensions. One implementation; the two places differ only in layout. */
-import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { answerMutationKey, answerSavesLanded, bank, dimKey, passes, passOf, type Dimension, type ItemKind, type PaperPasses, type PassSpec } from "../../lib/passes";
@@ -13,8 +13,8 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Pill } from "../ui/pill";
 import { Popover, type Anchor } from "../ui/popover";
-import { StartExperimentDrawer } from "../journal/StartExperiment";
 import { firstOpenPass, isPassLocked } from "./passOrder";
+import { ChooseMechanism, codeGate, filledText, isFromSuggestion, Pass4Code, ReopenConfirm } from "./Pass4";
 
 const DOT_WORD = { done: "done", started: "started", open: "open" } as const;
 
@@ -42,6 +42,7 @@ export function AnswerBox({
   rows = 3,
   placeholder,
   hideLabel,
+  filled,
 }: {
   data: PaperPasses;
   k: string;
@@ -51,11 +52,20 @@ export function AnswerBox({
   help?: string;
   rows?: number;
   placeholder?: string;
+  /** M16: the text a mechanism suggestion filled in; while it's unedited the box says it isn't scored */
+  filled?: string;
 }) {
   const qc = useQueryClient();
   const saved = data.answers[k] ?? "";
   const [text, setText] = useState(saved);
   const last = useRef(saved);
+  // written elsewhere (Use this, its Undo) while nothing unsaved is typed here: show it
+  useEffect(() => {
+    if (saved !== last.current && text === last.current) {
+      last.current = saved;
+      setText(saved);
+    }
+  }, [saved]);
   const save = useMutation({
     mutationKey: answerMutationKey(data.paper_id),
     mutationFn: (v: string) => passes.answer(data.paper_id, k, v, data.path?.id),
@@ -107,6 +117,11 @@ export function AnswerBox({
           setSel({ text: s, anchor: { left: e.clientX - 80, right: e.clientX + 80, top: r.top, bottom: r.top } });
         }}
       />
+      {isFromSuggestion(text, filled) && (
+        <span className="from-sugg" data-testid="from-suggestion">
+          ● from a suggestion · not scored until you make it yours
+        </span>
+      )}
       {save.isPending && <span className="text-[11.5px] text-muted">Saving…</span>}
       <ErrorText error={save.error} />
       {sel && <ToBank data={data} k={k} text={sel.text} anchor={sel.anchor} onClose={() => setSel(null)} />}
@@ -204,6 +219,8 @@ export function PassActions({
 }) {
   const discuss = useDiscuss(data, onDiscuss);
   const done = useDone(data);
+  const gate = codeGate(data, n); // pass 4 on a primary paper: Mark done needs code run (M16)
+  const [confirmReopen, setConfirmReopen] = useState(false);
   const again = useScoreAgain(data.paper_id, n, data.path?.id ?? null);
   const toast = useToast((s) => s.show);
   const isDone = data.done.includes(n);
@@ -233,11 +250,19 @@ export function PassActions({
             Score again
           </Button>
         )}
-        <Button size="sm" variant="ghost" onClick={() => done.mutate({ n, done: !isDone })} disabled={done.isPending} data-testid={`done-${n}`}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => (isDone && gate.confirmReopen ? setConfirmReopen(true) : done.mutate({ n, done: !isDone }))}
+          disabled={done.isPending || gate.locked}
+          title={gate.reason ?? undefined}
+          data-testid={`done-${n}`}
+        >
           {isDone ? "Reopen" : "Mark done"}
         </Button>
       </div>
       <ErrorText error={discuss.error ?? done.error ?? again.error} />
+      <ReopenConfirm open={confirmReopen} onCancel={() => setConfirmReopen(false)} onReopen={() => (setConfirmReopen(false), done.mutate({ n, done: false }))} />
     </div>
   );
 }
@@ -324,6 +349,7 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
             </summary>
             <div className="pass-in">
               <span className="text-xs text-muted">{ps.hint}</span>
+              {ps.key === "p4" && <ChooseMechanism data={data} />}
               <PassBody data={data} ps={ps} />
               {ps.dimensions && (
                 <Button size="sm" variant="ghost" className="self-start" onClick={() => onWide(n)}>
@@ -335,7 +361,7 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
                   Write the critique in the wide view →
                 </Button>
               )}
-              {ps.key === "p4" && <StartFromPass4 data={data} />}
+              {ps.key === "p4" && <Pass4Code data={data} />}
               <PassActions data={data} n={n} />
             </div>
           </details>
@@ -348,41 +374,13 @@ export function PassAccordion({ data, onWide, inOrder = false }: { data: PaperPa
 /** Edit answer requests already shown (a remount of the accordion doesn't flash the box again). */
 const handledFocus = new Set<number>();
 
-/** Pass 4's "Start an experiment": the journal's own Start drawer (M9a), prefilled from the pass 4 answers
- * (title from the mechanism, hypothesis from the smallest experiment) with this paper attached. */
-export function StartFromPass4({ data }: { data: PaperPasses }) {
-  const [open, setOpen] = useState(false);
-  // an answer still saving would be missing from the prefill (the drawer reads it once): wait for it
-  const saving = useIsMutating({ mutationKey: answerMutationKey(data.paper_id) }) > 0;
-  const mech = (data.answers["p4.mechanism"] ?? "").trim();
-  const plan = (data.answers["p4.plan"] ?? "").trim();
-  const firstLine = (t: string) => t.split(/\n/)[0].replace(/\s+/g, " ").slice(0, 120).replace(/[.?!…]$/, "");
-  return (
-    <>
-      <Button size="sm" variant="ghost" className="self-start" onClick={() => setOpen(true)} disabled={saving} title={saving ? "Saving your answers…" : undefined} data-testid="pass4-experiment">
-        Start an experiment
-      </Button>
-      <StartExperimentDrawer
-        open={open}
-        onClose={() => setOpen(false)}
-        prefill={{
-          title: (mech ? `Implement: ${firstLine(mech)}` : `Implement one mechanism of ${firstLine(data.title)}`).slice(0, 200),
-          hypothesis: (plan || mech).slice(0, 4000),
-          papers: [{ id: data.paper_id, title: data.title, year: null }],
-          from: "Pass 4",
-        }}
-      />
-    </>
-  );
-}
-
 /** A pass's questions (pass 2: the path's dimensions). */
 export function PassBody({ data, ps }: { data: PaperPasses; ps: PassSpec }) {
   if (ps.dimensions) return <DimensionAnswers data={data} />;
   return (
     <>
       {(ps.questions ?? []).map((q) => (
-        <AnswerBox key={q.key} data={data} k={`${ps.key}.${q.key}`} label={q.text} rows={ps.key === "p5" ? 3 : 2} />
+        <AnswerBox key={q.key} data={data} k={`${ps.key}.${q.key}`} label={q.text} rows={ps.key === "p5" || ps.key === "p4" ? 3 : 2} filled={filledText(data, `${ps.key}.${q.key}`)} />
       ))}
     </>
   );

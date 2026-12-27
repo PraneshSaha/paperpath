@@ -66,6 +66,8 @@ async def open_level(node_id: str, level: int, rt: RT) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
             lid, jid = svc.open_level(c, _home(rt), node_id, level)
+            paper_id = svc.node_info(c, node_id)["paper_id"]
+    rt.bus.publish("steps.changed", paper_id=paper_id)  # the Reproduce goal is active now (M16)
     if jid:
         rt.bus.publish("job.status", job_id=jid, status="queued", kind="impl_author")
         rt.bus.publish("impl.changed", level_id=lid, status="authoring")

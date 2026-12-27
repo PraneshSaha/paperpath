@@ -1,7 +1,7 @@
-"""Primary papers follow the steps: passes → quiz → implementation → finish (docs/phases/M10a.md).
+"""Primary papers follow the steps: passes → quiz → finish (docs/phases/M10a.md, M16 §16.1.1).
 
-`steps()` is the one place the rule lives; every gate (passes, quiz, implementation, finishing) and the
-reader's step bar call it. A paper is gated only on paths where it is marked primary (`path_primary`), that
+`steps()` is the one place the rule lives; every gate (passes, quiz, finishing) and the reader's step bar
+call it. Reproduce (M16 §16.1.6) is carried beside the steps for display and never gates. A paper is gated only on paths where it is marked primary (`path_primary`), that
 are active and not archived, and that still have a node for it (a rebuilt path has none: not gating).
 """
 
@@ -45,13 +45,14 @@ def _primary_nodes(c: sqlite3.Connection, paper_id: int) -> list[dict[str, Any]]
     for path_id, title, node_id in rows:
         if node_id is None:
             continue
-        st, impl_kind = c.execute(
-            "SELECT status, implementability FROM path_nodes WHERE id = ?", (node_id,)
-        ).fetchone()
-        out.append(
-            {"path_id": path_id, "title": title, "node_id": node_id, "node_status": st, "impl": impl_kind}
-        )
+        (st,) = c.execute("SELECT status FROM path_nodes WHERE id = ?", (node_id,)).fetchone()
+        out.append({"path_id": path_id, "title": title, "node_id": node_id, "node_status": st})
     return out
+
+
+def is_primary(c: sqlite3.Connection, paper_id: int) -> bool:
+    """Whether the steps gate this paper (primary on an active path that still has its node)."""
+    return bool(_primary_nodes(c, paper_id))
 
 
 def _passes(c: sqlite3.Connection, paper_id: int) -> dict[str, Any]:
@@ -90,24 +91,11 @@ def _quiz(c: sqlite3.Connection, paper_id: int, n: dict[str, Any], passes_done: 
     return out
 
 
-def _impl(c: sqlite3.Connection, n: dict[str, Any]) -> dict[str, Any]:
-    from paperpath.services.impl import levels_for
-
-    levels = levels_for(n["impl"])
-    passed = [
-        r[0]
-        for r in c.execute(
-            "SELECT l.level FROM impl_levels l JOIN impl_exercises x ON x.id = l.exercise_id "
-            "WHERE x.path_node_id = ? AND l.passed_at IS NOT NULL ORDER BY l.level",
-            (n["node_id"],),
-        )
-        if r[0] in levels
-    ]
-    return {"levels": levels, "passed": passed, "required": bool(levels), "kind": n["impl"] or "none"}
-
-
 def steps(c: sqlite3.Connection, paper_id: int, path_id: str | None = None) -> dict[str, Any]:
-    """Where this paper is in its steps. `path_id` puts that path first (the one the reader was opened for)."""
+    """Where this paper is in its steps. `path_id` puts that path first (the one the reader was opened for).
+    `reproduce` is the optional goal's summary (display only: never in `missing`, never `next`)."""
+    from paperpath.services import reproduce
+
     nodes = _primary_nodes(c, paper_id)
     if path_id:
         nodes.sort(key=lambda n: n["path_id"] != path_id)
@@ -119,16 +107,14 @@ def steps(c: sqlite3.Connection, paper_id: int, path_id: str | None = None) -> d
         missing += [f"pass {i}" for i in PASSES if ps["strip"][i - 1] != "done"]
     for n in nodes:
         qz = _quiz(c, paper_id, n, passes_done)
-        im = _impl(c, n)
         many = len(nodes) > 1
         on = f" on “{n['title']}”" if many else ""
         if qz["status"] != "passed":
             missing.append(
                 f"the quiz{on}" + (" (earlier papers on the path first)" if qz["status"] == "waiting" else "")
             )
-        missing += [f"implementation level {lv}{on}" for lv in im["levels"] if lv not in im["passed"]]
         paths.append({"path_id": n["path_id"], "title": n["title"], "node_id": n["node_id"],
-                      "node_status": n["node_status"], "quiz": qz, "impl": im})  # fmt: skip
+                      "node_status": n["node_status"], "quiz": qz})  # fmt: skip
     rp = c.execute(
         "SELECT finished_at, reopened_at, reopen_seen_at FROM reading_progress WHERE paper_id = ?",
         (paper_id,),
@@ -144,8 +130,6 @@ def steps(c: sqlite3.Connection, paper_id: int, path_id: str | None = None) -> d
         nxt = "passes"
     elif any(p["quiz"]["status"] != "passed" for p in paths):
         nxt = "quiz"
-    elif any(len(p["impl"]["passed"]) < len(p["impl"]["levels"]) for p in paths):
-        nxt = "impl"
     else:
         nxt = "finish"
     return {
@@ -158,6 +142,7 @@ def steps(c: sqlite3.Connection, paper_id: int, path_id: str | None = None) -> d
         "can_finish": can_finish,
         "missing": missing,
         "reopened": bool(rp and rp[1] and not rp[2] and not finished),
+        "reproduce": reproduce.summary(c, paper_id, path_id),
     }
 
 
@@ -198,26 +183,11 @@ def require_quiz_open(c: sqlite3.Connection, node_id: str) -> None:
         raise StepsError(why)
 
 
-def require_impl_open(c: sqlite3.Connection, node_id: str) -> None:
-    """A primary paper's implementation opens once its quiz is passed (70%+)."""
-    g = _gating_node(c, node_id)
-    if g is None:
-        return
-    if g[1]["steps"]["passes"]["next"] is not None:
-        raise StepsError("Implementation opens after the five passes and the quiz: this is a primary paper.")
-    if g[1]["path"]["quiz"]["status"] != "passed":
-        raise StepsError(
-            "Implementation opens once you pass the quiz (70% or more): this is a primary paper."
-        )
-
-
 def require_finish(c: sqlite3.Connection, paper_id: int) -> bool:
     """Raise with what's missing when a primary paper can't be finished yet. True when it is primary."""
     s = steps(c, paper_id)
     if s["primary"] and not s["can_finish"]:
-        raise StepsError(
-            "A primary paper is finished after its passes, quiz and implementation.", missing=s["missing"]
-        )
+        raise StepsError("A primary paper is finished after its passes and quiz.", missing=s["missing"])
     return bool(s["primary"])
 
 

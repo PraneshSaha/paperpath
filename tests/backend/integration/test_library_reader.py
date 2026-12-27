@@ -465,7 +465,7 @@ def test_library_settings_roundtrip(lib_client):
     }
 
 
-def test_a_primary_paper_finishes_only_through_its_steps(lib_client, pdfs, settings):
+def test_a_primary_paper_finishes_only_through_its_steps(lib_client, pdfs, settings, pass4_code):
     """M10a: reading to the end doesn't finish a primary paper; Mark finished says what's left; the quiz
     hides its questions until the passes are done; the steps route reports it all."""
     from paperpath.db.connect import open_connection
@@ -511,7 +511,15 @@ def test_a_primary_paper_finishes_only_through_its_steps(lib_client, pdfs, setti
     )
     r = lib_client.put(f"/api/papers/{pid}/passes/2/done", json={"done": True})
     assert r.status_code == 409 and "pass 1" in r.json()["detail"]
-    for n in range(1, 6):
+    for n in range(1, 4):
+        assert lib_client.put(f"/api/papers/{pid}/passes/{n}/done", json={"done": True}).status_code == 200
+    r = lib_client.put(f"/api/papers/{pid}/passes/4/done", json={"done": True})
+    assert r.status_code == 409 and r.json()["detail"]["missing"] == ["code"], "pass 4 needs code (M16)"
+    conn = open_connection(settings.db_path)
+    with conn:
+        pass4_code(conn, pid)
+    conn.close()
+    for n in (4, 5):
         assert lib_client.put(f"/api/papers/{pid}/passes/{n}/done", json={"done": True}).status_code == 200
     q = lib_client.get("/api/quiz/qz").json()
     assert not q["locked"] and len(q["questions"]) == 1

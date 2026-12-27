@@ -240,7 +240,7 @@ function PassesTab({ paperId, pathId, page0, onJumpPage, answerEdit }: { paperId
             <Callout>
               <div className="flex flex-col items-start gap-2">
                 <span>
-                  {d.path?.state === "suggested" ? "PaperPath suggests this paper as primary on this path. " : ""}Primary papers are read in five passes: claim, mechanism, challenge, implement, critique. You can answer here anyway.
+                  {d.path?.state === "suggested" ? "PaperPath suggests this paper as primary on this path. " : ""}Primary papers are read in five passes: claim, mechanism, challenge, one core mechanism in code, critique. You can answer here anyway.
                 </span>
                 {d.path && <PrimaryControl pathId={d.path.id} paperId={paperId} state={d.path.state} />}
               </div>
@@ -253,7 +253,7 @@ function PassesTab({ paperId, pathId, page0, onJumpPage, answerEdit }: { paperId
           <Button onClick={() => wide()} className="justify-center">
             Open the wide view
           </Button>
-          {s && <StepCards s={s} page0={page0} />}
+          {s && <StepCards s={s} page0={page0} title={d.title} />}
         </div>
       )}
     </QueryState>

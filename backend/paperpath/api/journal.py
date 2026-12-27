@@ -45,6 +45,10 @@ class NewExperiment(BaseModel):
     hypothesis: str = Field(default="", max_length=4000)
     paper_ids: list[int] = Field(default_factory=list, max_length=20)
     item_ids: list[str] = Field(default_factory=list, max_length=svc.MAX_ITEMS)
+    # M16: link this paper as the experiment's pass 4 or Reproduce paper (at most one of them)
+    pass4_paper_id: int | None = None
+    reproduce_paper_id: int | None = None
+    done_when: str = Field(default="", max_length=1000)  # pass 4's "Done when", into main.py's docstring
 
 
 class ItemsIn(BaseModel):
@@ -68,14 +72,32 @@ async def prefill(
 
 @router.post("/experiments")
 async def create(body: NewExperiment, rt: RT) -> dict[str, Any]:
+    if body.pass4_paper_id is not None and body.reproduce_paper_id is not None:
+        raise HTTPException(422, "An experiment is linked for pass 4 or for Reproduce, not both.")
+    purpose = (
+        ("pass4", body.pass4_paper_id)
+        if body.pass4_paper_id is not None
+        else ("reproduce", body.reproduce_paper_id)
+        if body.reproduce_paper_id is not None
+        else None
+    )
     with _Err():
         async with rt.db.write() as c:
             eid = svc.create(c, _home(rt), title=body.title, hypothesis=body.hypothesis, paper_ids=body.paper_ids,
-                             item_ids=body.item_ids)  # fmt: skip
+                             item_ids=body.item_ids, purpose=purpose, done_when=body.done_when)  # fmt: skip
     _changed(rt, eid)
     if body.item_ids:
         rt.bus.publish("passes.changed")  # their stage is now testing
+    if purpose is not None:
+        _papers_changed(rt, [purpose[1]])
     return {"id": eid}
+
+
+def _papers_changed(rt: Any, paper_ids: list[int]) -> None:
+    """Pass 4's code state and Reproduce follow an experiment's links (M16)."""
+    for pid in paper_ids:
+        rt.bus.publish("passes.changed", paper_id=pid)
+        rt.bus.publish("steps.changed", paper_id=pid)
 
 
 @router.put("/experiments/{eid}/items")
@@ -163,8 +185,10 @@ async def set_machine(eid: str, body: MachineIn, rt: RT) -> dict[str, Any]:
 async def remove(eid: str, rt: RT) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
+            papers = list(svc.purposes(c, eid))
             moved = svc.remove(c, _home(rt), eid)
     _changed(rt, eid)
+    _papers_changed(rt, papers)  # a deleted experiment no longer counts for pass 4 or Reproduce
     return {"moved_to": moved}
 
 
@@ -179,6 +203,23 @@ async def link(eid: str, body: PaperLink, rt: RT) -> dict[str, Any]:
         async with rt.db.write() as c:
             svc.link_paper(c, eid, body.paper_id, body.on)
     _changed(rt, eid)
+    if not body.on:
+        _papers_changed(rt, [body.paper_id])  # its purpose went with the link
+    return {"ok": True}
+
+
+class PurposeIn(BaseModel):
+    purpose: Literal["pass4", "reproduce"] | None
+
+
+@router.put("/experiments/{eid}/papers/{paper_id}/purpose")
+async def set_purpose(eid: str, paper_id: int, body: PurposeIn, rt: RT) -> dict[str, Any]:
+    """Use for pass 4 / Count toward Reproduce, and undo (M16 §16.1.5): only the learner sets a purpose."""
+    with _Err():
+        async with rt.db.write() as c:
+            svc.set_purpose(c, eid, paper_id, body.purpose)
+    _changed(rt, eid)
+    _papers_changed(rt, [paper_id])
     return {"ok": True}
 
 

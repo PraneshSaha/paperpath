@@ -27,11 +27,13 @@ passes:
       - {key: change, text: "What would happen if you changed the representation, the output space or the horizon?", kind: paper}
       - {key: surprise, text: "Which result surprised you?", kind: judgement}
   - key: p4
-    title: Implement one mechanism
-    hint: Don't reproduce the whole model. Extract one idea and implement it; understand every tensor and loss term.
+    title: Implement one core mechanism
+    hint: "Pick the one idea the paper stands on and show it working in code with the smallest experiment you can: toy data, one notebook, a few hours. Reproducing the whole paper is the separate Reproduce goal."
+    # needs_code (M16 §16.1.5): on a primary paper, Mark done needs code run in an experiment linked as pass 4's
+    needs_code: true
     questions:
       - {key: mechanism, text: "Which mechanism will you implement, and why that one?", kind: judgement}
-      - {key: plan, text: "What is the smallest experiment that shows it working?", kind: judgement}
+      - {key: plan, text: "What is the smallest experiment that shows it working, and how will you know it worked?", kind: judgement}
       - {key: result, text: "What did you find?", kind: own}
   - key: p5
     title: One-page critique

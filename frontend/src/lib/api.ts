@@ -55,6 +55,8 @@ function messageFrom(status: number, body: unknown): string {
   if (body && typeof body === "object") {
     const b = body as Record<string, unknown>;
     if (typeof b.detail === "string") return b.detail;
+    // a structured detail (M16): {message, missing?, current?}
+    if (b.detail && typeof b.detail === "object" && typeof (b.detail as { message?: unknown }).message === "string") return (b.detail as { message: string }).message;
     if (Array.isArray(b.detail)) {
       return b.detail
         .map((d) => (d && typeof d === "object" && "msg" in d ? String((d as { msg: unknown }).msg) : String(d)))

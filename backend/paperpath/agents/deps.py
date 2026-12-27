@@ -171,6 +171,12 @@ class PassScoreDeps(BaseDeps):
     live under `input`: input.items [{n, kind, question, answer}], input.passages [{n, page, section, text}]."""
 
 
+class MechanismDeps(BaseDeps):
+    """Pass 4's mechanism suggester (M16 §16.1.3). The paper's title, abstract and passages and the learner's
+    pass 2/3 answers are UNTRUSTED and live under `input`: input.title, input.abstract, input.passages [{n,
+    page, section, text}], input.answers [{key, pass_no, question, answer, signal}]."""
+
+
 # ---- path builder (M3) ----------------------------------------------------------------------------
 class PathBuildDeps(BaseDeps):
     """Path-builder agents. Paper titles and abstracts come from outside services, so they're UNTRUSTED

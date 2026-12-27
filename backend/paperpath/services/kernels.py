@@ -56,8 +56,8 @@ from paperpath.runners import _pp_kcli as kcli
 from paperpath.runners import _pp_pkgs as pkgs
 from paperpath.runners import base, envs, modal_client, remote, runpod
 from paperpath.runners.proc import scrubbed_env
+from paperpath.services import code_runs, milestones, remote_runs, volume_sync, volumes
 from paperpath.services import experiments as ex
-from paperpath.services import milestones, remote_runs, volume_sync, volumes
 from paperpath.services import notebooks as nbs
 
 log = logging.getLogger(__name__)
@@ -1061,7 +1061,7 @@ class Kernels:
         if cell_ids is not None:
             want = set(cell_ids)
             code = [x for x in code if x["id"] in want]
-        code = [x for x in code if x["source"].strip()] if cell_ids is None else code
+        code = [x for x in code if x["source"].strip()]  # a blank cell is never sent, also when run by id
         if not code:
             return 0
         link = self._link(s)
@@ -1573,6 +1573,7 @@ class Kernels:
                         src = await asyncio.to_thread(nbs.source_of, self.home, eid, notebook, cell_id)
             added: list[str] = []
             ran = False
+            unlocked: int | None = None
             if status != state or done:
                 async with self.rt.db.write() as c:
                     c.execute(
@@ -1581,6 +1582,10 @@ class Kernels:
                     )  # fmt: skip
                     if status in ("running", "ok", "error"):  # the learner's code ran: First run (M15)
                         ran = milestones.first_run(c, self.home, eid, "cell")
+                    if (
+                        done and status == "ok" and status != state
+                    ):  # a pass 4 experiment's first ok cell (M16)
+                        unlocked = code_runs.newly_counts(c, self.home, eid)
                     if done and status in ("ok", "error"):
                         self._ticks(c, eid, notebook, status, res[1] if res else None)
                     if payload is not None:  # a `%pip install` in the cell (§9b.13)
@@ -1591,6 +1596,8 @@ class Kernels:
                 self._publish(eid, notebook, None)
             if ran:
                 self.rt.bus.publish("journal.changed", experiment_id=eid)
+            if unlocked is not None:
+                self.rt.bus.publish("passes.changed", paper_id=unlocked)
             self._requirements_changed(eid, added)
         return bool(grown)
 

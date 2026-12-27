@@ -1,6 +1,7 @@
 /**
- * Implement: the third step of a paper on a path (PLAN §8, docs/phases/M5.md). Spec · editor · Tests /
- * Console / TensorBoard / Hints. Levels are written on demand and validated before you see them.
+ * Guided reproduction: the Reproduce goal's guided path (docs/phases/M16.md §16.1.7, M5's engine). Optional,
+ * never a step. Spec · editor · Tests / Console / TensorBoard / Hints. Levels are written on demand and
+ * validated before you see them.
  */
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -41,17 +42,17 @@ const CodeEditor = lazy(() => import("../../components/impl/CodeEditor"));
 
 type SideTab = "tests" | "console" | "tb" | "hints";
 
-export function ImplementPage() {
-  const { pathId, nodeId } = useParams({ from: "/paths/$pathId/papers/$nodeId/implement" });
-  const search = useSearch({ from: "/paths/$pathId/papers/$nodeId/implement" });
+export function ReproducePage() {
+  const { pathId, nodeId } = useParams({ from: "/paths/$pathId/papers/$nodeId/reproduce" });
+  const search = useSearch({ from: "/paths/$pathId/papers/$nodeId/reproduce" });
   const navigate = useNavigate();
   const q = useImplNode(nodeId);
   const node = q.data;
   const current = node ? (node.levels.find((l) => l.level === search.level) ?? node.levels.find((l) => l.applies)) : undefined;
-  const setLevel = (level: number) => void navigate({ to: "/paths/$pathId/papers/$nodeId/implement", params: { pathId, nodeId }, search: { level }, replace: true });
+  const setLevel = (level: number) => void navigate({ to: "/paths/$pathId/papers/$nodeId/reproduce", params: { pathId, nodeId }, search: { level }, replace: true });
 
   return (
-    <div className="impl-shell" data-testid="implement-page">
+    <div className="impl-shell" data-testid="reproduce-page">
       <QueryState pending={q.isPending} error={q.error}>
         {node && (
           <>
@@ -80,9 +81,12 @@ export function ImplementPage() {
 function Header({ node, pathId, level, onLevel }: { node: ImplNode; pathId: string; level: number; onLevel: (n: number) => void }) {
   return (
     <div className="ibar">
-      <Link to="/paths/$pathId" params={{ pathId }} className="crumb text-xs" title="Back to the path">
-        ← {node.path_title}
+      <Link to="/read/$paperId/passes" params={{ paperId: String(node.paper_id) }} search={{ path: pathId }} hash="reproduce" className="crumb text-xs" title="Back to this paper's Reproduce goal" data-testid="back-to-goal">
+        ← Reproduce goal
       </Link>
+      <span className="text-xs font-semibold text-muted" data-testid="guided-label">
+        Guided reproduction · optional
+      </span>
       <b className="ibar-title" title={node.title}>
         {node.title}
       </b>
@@ -90,7 +94,7 @@ function Header({ node, pathId, level, onLevel }: { node: ImplNode; pathId: stri
         pathId={pathId}
         nodeId={node.node_id}
         paperId={node.paper_id}
-        at="impl"
+        at="reproduce"
         quizDone={["done", "needs_review"].includes(node.node_status)}
         readDone={!["locked", "available"].includes(node.node_status)}
       />

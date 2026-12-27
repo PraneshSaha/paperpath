@@ -482,6 +482,32 @@ class PassTime(SQLModel, table=True):
     pass_no: int | None = Field(primary_key=True, default=None)
     partial: int
 
+
+class MechanismSuggestions(SQLModel, table=True):
+    __tablename__ = "mechanism_suggestions"
+    id: str = Field(primary_key=True)
+    paper_id: int
+    paper_file_id: int | None = Field(default=None)
+    status: str
+    inputs_hash: str
+    result_json: str | None = Field(default=None)
+    chosen_n: int | None = Field(default=None)
+    chosen_at: str | None = Field(default=None)
+    filled_json: str | None = Field(default=None)
+    error: str | None = Field(default=None)
+    agent_run_id: str | None = Field(default=None)
+    created_at: str
+    finished_at: str | None = Field(default=None)
+
+
+class ReproduceGoals(SQLModel, table=True):
+    __tablename__ = "reproduce_goals"
+    paper_id: int | None = Field(primary_key=True, default=None)
+    status: str
+    note: str | None = Field(default=None)
+    started_at: str
+    done_at: str | None = Field(default=None)
+
 # --- 05_quiz_review ----------------------------------------------------------------------------
 
 
@@ -800,6 +826,7 @@ class ExperimentPapers(SQLModel, table=True):
     __tablename__ = "experiment_papers"
     experiment_id: str = Field(primary_key=True)
     paper_id: int | None = Field(primary_key=True, default=None)
+    purpose: str | None = Field(default=None)
 
 
 class ExperimentItems(SQLModel, table=True):

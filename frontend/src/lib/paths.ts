@@ -56,6 +56,8 @@ export interface PathNode {
   primary: PrimaryState;
   /** The five pass dots, for primary papers only. */
   passes: PassDot[] | null;
+  /** M16: the paper's optional Reproduce goal, if set */
+  reproduce: { status: "active" | "done" } | null;
   /** M8: a quiz taken on another path (or before a rebuild), not retaken here: "Passed on X (78%)". */
   carried: string | null;
 }

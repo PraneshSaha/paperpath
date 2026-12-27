@@ -61,3 +61,41 @@ def app_client(settings):
     asgi = create_guarded_app(settings, token="tok")
     with TestClient(asgi, base_url="http://127.0.0.1:7878", headers={"x-paperpath-token": "tok"}) as client:
         yield client
+
+
+# ---- M16: pass 4 needs code on a primary paper --------------------------------------------------
+def add_pass4_code(c, paper_id: int, *, state: str = "ok", eid: str | None = None) -> str:
+    """Link a pass 4 experiment to the paper with one notebook cell that finished `state` (ok unlocks pass 4's
+    Mark done). The one way every test that marks pass 4 done on a primary paper sets this up."""
+    import uuid
+
+    now = "2026-12-26T10:00:00+00:00"
+    eid = eid or f"exp-{uuid.uuid4().hex[:12]}"
+    if c.execute("SELECT 1 FROM experiments WHERE id = ?", (eid,)).fetchone() is None:
+        c.execute(
+            "INSERT INTO experiments(id, title, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (eid, "Pass 4: one mechanism", "running", now, now),
+        )
+    c.execute(
+        "INSERT INTO experiment_papers(experiment_id, paper_id, purpose) VALUES (?,?,'pass4') "
+        "ON CONFLICT(experiment_id, paper_id) DO UPDATE SET purpose = 'pass4'",
+        (eid, paper_id),
+    )
+    sid = f"nbs-{uuid.uuid4().hex[:12]}"
+    c.execute(
+        "INSERT INTO notebook_sessions(id, experiment_id, notebook, runner_id, kind, status, env_hash, "
+        "idle_timeout_s, started_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (sid, eid, "main.ipynb", "local", "local", "ended", "h", 60, now),
+    )
+    c.execute(
+        "INSERT INTO notebook_requests(session_id, gen, seq, batch, cell_id, state, created_at, finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (sid, 0, 0, "one-0", "c1", state, now, now),
+    )
+    return eid
+
+
+@pytest.fixture()
+def pass4_code():
+    """`pass4_code(c, paper_id)`: see add_pass4_code."""
+    return add_pass4_code

@@ -4,6 +4,7 @@ import { ArrowLeft, BoxSelect, CheckCircle2, ChevronDown, ChevronUp, Download, L
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Dots, PaperSteps, PrimarySteps, type StepId } from "../../components/path/PaperSteps";
+import { ReproduceChip } from "../../components/path/Reproduce";
 import { BeforeFinish } from "./steps";
 import { nextWords, useSteps } from "../../lib/steps";
 import { useToast } from "../../components/toast";
@@ -529,7 +530,7 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // ---- a primary paper's steps (M10a): passes → quiz → implementation → finish ----
+  // ---- a primary paper's steps (M10a, M16): passes → quiz → finish; Reproduce beside them ----
   const stepsQ = useSteps(paperId, node?.path_id);
   const st = stepsQ.data;
   const primary = Boolean(st?.primary);
@@ -616,7 +617,10 @@ function Viewer({ boot, fileId }: { boot: ReaderBoot; fileId: number }) {
           {boot.paper.title}
         </h1>
         {st?.primary ? (
-          <PrimarySteps s={st} at="read" onStep={onStep} />
+          <span className="stepsrow">
+            <PrimarySteps s={st} at="read" onStep={onStep} />
+            <ReproduceChip status={st.reproduce.status} paperId={paperId} onClick={() => showCard("reproduce")} />
+          </span>
         ) : (
           <>
             {node && <QuizButton node={node} />}

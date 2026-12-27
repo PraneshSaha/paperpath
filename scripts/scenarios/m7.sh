@@ -182,11 +182,13 @@ W)  # the wide view (§7.8): a rail of the five passes, one at a time, the same 
   js 'const t=q("[data-testid=wide-p3] [data-answer=\"p3.assumptions\"]"); setVal(t,"Assumes proposals cover every object."); t.blur(); return "ok";' >/dev/null; sleep 2
   click '[data-testid=done-3]'; sleep 1.5
   js 'q("[data-testid=rail-4]").click(); return "ok";' >/dev/null; sleep 1
-  check W6 "pass 4 has Start an experiment, which opens the journal's Start drawer with this paper attached" '
+  check W6 "pass 4 has Start an experiment, which opens the journal's Start drawer with this paper attached as pass 4's" '
     await waitFor(()=>q("[data-testid=wide-p4]")); q("[data-testid=pass4-experiment]").click(); await waitFor(()=>q("[role=dialog]"));
-    const d=q("[role=dialog]"); const ok=/Start an experiment/.test(d.innerText) && /From Pass 4/.test(d.innerText) && /Implement one mechanism of/.test([...d.querySelectorAll("input")].map(i=>i.value).join(" "));
+    const d=q("[role=dialog]"); const ok=/Start an experiment/.test(d.innerText) && /From Pass 4/.test(d.innerText) && /pass 4 experiment/.test(d.innerText) && /^Pass 4: /.test([...d.querySelectorAll("input")].map(i=>i.value).join(" "));
     return [ok, norm(d.innerText).slice(0,140)];'
   $AB press Escape >/dev/null 2>&1; sleep 0.6
+  E4=$(pass4_code "$DB" $PID)   # M16: Mark done on pass 4 needs code from a pass 4 experiment
+  apiSh PUT /experiments/$E4/papers/$PID/purpose '{"purpose":"pass4"}' >/dev/null; sleep 1.5   # the page hears passes.changed
   click '[data-testid=done-4]'; sleep 1.5
   js 'q("[data-testid=rail-5]").click(); return "ok";' >/dev/null; sleep 1
   js 'setVal(qa("[data-testid=wide-p5] textarea")[4],"Swap the proposals for a learned head and compare speed."); qa("[data-testid=wide-p5] textarea")[4].blur(); return "ok";' >/dev/null; sleep 2

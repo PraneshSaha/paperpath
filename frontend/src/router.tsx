@@ -72,7 +72,7 @@ const passesPage = createRoute({
   component: lazyRouteComponent(() => import("./routes/passes/PassesPage"), "PassesPage"),
   validateSearch: passesSearch,
 });
-// The quiz is a step of a paper on a path (PLAN §12): Read → Quiz → Implement.
+// The quiz is a step of a paper on a path (PLAN §12): Read → Quiz; Reproduce is optional, beside the steps (M16).
 // Research (M11): the Board of questions, the journal and discussions, in one place.
 const researchPage = createRoute({
   getParentRoute: () => root,
@@ -113,11 +113,11 @@ const quizPage = createRoute({
   path: "/paths/$pathId/papers/$nodeId/quiz",
   component: lazyRouteComponent(() => import("./routes/quiz/Quiz"), "QuizPage"),
 });
-// Implement (Monaco) is its own chunk, and the editor inside it another.
-const implementPage = createRoute({
+// Guided reproduction (M16, M5's levels; Monaco) is its own chunk, and the editor inside it another.
+const reproducePage = createRoute({
   getParentRoute: () => root,
-  path: "/paths/$pathId/papers/$nodeId/implement",
-  component: lazyRouteComponent(() => import("./routes/impl/Implement"), "ImplementPage"),
+  path: "/paths/$pathId/papers/$nodeId/reproduce",
+  component: lazyRouteComponent(() => import("./routes/reproduce/Reproduce"), "ReproducePage"),
   validateSearch: (s: Record<string, unknown>): { level?: number } => ([1, 2, 3].includes(Number(s.level)) ? { level: Number(s.level) } : {}),
 });
 // The last stage of a path (M6): the Socratic open-problems session.
@@ -181,7 +181,7 @@ export const routeTree = root.addChildren([
   experimentPage,
   workspacePage,
   quizPage,
-  implementPage,
+  reproducePage,
   openProblemsPage,
   runsPage,
   volumesPage,

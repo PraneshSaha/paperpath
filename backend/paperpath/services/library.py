@@ -364,6 +364,16 @@ def merge_papers(c: sqlite3.Connection, *, src: int, dst: int) -> None:
         (dst, src),
     )
     c.execute("DELETE FROM pass_time WHERE paper_id = ?", (src,))
+    # M16: experiment links keep their purpose (a link the kept paper already has wins), suggestions move,
+    # and the kept paper's Reproduce goal wins
+    c.execute("UPDATE OR IGNORE experiment_papers SET paper_id = ? WHERE paper_id = ?", (dst, src))
+    c.execute("DELETE FROM experiment_papers WHERE paper_id = ?", (src,))
+    c.execute("UPDATE OR IGNORE mechanism_suggestions SET paper_id = ? WHERE paper_id = ?", (dst, src))
+    c.execute(
+        "INSERT OR IGNORE INTO reproduce_goals(paper_id, status, note, started_at, done_at) "
+        "SELECT ?, status, note, started_at, done_at FROM reproduce_goals WHERE paper_id = ?",
+        (dst, src),
+    )
     c.execute("DELETE FROM papers WHERE id = ?", (src,))
     from paperpath.services import steps
 

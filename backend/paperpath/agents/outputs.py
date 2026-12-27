@@ -253,6 +253,29 @@ class PassScore(BaseModel):
     )
 
 
+class MechanismExperiment(BaseModel):
+    data: str = Field(description="Toy or synthetic data, or a tiny public set")
+    setup: str = Field(description="What to build and what to vary, in 2-3 sentences")
+    hours: int = Field(default=2, description="About how many hours, 1 to 8")
+
+
+class MechanismCandidate(BaseModel):
+    name: str = Field(description="The mechanism in a few words, at most 80 characters")
+    what: str = Field(description="One sentence: what it is, in the paper's terms")
+    why: str = Field(description="Why it's central, naming the learner's answer it builds on")
+    from_keys: list[str] = Field(default=[], description="Keys of the learner's answers it builds on")
+    experiment: MechanismExperiment
+    done_when: str = Field(description="A concrete condition the learner can check")
+    passage: int = Field(default=0, description="The number of the passage it comes from")
+    quote: str = Field(default="", description="A few words copied exactly from that passage")
+
+
+class MechanismCandidates(BaseModel):
+    """Pass 4's mechanism suggester (M16): 2-3 distinct core mechanisms, each with its smallest experiment."""
+
+    candidates: list[MechanismCandidate]
+
+
 class ReviewGrade(BaseModel):
     """Review grader: one free-text answer against a card's back."""
 

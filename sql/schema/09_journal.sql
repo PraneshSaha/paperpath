@@ -8,7 +8,7 @@ CREATE TABLE experiment_items (
 
 CREATE TABLE experiment_papers (
   experiment_id TEXT NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
-  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE, purpose TEXT CHECK (purpose IN ('pass4', 'reproduce')),
   PRIMARY KEY (experiment_id, paper_id)
 ) WITHOUT ROWID;
 
@@ -200,6 +200,8 @@ CREATE INDEX ix_volume_caches_runner_id ON volume_caches(runner_id);
 CREATE INDEX ix_volume_versions_run_id ON volume_versions(run_id);
 
 CREATE INDEX ix_volume_versions_session_id ON volume_versions(session_id);
+
+CREATE UNIQUE INDEX uq_experiment_papers_pass4 ON experiment_papers(experiment_id) WHERE purpose = 'pass4';
 
 CREATE UNIQUE INDEX uq_journal_entries_run_id ON journal_entries(run_id);
 

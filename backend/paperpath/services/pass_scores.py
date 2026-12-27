@@ -40,6 +40,7 @@ POINT_CHARS = 400
 ANSWER_CHARS = 4_000
 SCORED_KINDS = ("paper", "judgement")
 NOT_ANSWERED = "(not answered)"
+NOTHING_OWN = "Nothing here is your own yet: add your reason to get a score."
 ANCHORS = {
     "paper": ("not answered", "mostly wrong", "partly right", "right, with a gap", "right and complete"),
     "judgement": (
@@ -65,8 +66,19 @@ def _now() -> str:
 # ---- the rules (pure) ---------------------------------------------------------------------------------
 def answers_hash(pass_no: int, path_id: str | None, items: list[dict[str, Any]]) -> str:
     """Over the pass, its path and every (key, question, answer): adding, renaming, reordering or removing a
-    dimension changes it, as does any edit to an answer."""
-    body = [pass_no, path_id or "", [[i["key"], i["question"], (i["answer"] or "").strip()] for i in items]]
+    dimension changes it, as does any edit to an answer. An answer from a suggestion (M16 §16.1.9) adds its
+    flag and the split between the suggested text and the learner's, only when set, so a score with no
+    suggestion keeps its hash."""
+
+    def one(i: dict[str, Any]) -> list[Any]:
+        row: list[Any] = [i["key"], i["question"], (i["answer"] or "").strip()]
+        if i.get("from_suggestion"):
+            row.append("from_suggestion")
+        if i.get("suggested"):
+            row += ["suggested", i["suggested"], i.get("added") or ""]
+        return row
+
+    body = [pass_no, path_id or "", [one(i) for i in items]]
     return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()[:32]
 
 
@@ -185,7 +197,7 @@ def _point(
     becomes "…" and the point's own reasoning stays; only a point with nothing of its own left is cut back to
     where to look. They keep a page: the passage they name, else one they cite, else where the copied words
     came from."""
-    from paperpath.services.answers import verified_span
+    from paperpath.services.paper_passages import quote_span
 
     raw = " ".join(str(getattr(p, "text", "") or "").split())[:POINT_CHARS]
     if not raw:
@@ -195,7 +207,7 @@ def _point(
     quote = str(getattr(p, "quote", "") or "")
     out: dict[str, Any] = {"text": text}
     if side == "right":
-        span = verified_span(quote, src["text"]) if src and quote else None
+        span = quote_span(quote, src)
         if span and src:
             out["span"] = span
             out["page"] = src["page0"]
@@ -240,6 +252,8 @@ def apply(output: Any, items: list[dict[str, Any]], passages: list[dict[str, Any
         scored = it["kind"] in SCORED_KINDS
         entry: dict[str, Any] = {"n": n, "key": it["key"], "question": it["question"], "kind": it["kind"],
                                  "answered": answered, "score": None, "right": [], "wrong": [], "missing": []}  # fmt: skip
+        if it.get("from_suggestion"):
+            entry["from_suggestion"] = True  # "not scored · from a suggestion" (M16)
         if scored:
             if not answered:
                 entry["score"] = 0
@@ -391,19 +405,12 @@ def summaries(c: sqlite3.Connection, paper_id: int, path_id: str | None) -> dict
 
 def readable(c: sqlite3.Connection, paper_id: int) -> dict[str, Any]:
     """The paper's current file, if answers can be checked against it; else ScoreError with the reason."""
-    from paperpath.services import library
+    from paperpath.services import paper_passages
 
-    f = library.current_file(c, paper_id)
-    st = (f or {}).get("parse_status")
-    if f is None or st == "missing":
-        raise ScoreError("This paper has no PDF, so answers can't be checked against it.")
-    if st in ("parsed", "partial"):
-        return f
-    if st == "no_text":
-        raise ScoreError("This PDF has no text layer (scanned), so answers can't be checked against it.")
-    if st in ("queued", "parsing", "confirmed"):
-        raise ScoreError("The PDF is still being read. Try again in a minute.")
-    raise ScoreError("This PDF couldn't be read, so answers can't be checked against it.")
+    try:
+        return paper_passages.readable(c, paper_id)
+    except paper_passages.Unreadable as e:
+        raise ScoreError(str(e)) from None
 
 
 def grader_reason(rt: Any) -> str | None:
@@ -434,6 +441,10 @@ def begin(
         )
     if not any(i["answer"] for i in r["items"]):
         raise ScoreError("Answer at least one question to get a score.")
+    if any(i.get("from_suggestion") or i.get("suggested") for i in r["items"]) and not any(
+        i["kind"] in SCORED_KINDS and i["answer"] for i in r["items"]
+    ):  # model text is never graded as the learner's (M16 §16.1.9)
+        raise ScoreError(NOTHING_OWN)
     f = readable(c, paper_id)
     h = answers_hash(pass_no, r["path_id"], r["items"])
     last = latest(c, paper_id, pass_no, r["path_id"])
@@ -469,73 +480,69 @@ def sweep_interrupted(c: sqlite3.Connection) -> int:
 
 
 # ---- running ------------------------------------------------------------------------------------------
-def tasks(rt: Any) -> dict[str, asyncio.Task[None]]:
-    t: dict[str, asyncio.Task[None]] = rt.parts.setdefault("pass_score_tasks", {})
-    return t
+KIND = "pass_score"
 
 
 async def launch(rt: Any, paper_id: int, pass_no: int, path_id: str | None, *, again: bool) -> dict[str, Any]:
     """Claim (or reuse) a score and start its task: {score_id, reused}."""
+    from paperpath.services import row_tasks
+
     async with rt.db.write() as c:
         sid, started = begin(c, paper_id, pass_no, path_id, again=again)
     if started:
-        task = asyncio.create_task(run(rt, sid), name=f"pass-score-{sid}")
-        tasks(rt)[sid] = task
-        task.add_done_callback(lambda t: tasks(rt).pop(sid, None) if tasks(rt).get(sid) is t else None)
+        row_tasks.spawn(rt, KIND, sid, run(rt, sid))
         rt.bus.publish("passes.changed", paper_id=paper_id, pass_no=pass_no, score_id=sid, status="running")
     return {"score_id": sid, "reused": not started}
 
 
 async def wait(rt: Any, score_id: str, timeout: float = TIMEOUT_S) -> sqlite3.Row | None:
     """Wait for a score to finish (shielded: the waiter giving up never stops the score). The row after."""
-    t = tasks(rt).get(score_id)
-    if t is not None and not t.done():
-        with contextlib.suppress(asyncio.TimeoutError, Exception):
-            await asyncio.wait_for(asyncio.shield(t), timeout)
+    from paperpath.services import row_tasks
+
+    await row_tasks.wait(rt, KIND, score_id, timeout)
     with rt.db.read() as c:
         return _row(c, score_id)
 
 
-async def cancel(rt: Any, score_id: str) -> None:
-    t = tasks(rt).get(score_id)
-    if t is not None and not t.done():
-        t.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await t
-
-
 async def stop_all(rt: Any) -> None:
-    for sid in list(tasks(rt)):
-        await cancel(rt, sid)
+    from paperpath.services import row_tasks
+
+    await row_tasks.stop_all(rt, KIND)
 
 
 async def _passages(rt: Any, f: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Top passages per scored question (query: the question and the answer), deduplicated and capped."""
-    from paperpath.agents.capabilities.reader import _passages as search
+    from paperpath.services import paper_passages
 
-    seen: set[tuple[int, str]] = set()
-    out: list[dict[str, Any]] = []
-    chars = 0
-    for it in items:
-        if it["kind"] not in SCORED_KINDS and not it["answer"]:
-            continue
-        query = f"{it['question']} {it['answer'][:600]}".strip()
-        try:
-            found = await asyncio.to_thread(search, rt, f, query, PASSAGES_PER_QUESTION)
-        except Exception:
-            log.debug("passage search failed for a pass score", exc_info=True)
-            found = []
-        for page0, section, text in found:
-            k = (page0, text[:80])
-            if k in seen:
-                continue
-            text = text[:PASSAGE_CHARS]
-            if len(out) >= MAX_PASSAGES or chars + len(text) > MAX_PASSAGE_CHARS:
-                return out
-            seen.add(k)
-            chars += len(text)
-            out.append({"n": len(out) + 1, "page0": int(page0), "section": section or "", "text": text})
-    return out
+    queries = [
+        f"{it['question']} {(it.get('added') or it['answer'])[:600]}"
+        for it in items
+        if it["kind"] in SCORED_KINDS or it["answer"]
+    ]
+    return await paper_passages.retrieve(
+        rt,
+        f,
+        queries,
+        per_query=PASSAGES_PER_QUESTION,
+        max_passages=MAX_PASSAGES,
+        max_chars=MAX_PASSAGE_CHARS,
+    )
+
+
+def _grader_answer(it: dict[str, Any]) -> str:
+    """What the grader reads as the learner's answer. An answer that starts with a suggestion's text and adds
+    to it: only the added text, with the suggestion in a <suggested> tag marked as not the learner's (M16
+    §16.1.9). The tag is added after neutralising both parts, so neither can close it."""
+    from paperpath.agents.deps import data_text
+
+    if it.get("suggested"):
+        added = data_text(it.get("added") or "", ANSWER_CHARS) or NOT_ANSWERED
+        sugg = data_text(it["suggested"], ANSWER_CHARS)
+        return (
+            f"{added}\n<suggested note=\"text filled from a model's suggestion: NOT the learner's words, "
+            f'do not grade it">{sugg}</suggested>'
+        )
+    return data_text(it["answer"], ANSWER_CHARS) or NOT_ANSWERED
 
 
 async def run(rt: Any, score_id: str) -> None:
@@ -567,7 +574,7 @@ async def run(rt: Any, score_id: str) -> None:
                             "n": n,
                             "kind": it["kind"],
                             "question": data_text(it["question"], 600),
-                            "answer": data_text(it["answer"], ANSWER_CHARS) or NOT_ANSWERED,
+                            "answer": _grader_answer(it),
                         }
                         for n, it in enumerate(items, 1)
                     ],

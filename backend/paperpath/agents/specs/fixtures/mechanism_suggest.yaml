@@ -1,0 +1,12 @@
+default:
+  learner: {name: Sam}
+  paper: {paper_id: 1, title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection", year: 2016}
+  input:
+    title: "GridPool: Shared-Feature Region Pooling for Fast Object Detection"
+    abstract: "Region-based detectors run a convolutional network once per candidate region, which makes them slow. We propose GridPool, which pools a fixed 6x6 grid of features for every candidate region from one shared map."
+    passages:
+      - {n: 1, page: 1, section: "Abstract", text: "GridPool divides every region of interest into a 7 by 7 grid and max-pools the features inside each cell, so every region gives a fixed-size output."}
+      - {n: 2, page: 3, section: "Multi-task training", text: "A single network classifies each region and refines its box with a multi-task loss trained in one stage."}
+    answers:
+      - {key: "p2.dim-0a1b2c3d4e", pass_no: 2, question: "Training objective: What loss is used?", answer: "A multi-task loss: classification plus box regression.", signal: ""}
+      - {key: "p3.ablate", pass_no: 3, question: "What happens if one component is removed?", answer: "Without the shared map every region needs its own forward pass, so it gets slow again.", signal: "the main signal"}

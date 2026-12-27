@@ -1,11 +1,13 @@
-/** The per-paper stepper (PLAN §12): Read → Quiz → Implement; for a primary paper (M10a), the steps it must
- * follow: Passes → Quiz → Implement → Finish, each unlocking the next (the server's rule, lib/steps). */
-import { useQuery } from "@tanstack/react-query";
+/** The per-paper stepper (PLAN §12): Read → Quiz; for a primary paper (M10a, M16), the steps it must follow:
+ * Passes → Quiz → Finish, each unlocking the next (the server's rule, lib/steps). The optional Reproduce goal
+ * is a chip after the steps, outside their › sequence: it never gates. */
 import { Link } from "@tanstack/react-router";
 import { Flag, Lock } from "lucide-react";
-import { impl } from "../../lib/impl";
 import { useSteps, type Steps } from "../../lib/steps";
 import { cn } from "../../lib/utils";
+import { ReproduceChip } from "./Reproduce";
+
+export type At = "read" | "quiz" | "reproduce";
 
 export function PaperSteps({
   pathId,
@@ -18,46 +20,49 @@ export function PaperSteps({
   pathId: string;
   nodeId: string;
   paperId: number;
-  at: "read" | "quiz" | "impl";
+  at: At;
   quizDone: boolean;
   readDone: boolean;
 }) {
   const s = useSteps(paperId, pathId).data;
-  if (s?.primary) return <PrimarySteps s={s} at={at} />;
+  if (s?.primary)
+    return (
+      <span className="stepsrow">
+        <PrimarySteps s={s} at={at} />
+        <ReproduceChip status={s.reproduce.status} paperId={paperId} pathId={pathId} />
+      </span>
+    );
   return (
-    <nav className="psteps" aria-label="Paper steps">
-      <Link to="/read/$paperId" params={{ paperId: String(paperId) }} search={{ node: nodeId }} className={cn(at === "read" ? "on" : readDone && "done")} aria-current={at === "read" ? "step" : undefined}>
-        <span className="n">{at !== "read" && readDone ? "✓" : 1}</span>Read
-      </Link>
-      <span className="arr" aria-hidden>
-        ›
-      </span>
-      <Link to="/paths/$pathId/papers/$nodeId/quiz" params={{ pathId, nodeId }} className={cn(at === "quiz" ? "on" : quizDone && "done")} aria-current={at === "quiz" ? "step" : undefined}>
-        <span className="n">{at !== "quiz" && quizDone ? "✓" : 2}</span>Quiz
-      </Link>
-      <span className="arr" aria-hidden>
-        ›
-      </span>
-      <ImplementStep pathId={pathId} nodeId={nodeId} at={at} />
-    </nav>
+    <span className="stepsrow">
+      <nav className="psteps" aria-label="Paper steps">
+        <Link to="/read/$paperId" params={{ paperId: String(paperId) }} search={{ node: nodeId }} className={cn(at === "read" ? "on" : readDone && "done")} aria-current={at === "read" ? "step" : undefined}>
+          <span className="n">{at !== "read" && readDone ? "✓" : 1}</span>Read
+        </Link>
+        <span className="arr" aria-hidden>
+          ›
+        </span>
+        <Link to="/paths/$pathId/papers/$nodeId/quiz" params={{ pathId, nodeId }} className={cn(at === "quiz" ? "on" : quizDone && "done")} aria-current={at === "quiz" ? "step" : undefined}>
+          <span className="n">{at !== "quiz" && quizDone ? "✓" : 2}</span>Quiz
+        </Link>
+      </nav>
+      {s && <ReproduceChip status={s.reproduce.status} paperId={paperId} pathId={pathId} />}
+    </span>
   );
 }
 
-export type StepId = "passes" | "quiz" | "impl" | "finish";
+export type StepId = "passes" | "quiz" | "finish";
 
 const LOCK = <Lock size={11} strokeWidth={2} />;
 
-/** A primary paper's steps. In the reader `onStep` handles each step (open the Passes tab at that card, the
- * "before you finish" list); elsewhere the steps are links. */
-export function PrimarySteps({ s, at, onStep }: { s: Steps; at: "read" | "quiz" | "impl"; onStep?: (step: StepId, el: HTMLElement) => void }) {
+/** A primary paper's steps: Passes › Quiz › Finish. In the reader `onStep` handles each step (open the Passes tab
+ * at that card, the "before you finish" list); elsewhere the steps are links. */
+export function PrimarySteps({ s, at, onStep }: { s: Steps; at: At; onStep?: (step: StepId, el: HTMLElement) => void }) {
   const p = s.paths[0];
   const passesOk = s.passes.next === null;
   const quizOk = p?.quiz.status === "passed";
-  const implOk = !p || p.impl.passed.length >= p.impl.levels.length;
   const cls = (id: StepId, ok: boolean, locked: boolean) => cn("st", ok ? "done" : s.next === id ? "on" : locked && "off");
   const quizTitle = p?.quiz.status === "waiting" ? "Unlocks when the path reaches this paper" : passesOk ? (quizOk ? "Quiz passed" : "Take the quiz (70% to pass)") : "Unlocks after the five passes";
-  const implTitle = !p?.impl.required ? "Nothing to implement for this paper" : quizOk ? "Implement it: every level is required" : "Unlocks after passing the quiz";
-  const finishTitle = s.finished ? "Finished" : s.can_finish ? "Mark finished" : "Finish after the passes, the quiz and implementation";
+  const finishTitle = s.finished ? "Finished" : s.can_finish ? "Mark finished" : "Finish after the passes and the quiz";
   const step = (id: StepId, className: string, title: string, body: React.ReactNode, to: React.ReactNode) =>
     onStep ? (
       <button type="button" className={className} title={title} data-step={id} aria-current={s.next === id ? "step" : undefined} onClick={(e) => onStep(id, e.currentTarget)}>
@@ -72,11 +77,11 @@ export function PrimarySteps({ s, at, onStep }: { s: Steps; at: "read" | "quiz" 
       {step(
         "passes",
         cls("passes", passesOk, false),
-        "The five passes",
+        "The five passes (all required)",
         <>
           {passesOk ? <span className="n">✓</span> : <Dots strip={s.passes.strip} />}Passes {s.passes.done}/5
         </>,
-        <Link to="/read/$paperId" params={{ paperId: String(s.paper_id) }} search={pathSearch} className={cls("passes", passesOk, false)} title="The five passes" data-step="passes">
+        <Link to="/read/$paperId" params={{ paperId: String(s.paper_id) }} search={pathSearch} className={cls("passes", passesOk, false)} title="The five passes (all required)" data-step="passes">
           {passesOk ? <span className="n">✓</span> : <Dots strip={s.passes.strip} />}Passes {s.passes.done}/5
         </Link>,
       )}
@@ -95,24 +100,6 @@ export function PrimarySteps({ s, at, onStep }: { s: Steps; at: "read" | "quiz" 
             <span className="n">{quizOk ? "✓" : passesOk && p.quiz.status !== "waiting" ? "?" : LOCK}</span>Quiz
           </Link>,
         )}
-      {p?.impl.required && (
-        <>
-          <span className="arr" aria-hidden>
-            ›
-          </span>
-          {step(
-            "impl",
-            cn(cls("impl", implOk, !quizOk), at === "impl" && "on"),
-            implTitle,
-            <>
-              <span className="n">{implOk ? "✓" : quizOk ? "3" : LOCK}</span>Implement {p.impl.passed.length}/{p.impl.levels.length}
-            </>,
-            <Link to="/paths/$pathId/papers/$nodeId/implement" params={{ pathId: p.path_id, nodeId: p.node_id }} search={{}} className={cn(cls("impl", implOk, !quizOk), at === "impl" && "on")} title={implTitle} data-step="impl">
-              <span className="n">{implOk ? "✓" : quizOk ? "3" : LOCK}</span>Implement {p.impl.passed.length}/{p.impl.levels.length}
-            </Link>,
-          )}
-        </>
-      )}
       <span className="arr" aria-hidden>
         ›
       </span>
@@ -141,31 +128,5 @@ export function Dots({ strip }: { strip: string[] }) {
         <span key={i} className="pdot" data-state={d} />
       ))}
     </span>
-  );
-}
-
-/** Implement is optional and never gates the path; papers with nothing to implement show it disabled. */
-function ImplementStep({ pathId, nodeId, at }: { pathId: string; nodeId: string; at: "read" | "quiz" | "impl" }) {
-  const q = useQuery({ queryKey: ["impl", "node", nodeId], queryFn: () => impl.node(nodeId), staleTime: 30_000 });
-  const n = q.data;
-  const passed = n?.levels.some((l) => l.state?.passed) ?? false;
-  if (n && n.implementability === "none")
-    return (
-      <span className="st off" title="This paper has nothing to implement on its own" data-testid="step-impl" data-enabled="false">
-        <span className="n">3</span>Implement
-      </span>
-    );
-  return (
-    <Link
-      to="/paths/$pathId/papers/$nodeId/implement"
-      params={{ pathId, nodeId }}
-      search={{}}
-      className={cn(at === "impl" ? "on" : passed && "done")}
-      aria-current={at === "impl" ? "step" : undefined}
-      data-testid="step-impl"
-      data-enabled="true"
-    >
-      <span className="n">{at !== "impl" && passed ? "✓" : 3}</span>Implement
-    </Link>
   );
 }

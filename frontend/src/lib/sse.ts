@@ -37,6 +37,7 @@ export const EVENT_TYPES = [
   "socratic.changed",
   "passes.changed",
   "steps.changed",
+  "mechanisms.changed", // pass 4's suggested mechanisms (M16): {paper_id, suggestion_id, status}
   "compute.changed",
   "journal.changed",
   "experiment.requirements", // a live install added lines to requirements.txt (M9b §9b.13): {experiment_id, added}

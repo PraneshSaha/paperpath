@@ -34,7 +34,7 @@ PATHID() { sql "select id from paths where status='active' order by created_at d
 NODE1() { sql "select id from path_nodes where path_id='$(PATHID)' order by order_idx limit 1"; }
 PAPER1() { sql "select paper_id from path_nodes where id='$(NODE1)'"; }
 LEVEL() { sql "select l.id from impl_levels l join impl_exercises e on e.id=l.exercise_id where e.path_node_id='$(NODE1)' and l.level=$1"; }
-IMPL() { echo "/paths/$(PATHID)/papers/$(NODE1)/implement${1:+?level=$1}"; }
+IMPL() { echo "/paths/$(PATHID)/papers/$(NODE1)/reproduce${1:+?level=$1}"; }   # Guided reproduction (M16)
 # type into Monaco through the page: select all, then replace with the given text (as a paste would)
 setCode() {  # setCode '<js string expression>'
   js "const ed = await waitFor(()=>window.__ppEditor); ed.focus(); ed.setValue($1); return 'ok';" >/dev/null
@@ -59,10 +59,10 @@ S)  # setup through the API (the same calls the UI makes): fake model, synthetic
   ;;
 A)  # authoring: open level 1, it is written and waits for its environment
   go "$(IMPL)"; sleep 1.5
-  check A1 "Implement step: the stepper shows Read · Quiz · Implement, three level pills, and Level 1 offers to be written (4 points)" '
+  check A1 "Guided reproduction (optional): the stepper shows Read · Quiz with the Reproduce chip beside it, three level pills, and Level 1 offers to be written (4 points)" '
     await waitFor(()=>q("[data-testid=open-level]"));
     const s = txt("nav.psteps"); const pills = qa("[data-testid^=lvl-]").map(b=>norm(b.innerText)+(b.disabled?"(off)":""));
-    return [/Read.*Quiz.*Implement/.test(s) && pills.length===3 && pills[1].includes("(off)") && /focus points \(4\)/.test(txt("[data-testid=open-level]")), s+" · "+pills.join(", ")];'
+    return [/Read.*Quiz/.test(s) && /Guided reproduction · optional/.test(txt("[data-testid=guided-label]")) && !!q("[data-testid=reproduce-chip]") && pills.length===3 && pills[1].includes("(off)") && /focus points \(4\)/.test(txt("[data-testid=open-level]")), s+" · "+pills.join(", ")];'
   shot A1-open-level
   click '[data-testid=open-level-btn]'
   waitJs 60 'q("[data-testid=env-confirm]")'
@@ -288,15 +288,15 @@ C)  # Preferences → Compute
   js 'qa(".kv dd code").forEach(c=>c.textContent="$HOMEDIR/envs"); return "ok";' >/dev/null
   shot C1-compute
   go "/paths/$(PATHID)"; sleep 2
-  check C4 "the path page: Implement is enabled for the implementable paper" '
+  check C4 "the path page: Reproduce is enabled for the implementable paper" '
     const t = await waitFor(()=>qa(".gnode, [data-node]").length); 
-    const b = await waitFor(()=>q("[data-testid=node-implement]")) ; return [!!b && !b.disabled, b ? "enabled" : "no button (select a node first)"];'
+    const b = await waitFor(()=>q("[data-testid=node-reproduce]")) ; return [!!b && !b.disabled, b ? "enabled" : "no button (select a node first)"];'
   ;;
 
 L)  # layout at phone and laptop widths
   for w in 390 1280; do
     $AB set viewport $w 860 >/dev/null 2>&1; go "$(IMPL 1)"; sleep 2.5
-    check L$w "Implement at ${w}px: no horizontal page overflow; spec, editor and results all reachable" '
+    check L$w "Guided reproduction at ${w}px: no horizontal page overflow; spec, editor and results all reachable" '
       await waitFor(()=>q("[data-testid=code-editor]")); const over = document.documentElement.scrollWidth - innerWidth;
       const vis = ["[data-testid=spec]","[data-testid=code-editor]",".side"].every(s=>q(s) && q(s).getBoundingClientRect().width>0);
       return [over<=1 && vis, "overflow "+over+"px"];'
@@ -324,7 +324,7 @@ O)  # live: Claude Code (haiku) routed to impl writes level 1 for the GridPool p
   curl -s -H "x-paperpath-token: $(tokcurl)" -F "files=@$PDFS/gridpool.pdf" $BASE/api/library/papers/$P2/upload >/dev/null
   for i in $(seq 1 30); do s=$(sql "select parse_status from paper_files where paper_id=$P2 order by id desc limit 1"); [ "$s" = parsed ] && break; sleep 2; done
   sql "update path_nodes set implementability='full' where id='$N2'"
-  go "/paths/$(PATHID)/papers/$N2/implement"; sleep 2
+  go "/paths/$(PATHID)/papers/$N2/reproduce"; sleep 2
   click '[data-testid=open-level-btn]'
   waitJs 600 'q("[data-testid=env-confirm]") || q("[data-testid=code-editor]") || /couldn.t be written/.test(document.body.innerText)' || echo "  (still authoring)"
   LV=$(sql "select l.id from impl_levels l join impl_exercises e on e.id=l.exercise_id where e.path_node_id='$N2' and l.level=1")

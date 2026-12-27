@@ -932,6 +932,57 @@ def pass_score(text: str) -> dict[str, Any]:
     }
 
 
+def mechanism_suggest(text: str) -> dict[str, Any]:
+    """Pass 4 suggestions (M16): three candidates. The first two quote their passage as given (real quotes on
+    whatever paper is open), the third's quote is made up (so "no page" shows). Each builds on the answers
+    given, the pass 3 ablate answer first, plus one unknown key that the server drops."""
+    passages = re.findall(r'<passage n="(\d+)" page="(\d+)"[^>]*>\s*(.*?)\s*</passage>', text, re.S)
+    keys = re.findall(r'<question note="the learner\'s answer, key ([^"]+)">', text)
+    ablate = [k for k in keys if k == "p3.ablate"]
+    p2 = [k for k in keys if k.startswith("p2.")]
+
+    def quote(i: int) -> tuple[int, str]:
+        if not passages:
+            return 0, ""
+        n, _page, body = passages[i % len(passages)]
+        return int(n), " ".join(body.split()[:8])
+
+    names = [
+        (
+            "The core loss, on toy data",
+            "The objective the paper trains with, written from scratch and checked on synthetic data.",
+        ),
+        (
+            "One component removed",
+            "The same model with the component your pass 3 answer names taken out, compared with the full one.",
+        ),
+        ("Prediction horizon", "How far ahead the model predicts, varied on a toy sequence task."),
+    ]
+    out = []
+    for i, (name, what) in enumerate(names):
+        n, q = quote(i)
+        if i == 2:
+            q = "a sentence this paper never wrote at all"
+        from_keys = (ablate if i == 1 else p2[:1]) + (["p9.bogus"] if i == 0 else [])
+        out.append(
+            {
+                "name": name,
+                "what": what,
+                "why": "It is the idea the paper's main result rests on, and your answers already point at it.",
+                "from_keys": from_keys,
+                "experiment": {
+                    "data": "Synthetic sequences: two sines with a hidden frequency (2,000 x 256 steps)",
+                    "setup": "Build the smallest version in one notebook. Vary one setting and probe what the representation keeps.",
+                    "hours": 2 + i,
+                },
+                "done_when": "The loss falls below its chance level and the probe beats a random encoder by 20 points.",
+                "passage": n,
+                "quote": q,
+            }
+        )
+    return {"candidates": out}
+
+
 _DIMS = [
     ("Input representation", "What raw inputs become the model's representation, and through what encoder?"),
     ("What is predicted", "What exactly does the model output or predict?"),
@@ -959,6 +1010,7 @@ def pass_dimensions(text: str) -> dict[str, Any]:
 
 HANDLERS = {
     "PassScore": pass_score,
+    "MechanismCandidates": mechanism_suggest,
     "PassDimensionsOut": pass_dimensions,
     "SurveyChecks": survey_check,
     "AnswerScreen": answer_screen,

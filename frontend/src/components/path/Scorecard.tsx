@@ -234,6 +234,8 @@ export function Scorecard({ paperId, passNo, pathId, startedFrom, onDisagree }: 
 
 function headline(c: PassScoreCard): string {
   const own = c.total - (c.scored ?? 0);
+  const sugg = c.questions.filter((q) => q.score == null && q.from_suggestion).length;
+  if (sugg > 0) return `Pass ${c.pass_no} · ${c.scored ?? 0} scored · ${own} not scored (${sugg === own ? "from a suggestion" : "your own experience or a suggestion"})`;
   if (own > 0) return `Pass ${c.pass_no} · ${c.scored ?? 0} scored · ${own} not scored (your own experience)`;
   return `Pass ${c.pass_no} · ${c.answered} of ${c.total} answered`;
 }
@@ -245,7 +247,9 @@ function Question({ q, paperId, onDisagree }: { q: ScoredQuestion; paperId: numb
       <div className="score-qh">
         {q.score == null ? <span className="score-ns">not scored</span> : <ScoreDots n={q.score} of={4} />}
         <span className="score-qt">{q.question}</span>
-        <span className="score-anchor">{q.score == null ? "your own experience" : `${q.score} · ${q.anchor ?? ""}`}</span>
+        <span className="score-anchor" data-testid={q.from_suggestion ? "score-from-suggestion" : undefined}>
+          {q.score == null ? (q.from_suggestion ? "from a suggestion; make it yours to get a score" : "your own experience") : `${q.score} · ${q.anchor ?? ""}`}
+        </span>
       </div>
       {q.right.map((p, i) => (
         <Point key={`r${i}`} side="right" p={p} paperId={paperId} onDisagree={dis("right", p)} />

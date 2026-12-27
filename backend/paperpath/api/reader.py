@@ -507,7 +507,7 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         at_end = bool(pages) and len(seen) >= max(1, int(pages * 0.9)) and page >= pages - 1
         if body.finished is True:
             if finished_at is None:
-                try:  # a primary paper is finished after its passes, quiz and implementation
+                try:  # a primary paper is finished after its passes and quiz (M16)
                     primary = steps.require_finish(c, paper_id)
                 except steps.StepsError as e:
                     raise HTTPException(e.status, f"{e} Still to do: {', '.join(e.missing)}.") from None
@@ -548,13 +548,13 @@ async def put_progress(paper_id: int, body: ProgressIn, db: DB, rt: RT) -> dict[
         "last_page": page,
         "pages_seen": len(seen),
         "finished": bool(finished_at),
-        "next_step": nxt,  # read to the end of a primary paper: what to do next (passes | quiz | impl | finish)
+        "next_step": nxt,  # read to the end of a primary paper: what to do next (passes | quiz | finish)
     }
 
 
 @router.get("/papers/{paper_id}/steps")
 async def get_steps(paper_id: int, db: DB, path_id: str | None = None) -> dict[str, Any]:
-    """Where a paper is in its steps (passes → quiz → implementation → finish; M10a)."""
+    """Where a paper is in its steps (passes → quiz → finish, M16; Reproduce beside them, never gating)."""
     with db.read() as c:
         return steps.steps(c, paper_id, path_id)
 

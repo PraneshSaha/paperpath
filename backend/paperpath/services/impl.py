@@ -76,18 +76,6 @@ def node_info(c: sqlite3.Connection, node_id: str) -> dict[str, Any]:
     )
 
 
-def require_open(c: sqlite3.Connection, node_id: str | None) -> None:
-    """The implementation gate for a primary paper (M10a): its quiz must be passed first."""
-    if not node_id:
-        return
-    from paperpath.services import steps
-
-    try:
-        steps.require_impl_open(c, node_id)
-    except steps.StepsError as e:
-        raise ImplError(str(e), e.status) from None
-
-
 def levels_for(impl: str | None) -> list[int]:
     return {"full": [1, 2, 3], "partial": [1, 2]}.get(impl or "", [])
 
@@ -149,9 +137,11 @@ def _ctx(c: sqlite3.Connection, level_id: str) -> dict[str, Any]:
 
 def open_level(c: sqlite3.Connection, home: Path, node_id: str, level: int) -> tuple[str, str | None]:
     """The level's id, and a job id when authoring had to start. Opening an earlier-authored level is free."""
-    require_open(c, node_id)  # also for levels authored before the rule (M10a)
     ex_id, _ws = ensure_exercise(c, home, node_id)
     n = node_info(c, node_id)
+    from paperpath.services import reproduce
+
+    reproduce.activate(c, int(n["paper_id"]))  # opening a guided level sets the Reproduce goal (M16)
     if level not in levels_for(n["implementability"]):
         raise ImplError(f"Level {level} doesn't apply to this paper.", 409)
     r = c.execute(
@@ -945,8 +935,14 @@ class Manager:
             got: dict[str, Any] = {}
             with contextlib.suppress(OSError, ValueError, exps.ExperimentError):
                 got = await asyncio.to_thread(exps.collect_outputs, self.home, owner.id, rid)
+            from paperpath.services import code_runs
+
             async with self.rt.db.write() as c:
                 exps.add_run_entry(c, owner.id, rid)
+                ok = c.execute("SELECT status FROM impl_runs WHERE id = ?", (rid,)).fetchone()
+                unlocked = (  # a pass 4 experiment's first counting run (M16)
+                    code_runs.newly_counts(c, self.home, owner.id) if ok and ok[0] == "succeeded" else None
+                )
                 if got.get("left"):
                     c.execute(
                         "UPDATE impl_runs SET result_json = json_set(coalesce(result_json, '{}'), '$.outputs_left', json(?)) WHERE id = ?",
@@ -956,6 +952,8 @@ class Manager:
             with contextlib.suppress(Exception):
                 await self._record_metrics(owner.id, rid)
             self.rt.bus.publish("journal.changed", experiment_id=owner.id, run_id=rid)
+            if unlocked is not None:
+                self.rt.bus.publish("passes.changed", paper_id=unlocked)
 
     async def _record_metrics(self, exp_id: str, rid: str) -> None:
         from paperpath.services import experiments as exps
@@ -1129,7 +1127,6 @@ class Manager:
             lv = _ctx(c, level_id)
             if lv["status"] != "ready":
                 raise ImplError("This level isn't ready yet.", 409)
-            require_open(c, lv["node_id"])
             if self.busy(lv["workspace_id"], c):
                 raise ImplError("A run is already going in this workspace: stop it first.", 409)
             env = env_state(c, self.home, lv["env_hash"])

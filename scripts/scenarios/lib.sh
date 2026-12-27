@@ -82,3 +82,60 @@ pick()  { $AB select "$1" "$2" >/dev/null 2>&1 || echo "  (select failed: $1=$2)
 regionbtn() { js "const b=qa('[aria-labelledby=\"$1\"] button').find(x=>norm(x.innerText)==='$2'); if(!b) return 'missing'; b.click(); return 'ok';" >/dev/null; sleep $PAUSE; }
 # click a button inside the provider card named $1, by visible text $2
 cardbtn() { js "const b=qa('[data-testid=\"provider-$1\"] button').find(x=>norm(x.innerText)==='$2'); if(!b) return 'missing'; b.click(); return 'ok';" >/dev/null; sleep $PAUSE; }
+
+# M16: pass 4 of a primary paper needs code. pass4_code DB PAPER_ID [EXP_ID]: link a pass 4 experiment (made
+# if missing) with one notebook cell that finished ok, the same rows tests/backend/conftest.py add_pass4_code
+# writes. Prints the experiment id. Scratch DBs only.
+pass4_code() {
+  local db=$1 pid=$2 eid=${3:-exp-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')}
+  local sid=nbs-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])') now=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+  case $db in *"/.paperpath/"*) echo "  (pass4_code: refusing the live database)" >&2; return 1;; esac
+  sqlite3 "$db" "INSERT OR IGNORE INTO experiments(id, title, status, created_at, updated_at) VALUES ('$eid','Pass 4: one mechanism','running','$now','$now');
+    INSERT INTO experiment_papers(experiment_id, paper_id, purpose) VALUES ('$eid',$pid,'pass4') ON CONFLICT(experiment_id, paper_id) DO UPDATE SET purpose='pass4';
+    INSERT INTO notebook_sessions(id, experiment_id, notebook, runner_id, kind, status, env_hash, idle_timeout_s, started_at) VALUES ('$sid','$eid','main.ipynb','local','local','ended','h',60,'$now');
+    INSERT INTO notebook_requests(session_id, gen, seq, batch, cell_id, state, created_at, finished_at) VALUES ('$sid',0,0,'one-0','c1','ok','$now','$now');"
+  echo $eid
+}
+
+# ---- a scratch server and notebooks (m15.sh, m16.sh). They use the caller's apiSh, jget and sql, and need
+# HOMEDIR, WORK, STATIC (a `make build-frontend-to OUT=` build: never the live static folder) and ROOT.
+server_up() {
+  [ -n "${STATIC:-}" ] || { echo "  (STATIC not set: refusing to serve the live static folder)"; return 1; }
+  mkdir -p $HOMEDIR $WORK/wheels
+  [ -n "$(ls $WORK/wheels 2>/dev/null)" ] || (cd $ROOT && uv run python -m tests.backend.fixtures.ppzq_wheels $WORK/wheels >/dev/null)
+  (cd "$ROOT" && env PYTHONPATH=$ROOT PAPERPATH_HOME=$HOMEDIR PAPERPATH_DEV=1 PAPERPATH_SCHOLAR=synthetic PAPERPATH_STATIC_DIR=$STATIC \
+    PYTHON_KEYRING_BACKEND=tests.backend.fixtures.file_keyring.FileKeyring PP_TEST_KEYRING=$WORK/keyring.json \
+    UV_OFFLINE=1 UV_CACHE_DIR=$WORK/uvcache UV_FIND_LINKS=$WORK/wheels \
+    nohup uv run paperpath serve --port ${BASE##*:} >> $WORK/server.log 2>&1 & echo $! > $WORK/server.pid)
+  for i in $(seq 1 60); do curl -s $BASE/api/health >/dev/null && return 0; sleep 1; done; echo "  (server didn't start)"
+}
+server_down() {
+  [ -s "$WORK/server.pid" ] || return 0
+  local p=$(cat "$WORK/server.pid"); pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null
+  for i in $(seq 1 30); do curl -s $BASE/api/health >/dev/null || break; sleep 0.5; done
+  : > "$WORK/server.pid"
+}
+
+# a notebook in experiment $1 whose env is this repo's python (it has ipykernel), so nothing is installed
+nb_ready() {
+  local e=$1 rel h
+  rel=$(apiSh POST /experiments/$e/notebooks '{"name":"explore"}' | jget "['path']")
+  h=$(apiSh GET /experiments/$e | jget "['nb_env']['hash']")
+  mkdir -p $HOMEDIR/envs/$h/bin
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$ROOT/.venv/bin/python" > $HOMEDIR/envs/$h/bin/python; chmod 755 $HOMEDIR/envs/$h/bin/python
+  sql "update impl_envs set status='ready' where hash='$h'"
+  echo $rel
+}
+kernel_up() {  # kernel_up EID REL: start a kernel and wait for idle
+  apiSh POST "/experiments/$1/notebook/kernel?path=$2" >/dev/null
+  for i in $(seq 1 60); do [ "$(apiSh GET "/experiments/$1/notebook?path=$2" | jget "['kernel']['status']" 2>/dev/null)" = idle ] && return 0; sleep 1; done; return 1
+}
+kernel_down() { apiSh POST "/experiments/$1/notebook/kernel/stop?path=$2" >/dev/null; }
+first_cell() { apiSh GET "/experiments/$1/notebook?path=$2" | jget "['cells'][0]['id']"; }
+# make experiment $1's command env (its requirements) this repo's python, so a run needs no install
+run_env_ready() {
+  local h=$(cd $ROOT && PAPERPATH_HOME=$HOMEDIR uv run python -c "import sys; from pathlib import Path; from paperpath.runners import envs; from paperpath.services import experiments as x; print(envs.env_hash(x.requirements(Path(sys.argv[1]), sys.argv[2])[0]))" $HOMEDIR $1)
+  mkdir -p $HOMEDIR/envs/$h/bin
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$ROOT/.venv/bin/python" > $HOMEDIR/envs/$h/bin/python; chmod 755 $HOMEDIR/envs/$h/bin/python
+  sql "INSERT OR IGNORE INTO impl_envs(hash, path, packages_json, status, created_at) VALUES ('$h','envs/$h','[]','ready','$(date -u +%Y-%m-%dT%H:%M:%SZ)'); UPDATE impl_envs SET status='ready' WHERE hash='$h';"
+}

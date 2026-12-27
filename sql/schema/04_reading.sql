@@ -58,6 +58,22 @@ CREATE TABLE focus_slots (
   source TEXT NOT NULL CHECK (source IN ('live', 'backfill'))
 );
 
+CREATE TABLE mechanism_suggestions (
+  id TEXT PRIMARY KEY,
+  paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  paper_file_id INTEGER REFERENCES paper_files(id) ON DELETE SET NULL,
+  status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+  inputs_hash TEXT NOT NULL,
+  result_json TEXT,
+  chosen_n INTEGER,
+  chosen_at TEXT,
+  filled_json TEXT,
+  error TEXT,
+  agent_run_id TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
 CREATE TABLE pass_answers (
   paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
   question_key TEXT NOT NULL,
@@ -99,6 +115,14 @@ CREATE TABLE pass_time (
 ) WITHOUT ROWID;
 
 CREATE TABLE reading_progress (paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE, last_page INTEGER, max_page INTEGER, pages_seen_json TEXT, finished_at TEXT, steps_met_at TEXT, reopened_at TEXT, reopen_seen_at TEXT);
+
+CREATE TABLE reproduce_goals (
+  paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('active', 'done')),
+  note TEXT,
+  started_at TEXT NOT NULL,
+  done_at TEXT
+);
 
 CREATE TABLE research_item_papers (
   item_id TEXT NOT NULL REFERENCES research_items(id) ON DELETE CASCADE,
@@ -147,6 +171,10 @@ CREATE INDEX ix_focus_slots_experiment_id ON focus_slots(experiment_id, slot);
 
 CREATE INDEX ix_focus_slots_paper_id_pass_no ON focus_slots(paper_id, pass_no, slot, surface);
 
+CREATE INDEX ix_mechanism_suggestions_paper_file_id ON mechanism_suggestions(paper_file_id);
+
+CREATE INDEX ix_mechanism_suggestions_paper_id ON mechanism_suggestions(paper_id, created_at);
+
 CREATE INDEX ix_pass_scores_paper_file_id ON pass_scores(paper_file_id);
 
 CREATE INDEX ix_pass_scores_paper_id_pass_no ON pass_scores(paper_id, pass_no, created_at);
@@ -178,6 +206,8 @@ CREATE INDEX ix_threads_paper_id_updated_at ON threads(paper_id, updated_at);
 CREATE INDEX ix_threads_pass_score_id ON threads(pass_score_id);
 
 CREATE INDEX ix_threads_path_id ON threads(path_id);
+
+CREATE UNIQUE INDEX uq_mechanism_suggestions_running ON mechanism_suggestions(paper_id) WHERE status = 'running';
 
 CREATE UNIQUE INDEX uq_pass_scores_running ON pass_scores(paper_id, pass_no, ifnull(path_id, ''))
   WHERE status = 'running';

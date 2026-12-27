@@ -1,5 +1,5 @@
-/** A primary paper's steps in the reader (docs/phases/M10a.md): the cards under the passes (quiz,
- * implementation, finish), the "reopened" notice and "Before you finish". The rule is the server's. */
+/** A primary paper's steps in the reader (docs/phases/M10a.md, M16): the cards under the passes (quiz, finish,
+ * then the optional Reproduce goal), the "reopened" notice and "Before you finish". The rule is the server's. */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Flag, Lock } from "lucide-react";
@@ -11,6 +11,7 @@ import { Pill } from "../../components/ui/pill";
 import { Popover, type Anchor } from "../../components/ui/popover";
 import { reader } from "../../lib/library";
 import { steps, type Steps, type StepsPath } from "../../lib/steps";
+import { ReproduceCard } from "../../components/path/Reproduce";
 
 const pct = (x: number | null) => (x == null ? "" : `${Math.round(x * 100)}%`);
 const LOCK = <Lock size={10} strokeWidth={2.2} className="inline" />;
@@ -60,40 +61,6 @@ function QuizCard({ s, p }: { s: Steps; p: StepsPath }) {
   );
 }
 
-function ImplCard({ p }: { p: StepsPath }) {
-  const quizOk = p.quiz.status === "passed";
-  const done = p.impl.passed.length >= p.impl.levels.length;
-  const names: Record<number, string> = { 1: "Components", 2: "Assemble", 3: "Train on a subset" };
-  return (
-    <Card tight data-card="impl" className={quizOk ? undefined : "opacity-60"}>
-      <CardHeader
-        title="Implementation"
-        badges={done ? <Pill tone="good">All levels passed</Pill> : quizOk ? <Pill>{p.impl.passed.length} of {p.impl.levels.length} levels</Pill> : <Pill>{LOCK} After passing the quiz</Pill>}
-      />
-      <span className="text-xs text-muted">
-        This paper is {p.impl.kind === "full" ? "fully" : "partly"} implementable: every level is required. If a level can't be done here (data, a GPU, cost), change the paper's implementability on its path.
-      </span>
-      <ol className="flex flex-col gap-1 text-[12.5px]">
-        {p.impl.levels.map((lv) => (
-          <li key={lv} className="flex items-center gap-2">
-            <span className="pnum" data-done={p.impl.passed.includes(lv)}>
-              {p.impl.passed.includes(lv) ? "✓" : lv}
-            </span>
-            Level {lv} · {names[lv]}
-          </li>
-        ))}
-      </ol>
-      {quizOk && !done && (
-        <Button size="sm" variant="primary" className="self-start" asChild>
-          <Link to="/paths/$pathId/papers/$nodeId/implement" params={{ pathId: p.path_id, nodeId: p.node_id }} search={{}}>
-            Open implementation
-          </Link>
-        </Button>
-      )}
-    </Card>
-  );
-}
-
 function FinishCard({ s, page0 }: { s: Steps; page0: number }) {
   const qc = useQueryClient();
   const toast = useToast((t) => t.show);
@@ -111,7 +78,7 @@ function FinishCard({ s, page0 }: { s: Steps; page0: number }) {
       <CardHeader title="Finish" badges={s.finished ? <Pill tone="good">Finished</Pill> : undefined} />
       {s.finished ? (
         <>
-          <span className="text-xs text-muted">Done: the passes, the quiz and implementation.</span>
+          <span className="text-xs text-muted">Done: the passes and the quiz.</span>
           <Button size="sm" variant="ghost" className="self-start" onClick={() => mark.mutate(false)} disabled={mark.isPending}>
             Mark not finished
           </Button>
@@ -129,23 +96,23 @@ function FinishCard({ s, page0 }: { s: Steps; page0: number }) {
 }
 
 /** Under the passes: what follows them, for a primary paper. */
-export function StepCards({ s, page0 }: { s: Steps; page0: number }) {
+export function StepCards({ s, page0, title }: { s: Steps; page0: number; title: string }) {
   const p = s.paths[0];
   if (!s.primary || !p) return null;
   return (
     <div className="flex flex-col gap-2" data-testid="step-cards">
       <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Then</span>
       <QuizCard s={s} p={p} />
-      {p.impl.required && <ImplCard p={p} />}
       <FinishCard s={s} page0={page0} />
+      <ReproduceCard paperId={s.paper_id} title={title} pathId={p.path_id} />
     </div>
   );
 }
 
 /** Finish pressed early: what's left, and the way to the next step. */
 export function BeforeFinish({ anchor, s, onClose, onGo }: { anchor: Anchor; s: Steps; onClose: () => void; onGo: (card: string) => void }) {
-  const card = s.next === "passes" ? "passes" : s.next === "quiz" ? "quiz" : s.next === "impl" ? "impl" : "finish";
-  const label = s.next === "passes" ? `Go to pass ${s.passes.next}` : s.next === "quiz" ? "Go to the quiz" : s.next === "impl" ? "Go to implementation" : "Finish";
+  const card = s.next === "passes" ? "passes" : s.next === "quiz" ? "quiz" : "finish";
+  const label = s.next === "passes" ? `Go to pass ${s.passes.next}` : s.next === "quiz" ? "Go to the quiz" : "Finish";
   return (
     <Popover anchor={anchor} onClose={onClose} label="Before you finish" width={300}>
       <b className="text-[13px]">Before you finish</b>

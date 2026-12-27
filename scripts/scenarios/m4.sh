@@ -69,9 +69,9 @@ S)  # setup through the API (the same calls the UI makes): fake model, synthetic
 Q)  # quiz: written while you read, answered, graded, unlocks, review cards, retake, require-pass
   N1=$(NODE1); PID=$(PATHID); PP=$(PAPER1)
   go "/read/$PP?node=$N1"; sleep 2
-  check Q1 "reader of a path paper: stepper Read → Quiz → Implement, back link to the path, Quiz button" '
-    await waitFor(()=>q("nav.psteps")); const s = txt("nav.psteps"); const b = q("[data-testid=reader-quiz]");
-    return [/Read.*Quiz.*Implement/.test(s) && !!b && !!qa("a").find(a=>norm(a.innerText)==="Path" && /\/paths\//.test(a.getAttribute("href"))), s+" · button: "+norm(b?.innerText)];'
+  check Q1 "reader of a path paper: stepper Read → Quiz (Reproduce an optional chip beside it), back link to the path, Quiz button" '
+    await waitFor(()=>q("nav.psteps")); const s = txt("nav.psteps"); const b = q("[data-testid=reader-quiz]"); const c = await waitFor(()=>q("[data-testid=reproduce-chip]"),5000);
+    return [/Read.*Quiz/.test(s) && !/Implement/.test(s) && !!c && !q("nav.psteps").contains(c) && !!b && !!qa("a").find(a=>norm(a.innerText)==="Path" && /\/paths\//.test(a.getAttribute("href"))), s+" · button: "+norm(b?.innerText)];'
   for p in 2 3; do fill 'input[aria-label="Page number"]' "$p"; $AB press Enter >/dev/null; sleep 1; done
   # reading heartbeats come every 15 s of active reading; three of them, one per page, as the reader sends them
   for p in 0 1 2; do apiSh PUT /papers/$PP/progress "{\"page\":$p,\"active_s\":15}" >/dev/null; done

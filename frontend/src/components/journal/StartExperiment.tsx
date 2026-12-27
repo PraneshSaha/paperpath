@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { journal, type PaperBrief } from "../../lib/journal";
+import { journal, type PaperBrief, type Purpose } from "../../lib/journal";
 import { isPaid, runnerLabel, useRunners, type Machine } from "../../lib/runners";
 import { MachinePicker } from "../impl/MachinePicker";
 import { usableRunners } from "../impl/RunnerPicker";
@@ -30,13 +30,19 @@ export function StartExperimentDrawer({
   /** the questions to test (M11) */
   itemIds?: string[] | null;
   onClose: () => void;
-  prefill?: { title: string; hypothesis: string; papers: PaperBrief[]; from?: string };
+  /** `purpose` (M16): link that paper as the experiment's pass 4 or Reproduce paper; `doneWhen` goes into main.py */
+  prefill?: { title: string; hypothesis: string; papers: PaperBrief[]; from?: string; purpose?: { kind: Purpose; paperId: number }; doneWhen?: string };
 }) {
   const testing = Boolean(itemIds?.length);
   const description = testing ? "Everything here can be changed later." : prefill?.from ? `From ${prefill.from}. Everything here can be changed later.` : "A folder you edit and run, with its own journal.";
   return (
     <Drawer open={open} onOpenChange={(v) => !v && onClose()} title={testing ? "Test in an experiment" : "Start an experiment"} description={description}>
-      {open && (testing ? <TestQuestions key={itemIds!.join(",")} itemIds={itemIds!} onClose={onClose} /> : <ExperimentForm onClose={onClose} title={prefill?.title} hypothesis={prefill?.hypothesis} papers={prefill?.papers} />)}
+      {open &&
+        (testing ? (
+          <TestQuestions key={itemIds!.join(",")} itemIds={itemIds!} onClose={onClose} />
+        ) : (
+          <ExperimentForm onClose={onClose} title={prefill?.title} hypothesis={prefill?.hypothesis} papers={prefill?.papers} purpose={prefill?.purpose} doneWhen={prefill?.doneWhen} />
+        ))}
     </Drawer>
   );
 }
@@ -138,12 +144,16 @@ function ExperimentForm({
   title: t0 = "",
   hypothesis: h0 = "",
   papers: p0 = [],
+  purpose,
+  doneWhen,
 }: {
   onClose: () => void;
   itemIds?: string[];
   title?: string;
   hypothesis?: string;
   papers?: PaperBrief[];
+  purpose?: { kind: Purpose; paperId: number };
+  doneWhen?: string;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -163,7 +173,15 @@ function ExperimentForm({
   const [machines, setMachines] = useState<Partial<Record<"modal" | "runpod", Machine>>>({});
   const create = useMutation({
     mutationFn: async () => {
-      const r = await journal.create({ title: title.trim(), hypothesis: hypothesis.trim(), paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)), item_ids: itemIds });
+      const r = await journal.create({
+        title: title.trim(),
+        hypothesis: hypothesis.trim(),
+        paper_ids: papers.map((p) => p.id).filter((id) => on.has(id)),
+        item_ids: itemIds,
+        pass4_paper_id: purpose?.kind === "pass4" ? purpose.paperId : null,
+        reproduce_paper_id: purpose?.kind === "reproduce" ? purpose.paperId : null,
+        done_when: doneWhen ?? "",
+      });
       if (runner && runner.id !== dflt?.id) await journal.update(r.id, { runner_id: runner.id });
       if (paid && machines[paid]) await journal.setMachine(r.id, paid, machines[paid] ?? null);
       return r;
@@ -171,6 +189,10 @@ function ExperimentForm({
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["journal"] });
       void qc.invalidateQueries({ queryKey: ["bank"] });
+      if (purpose) {
+        void qc.invalidateQueries({ queryKey: ["passes", purpose.paperId] });
+        void qc.invalidateQueries({ queryKey: ["reproduce", purpose.paperId] });
+      }
       onClose();
       toast(itemIds?.length ? `Experiment created · ${itemIds.length} question${itemIds.length === 1 ? "" : "s"} under test` : "Experiment created");
       void navigate({ to: "/journal/$expId", params: { expId: r.id } });
@@ -234,6 +256,7 @@ function ExperimentForm({
         </div>
       )}
       <Callout tone="info">
+        {purpose && <>Linked as this paper's {purpose.kind === "pass4" ? "pass 4 experiment" : "reproduction"}. Add a notebook from the experiment page. </>}
         A folder is made for it with <code>main.py</code> and <code>requirements.txt</code>, under <code>~/.paperpath/experiments/</code>.
         {itemIds?.length ? " The questions show on it, under test." : null}
       </Callout>

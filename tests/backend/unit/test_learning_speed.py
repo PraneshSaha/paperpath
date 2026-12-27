@@ -131,10 +131,10 @@ def test_a_paper_that_isnt_primary_gets_slots_with_no_pass(c):
     assert slots(c, pid)[0][3] is None
 
 
-def test_beats_go_to_the_lowest_pass_not_done_and_old_slots_keep_theirs(c):
+def test_beats_go_to_the_lowest_pass_not_done_and_old_slots_keep_theirs(c, tmp_path):
     pid = primary_paper(c)
     beat(c, pid, at(0))
-    passes.set_done(c, pid, 1, True)
+    passes.set_done(c, tmp_path, pid, 1, True)
     c.execute("UPDATE pass_progress SET done_at = ? WHERE paper_id = ?", (at(1).isoformat(), pid))
     beat(c, pid, at(2))
     c.execute("DELETE FROM pass_progress WHERE paper_id = ? AND pass_no = 1", (pid,))  # un-marked

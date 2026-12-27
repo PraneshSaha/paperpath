@@ -71,6 +71,8 @@ function PathView({ p }: { p: Path }) {
   const retryFresh = useEdit(p.id, () => paths.retry(p.id, true), "Rebuilding from scratch");
   const next = p.nodes.find((n) => n.status === "reading" && n.in_library) ?? p.nodes.find((n) => (n.status === "available" || n.status === "retake") && n.in_library);
   const impl = p.nodes.filter((n) => n.impl && n.impl !== "theory").length;
+  // M16: the optional Reproduce goal, counted on its own (one per paper)
+  const reproduced = new Set(p.nodes.filter((n) => n.reproduce?.status === "done").map((n) => n.paper_id)).size;
   const nPrimary = p.nodes.filter((n) => n.primary === "primary").length;
   const nSuggested = p.nodes.filter((n) => n.primary === "suggested").length;
   const acceptAll = useAcceptAll(p.id);
@@ -95,6 +97,7 @@ function PathView({ p }: { p: Path }) {
               {p.source === "openalex" ? "OpenAlex" : "Semantic Scholar"}
               {p.model ? ` · ${p.model}` : ""}
               {nPrimary + nSuggested > 0 ? ` · ${nPrimary} primary${nSuggested ? ` · ${nSuggested} suggested` : ""}` : ""}
+              {reproduced > 0 ? <span data-testid="path-reproduced"> · {reproduced} reproduced</span> : null}
             </span>
           )}
         </div>
@@ -506,11 +509,11 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
         <Button
           size="sm"
           disabled={draft || !n.impl || n.impl === "theory"}
-          title={draft ? "Exercises open once the path is finalised" : !n.impl || n.impl === "theory" ? "This paper has nothing to implement on its own" : undefined}
-          onClick={() => void navigate({ to: "/paths/$pathId/papers/$nodeId/implement", params: { pathId: p.id, nodeId: n.id }, search: {} })}
-          data-testid="node-implement"
+          title={draft ? "Guided reproduction opens once the path is finalised" : !n.impl || n.impl === "theory" ? "This paper has nothing to reproduce on its own" : "Guided reproduction: optional, never a step"}
+          onClick={() => void navigate({ to: "/paths/$pathId/papers/$nodeId/reproduce", params: { pathId: p.id, nodeId: n.id }, search: {} })}
+          data-testid="node-reproduce"
         >
-          Implement
+          {n.reproduce?.status === "done" ? "✓ Reproduced" : "Reproduce"}
         </Button>
         {draft && (
           <Button variant="danger" size="sm" onClick={() => remove.mutate(undefined)} disabled={remove.isPending}>

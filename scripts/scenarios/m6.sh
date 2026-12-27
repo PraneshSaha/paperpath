@@ -41,7 +41,7 @@ PATHID() { sql "select id from paths where status='active' and parent_path_id is
 NODE1() { sql "select id from path_nodes where path_id='$(PATHID)' order by order_idx limit 1"; }
 PAPER1() { sql "select paper_id from path_nodes where id='$(NODE1)'"; }
 LEVEL() { sql "select l.id from impl_levels l join impl_exercises e on e.id=l.exercise_id where e.path_node_id='$(NODE1)' and l.level=$1"; }
-IMPL() { echo "/paths/$(PATHID)/papers/$(NODE1)/implement${1:+?level=$1}"; }
+IMPL() { echo "/paths/$(PATHID)/papers/$(NODE1)/reproduce${1:+?level=$1}"; }   # Guided reproduction (M16)
 LASTRUN() { sql "select id from impl_runs where kind='tests' order by created_at desc, rowid desc limit 1"; }
 setCode() { js "const ed = await waitFor(()=>window.__ppEditor); ed.focus(); ed.setValue($1); return 'ok';" >/dev/null; sleep 1.2; }
 solution() {

@@ -157,9 +157,13 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
     from paperpath.services import passes  # M7: PaperPath suggests primary papers, the learner decides
 
     primary = passes.primary_states(c, path_id)
+    from paperpath.services import reproduce  # M16: the optional Reproduce goal, counted on its own
+
+    goals = reproduce.statuses(c, pids)
     for n in nodes:
         n["primary"] = primary.get(n["paper_id"], "none")
         n["passes"] = passes.pass_strip(c, n["paper_id"]) if n["primary"] == "primary" else None
+        n["reproduce"] = {"status": goals[n["paper_id"]]} if n["paper_id"] in goals else None
     q = ",".join("?" * len(pids)) or "NULL"
     edges = [
         {"src": s, "dst": d, "kind": k}

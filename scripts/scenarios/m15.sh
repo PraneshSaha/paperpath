@@ -49,39 +49,7 @@ PB() { ANCHOR 1; }
 EXPN() { sql "select id from experiments where deleted_at is null and title='$1' limit 1"; }
 slots() { sql "select count(*) from focus_slots where $1"; }
 
-server_up() {
-  [ -n "${STATIC:-}" ] || { echo "  (STATIC not set: refusing to serve the live static folder)"; return 1; }
-  mkdir -p $HOMEDIR $WORK/wheels
-  [ -n "$(ls $WORK/wheels 2>/dev/null)" ] || (cd $ROOT && uv run python -m tests.backend.fixtures.ppzq_wheels $WORK/wheels >/dev/null)
-  (cd "$ROOT" && env PYTHONPATH=$ROOT PAPERPATH_HOME=$HOMEDIR PAPERPATH_DEV=1 PAPERPATH_SCHOLAR=synthetic PAPERPATH_STATIC_DIR=$STATIC \
-    PYTHON_KEYRING_BACKEND=tests.backend.fixtures.file_keyring.FileKeyring PP_TEST_KEYRING=$WORK/keyring.json \
-    UV_OFFLINE=1 UV_CACHE_DIR=$WORK/uvcache UV_FIND_LINKS=$WORK/wheels \
-    nohup uv run paperpath serve --port ${BASE##*:} >> $WORK/server.log 2>&1 & echo $! > $WORK/server.pid)
-  for i in $(seq 1 60); do curl -s $BASE/api/health >/dev/null && return 0; sleep 1; done; echo "  (server didn't start)"
-}
-server_down() {
-  [ -s "$WORK/server.pid" ] || return 0
-  local p=$(cat "$WORK/server.pid"); pkill -TERM -P $p 2>/dev/null; kill -TERM $p 2>/dev/null
-  for i in $(seq 1 30); do curl -s $BASE/api/health >/dev/null || break; sleep 0.5; done
-  : > "$WORK/server.pid"
-}
-
-# a notebook in experiment $1 whose env is this repo's python (it has ipykernel), so nothing is installed
-nb_ready() {
-  local e=$1 rel h
-  rel=$(apiSh POST /experiments/$e/notebooks '{"name":"explore"}' | jget "['path']")
-  h=$(apiSh GET /experiments/$e | jget "['nb_env']['hash']")
-  mkdir -p $HOMEDIR/envs/$h/bin
-  printf '#!/bin/sh\nexec "%s" "$@"\n' "$ROOT/.venv/bin/python" > $HOMEDIR/envs/$h/bin/python; chmod 755 $HOMEDIR/envs/$h/bin/python
-  sql "update impl_envs set status='ready' where hash='$h'"
-  echo $rel
-}
-kernel_up() {  # kernel_up EID REL: start a kernel and wait for idle
-  apiSh POST "/experiments/$1/notebook/kernel?path=$2" >/dev/null
-  for i in $(seq 1 60); do [ "$(apiSh GET "/experiments/$1/notebook?path=$2" | jget "['kernel']['status']" 2>/dev/null)" = idle ] && return 0; sleep 1; done; return 1
-}
-kernel_down() { apiSh POST "/experiments/$1/notebook/kernel/stop?path=$2" >/dev/null; }
-first_cell() { apiSh GET "/experiments/$1/notebook?path=$2" | jget "['cells'][0]['id']"; }
+# server_up/server_down, nb_ready, kernel_up/kernel_down, first_cell: lib.sh (shared with m16.sh)
 # beat for $1 seconds: real key presses into the focused page every 5 s (the idle rule needs input)
 keep_busy() { local n=$(( $1 / 5 )) i; for i in $(seq 1 $n); do $AB press Shift >/dev/null 2>&1; sleep 5; done; }
 

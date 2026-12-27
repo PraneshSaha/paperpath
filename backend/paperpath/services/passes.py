@@ -25,9 +25,13 @@ MAX_ANSWER = 20_000
 
 
 class PassError(Exception):
-    def __init__(self, msg: str, status: int = 400) -> None:
+    """`missing` (M16): what a refused Mark done still needs, e.g. ["code"]; the API returns it with the
+    message as a structured detail."""
+
+    def __init__(self, msg: str, status: int = 400, missing: list[str] | None = None) -> None:
         super().__init__(msg)
         self.status = status
+        self.missing = missing
 
 
 def _now() -> str:
@@ -315,7 +319,40 @@ def done_passes(c: sqlite3.Connection, paper_id: int) -> list[int]:
     ]
 
 
-def set_done(c: sqlite3.Connection, paper_id: int, pass_no: int, done: bool) -> None:
+def needs_code(pass_no: int) -> bool:
+    """Whether this pass's Mark done needs code run (the template's `needs_code`, M16)."""
+    return bool(template()[pass_no - 1].get("needs_code"))
+
+
+def code_evidence(c: sqlite3.Connection, home: Path, paper_id: int) -> dict[str, Any]:
+    """{ok, experiment_id, at, how}: whether the learner's code ran successfully at least once in an
+    experiment linked as this paper's pass 4 (M16 §16.1.5), the earliest time, and which kind it was."""
+    from paperpath.services import code_runs
+
+    eids = [
+        r[0]
+        for r in c.execute(
+            "SELECT x.experiment_id FROM experiment_papers x JOIN experiments e ON e.id = x.experiment_id "
+            "WHERE x.paper_id = ? AND x.purpose = 'pass4' AND e.deleted_at IS NULL",
+            (paper_id,),
+        )
+    ]
+    best: dict[str, Any] = {"ok": False, "experiment_id": None, "at": None, "how": None}
+    for eid, ev in code_runs.evidence(c, home, eids).items():
+        if ev["ok"] and (best["at"] is None or ev["at"] < best["at"]):
+            best = {"ok": True, "experiment_id": eid, "at": ev["at"], "how": ev["how"]}
+    return best
+
+
+CODE_NEEDED = (
+    "Pass 4 needs some code: run a cell or the experiment's command at least once in a pass 4 experiment."
+)
+
+
+def set_done(c: sqlite3.Connection, home: Path, paper_id: int, pass_no: int, done: bool) -> None:
+    """Mark a pass done or reopen it. On a primary paper, passes go in order and a `needs_code` pass needs
+    code run (checked in the caller's write transaction, with the insert, so a racing soft delete of the
+    experiment can't let it through). A pass already done stays done: nothing here reopens one."""
     if pass_no not in PASSES:
         raise PassError("Passes are numbered 1 to 5.")
     if done:
@@ -325,6 +362,13 @@ def set_done(c: sqlite3.Connection, paper_id: int, pass_no: int, done: bool) -> 
             steps.require_pass_order(c, paper_id, pass_no)  # a primary paper's passes go in order (M10a)
         except steps.StepsError as e:
             raise PassError(str(e), e.status) from None
+        if (
+            needs_code(pass_no)
+            and pass_no not in done_passes(c, paper_id)
+            and steps.is_primary(c, paper_id)
+            and not code_evidence(c, home, paper_id)["ok"]
+        ):
+            raise PassError(CODE_NEEDED, 409, missing=["code"])
         c.execute(
             "INSERT OR IGNORE INTO pass_progress(paper_id, pass_no, done_at) VALUES (?,?,?)",
             (paper_id, pass_no, _now()),
@@ -375,7 +419,9 @@ def pass_review(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str
     answer}]}, in the pass's order. The one source for "Discuss this pass", its score and the score's hash
     (M14 §14.1.4). Pass 2's questions are the path's dimensions (the most recent path the paper is primary on,
     if none given), and `path_id` is the path used (None for other passes). Answers are the learner's text,
-    UNTRUSTED: whoever puts them in a prompt passes them through `data_text`."""
+    UNTRUSTED: whoever puts them in a prompt passes them through `data_text`. An answer filled by a mechanism
+    suggestion (M16 §16.1.9) is marked: unedited → kind "own" with `from_suggestion`; added to → `suggested`
+    (the filled text) and `added` (the learner's own part)."""
     if pass_no not in PASSES:
         raise PassError("Passes are numbered 1 to 5.")
     spec = template()[pass_no - 1]
@@ -391,11 +437,17 @@ def pass_review(c: sqlite3.Connection, paper_id: int, pass_no: int, path_id: str
     else:
         path_id = None
         qs = [(f"{spec['key']}.{q['key']}", q.get("kind", "paper"), q["text"]) for q in spec["questions"]]
+    from paperpath.services import mechanisms
+
+    filled = mechanisms.filled_texts(c, paper_id)
     return {
         "title": spec["title"],
         "path_id": path_id,
         "items": [
-            {"key": k, "kind": kind, "question": t, "answer": a.get(k, "").strip()} for k, kind, t in qs
+            mechanisms.mark_suggested(
+                {"key": k, "kind": kind, "question": t, "answer": a.get(k, "").strip()}, filled.get(k, [])
+            )
+            for k, kind, t in qs
         ],
     }
 

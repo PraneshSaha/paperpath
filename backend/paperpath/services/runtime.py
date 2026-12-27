@@ -76,6 +76,10 @@ class Runtime:
 
             if pass_scores.sweep_interrupted(c):
                 log.info("marked pass scores interrupted by the last shutdown as failed")
+            from paperpath.services import mechanisms
+
+            if mechanisms.sweep_interrupted(c):
+                log.info("marked mechanism suggestions interrupted by the last shutdown as failed")
             if reopened := steps.reopen_unmet(c):  # primary papers finished before their steps (M10a)
                 log.info("reopened %d primary paper(s) finished before their steps", len(reopened))
         from paperpath.services import focus
@@ -131,6 +135,9 @@ class Runtime:
         from paperpath.services import pass_scores
 
         await pass_scores.stop_all(self)  # running pass scores end as failed; Score again starts over
+        from paperpath.services import mechanisms
+
+        await mechanisms.stop_all(self)  # running suggestions end as failed (M16)
         if "kernels" in self.parts:  # stops following; the kernels themselves keep running
             await self.parts["kernels"].shutdown()
         if "impl" in self.parts:

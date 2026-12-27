@@ -18,11 +18,12 @@ import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Card } from "../../components/ui/card";
 import { ErrorText, Field } from "../../components/ui/field";
+import { Modal } from "../../components/ui/modal";
 import { Pill } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { impl, useLiveLog } from "../../lib/impl";
-import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type ContinueFrom, type Experiment, type ExperimentStatus } from "../../lib/journal";
+import { duration, EXPERIMENT_STATUSES, journal, limitLabel, TIME_LIMITS, type ContinueFrom, type Experiment, type ExperimentStatus, type PaperBrief } from "../../lib/journal";
 import { ExperimentVolumes, RunVolumes } from "../../components/volumes/ExperimentVolumes";
 import { workspace } from "../../lib/workspace";
 import { shortTitle } from "../../lib/onward";
@@ -107,6 +108,7 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
   const toast = useToast((s) => s.show);
   const navigate = useNavigate();
   const [linking, setLinking] = useState(false);
+  const [unlinking, setUnlinking] = useState<PaperBrief | null>(null); // a link with a purpose (M16): ask first
   const [confirm, setConfirm] = useState(false);
   const [discuss, setDiscuss] = useState(false);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["journal"] });
@@ -174,11 +176,39 @@ function Header({ e, onStatus }: { e: Experiment; onStatus: (s: ExperimentStatus
             <Link to="/read/$paperId" params={{ paperId: String(p.id) }} className="hover:underline">
               {shortTitle(p.title)}
             </Link>
-            <button type="button" aria-label={`Unlink ${p.title}`} className="text-muted hover:text-fg" onClick={() => link.mutate({ id: p.id, on: false })}>
+            {p.purpose && (
+              <span className="text-muted" data-testid="paper-purpose">
+                · {p.purpose === "pass4" ? "pass 4" : "Reproduce"}
+              </span>
+            )}
+            <button type="button" aria-label={`Unlink ${p.title}`} className="text-muted hover:text-fg" onClick={() => (p.purpose ? setUnlinking(p) : link.mutate({ id: p.id, on: false }))}>
               ×
             </button>
           </Pill>
         ))}
+        {unlinking && (
+          <Modal
+            open
+            onOpenChange={(v) => !v && setUnlinking(null)}
+            title={`Unlink ${shortTitle(unlinking.title)}?`}
+            description={
+              unlinking.purpose === "pass4"
+                ? "This experiment is that paper's pass 4 experiment. Unlinked, its code no longer counts toward pass 4."
+                : "This experiment counts toward that paper's Reproduce goal. Unlinked, it no longer does."
+            }
+            testId="unlink-confirm"
+            footer={
+              <>
+                <Button onClick={() => setUnlinking(null)} data-testid="unlink-keep">
+                  Keep linked
+                </Button>
+                <Button variant="danger" onClick={() => (link.mutate({ id: unlinking.id, on: false }), setUnlinking(null))} data-testid="unlink-ok">
+                  Unlink
+                </Button>
+              </>
+            }
+          />
+        )}
         <Button size="sm" variant="ghost" onClick={() => setLinking((v) => !v)}>
           + Link paper
         </Button>

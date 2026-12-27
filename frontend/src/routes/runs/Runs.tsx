@@ -84,7 +84,7 @@ export function RunsPage() {
                         </>
                       ) : r.path_id && r.node_id ? (
                         <>
-                          <Link to="/paths/$pathId/papers/$nodeId/implement" params={{ pathId: r.path_id, nodeId: r.node_id }} search={{ level: r.level ?? 1 }} className="text-accent hover:underline">
+                          <Link to="/paths/$pathId/papers/$nodeId/reproduce" params={{ pathId: r.path_id, nodeId: r.node_id }} search={{ level: r.level ?? 1 }} className="text-accent hover:underline">
                             {r.paper_title ?? "Paper"}
                           </Link>
                           <span className="text-muted"> · level {r.level}</span>

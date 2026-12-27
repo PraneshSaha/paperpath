@@ -21,6 +21,8 @@ export interface PassSpec {
   hint: string;
   questions?: PassQuestion[];
   dimensions?: boolean;
+  /** M16: on a primary paper, Mark done needs code run in a pass 4 experiment */
+  needs_code?: boolean;
 }
 export interface Dimension {
   id: string;
@@ -46,7 +48,77 @@ export interface PaperPasses {
   grader: { ok: boolean; reason: string | null };
   /** M15: how long each pass took (null until the paper has a timed pass) */
   time: import("./speed").PaperTime | null;
+  /** M16: pass 4's suggestions, experiments and (primary papers) whether code has run */
+  pass4: Pass4;
 }
+
+// ---- pass 4: one core mechanism in code (docs/phases/M16.md) ----
+/** When the learner's code first ran successfully: a notebook cell that finished ok, or a succeeded command run. */
+export interface CodeRan {
+  ok: boolean;
+  at: string | null;
+  how: "cell" | "run" | null;
+}
+export interface Pass4Experiment {
+  id: string;
+  title: string;
+  status: import("./journal").ExperimentStatus;
+  /** "pass4": linked as pass 4's; null: this paper's, with no purpose yet */
+  purpose: "pass4" | null;
+  code: CodeRan;
+}
+export interface Pass4 {
+  suggestion: MechanismCard | null;
+  experiments: Pass4Experiment[];
+  /** whether an `impl` model can suggest */
+  model: { ok: boolean; reason: string | null };
+  /** primary papers only: code ran in a pass 4 experiment (Mark done needs it) */
+  code?: CodeRan & { experiment_id: string | null };
+}
+export interface Mechanism {
+  n: number;
+  name: string;
+  what: string;
+  why: string;
+  /** the learner's answers it builds on */
+  from: { key: string; question: string }[];
+  experiment: { data: string; setup: string; hours: number };
+  done_when: string;
+  /** 0-based; null when the quote wasn't found in the paper */
+  page0: number | null;
+  quote: string;
+}
+export interface MechanismCard {
+  id: string;
+  paper_id: number;
+  status: "running" | "done" | "failed";
+  error: string | null;
+  candidates: Mechanism[];
+  chosen_n: number | null;
+  chosen_at: string | null;
+  /** the pass 2/3 answers changed since */
+  stale: boolean;
+  /** there were no pass 2/3 answers to build on */
+  paper_only: boolean;
+  created_at: string;
+}
+/** What "Use this" writes (the server's mechanisms.fill_texts): the client's replace dialog shows it. */
+export function fillTexts(m: Mechanism): Record<"p4.mechanism" | "p4.plan", string> {
+  const e = m.experiment;
+  return {
+    "p4.mechanism": `${m.name}: ${m.what}\n\nWhy this one: `,
+    "p4.plan": `${e.setup} Data: ${e.data}. About ${e.hours} hours.\n\nDone when: ${m.done_when}`,
+  };
+}
+export const mechanisms = {
+  suggest: (paperId: number, again: boolean, pathId?: string | null) =>
+    post<{ suggestion_id: string; reused: boolean }>(`/papers/${paperId}/mechanisms`, { again, path_id: pathId ?? null }),
+  get: (id: string, pathId?: string | null) => get<MechanismCard>(`/mechanisms/${enc(id)}${pathId ? `?path_id=${enc(pathId)}` : ""}`),
+  /** n: null is Keep mine. 409 {current} when it would replace different text without `replace`. */
+  choose: (id: string, n: number | null, replace = false) =>
+    post<{ answers: Record<string, string>; strip: PassDot[] }>(`/mechanisms/${enc(id)}/choose`, { n, replace }),
+  stop: (id: string) => post<{ ok: boolean }>(`/mechanisms/${enc(id)}/stop`),
+};
 
 // ---- pass scores (docs/phases/M14.md) ----
 export type ScoreStatus = "running" | "done" | "failed";
@@ -85,6 +157,8 @@ export interface ScoredQuestion {
   answered: boolean;
   /** 0–4; null for an own answer */
   score: number | null;
+  /** M16: unedited text filled from a mechanism suggestion: not scored as the learner's */
+  from_suggestion?: boolean;
   anchor: string | null;
   right: ScorePoint[];
   wrong: ScorePoint[];
@@ -289,6 +363,9 @@ export function usePaperPasses(paperId: number, pathId: string | null, live = fa
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["passes", paperId, pathId], queryFn: () => passes.paper(paperId, pathId), refetchInterval: live ? 60_000 : false });
   useSSE(() => void qc.invalidateQueries({ queryKey: ["passes", paperId] }), ["passes.changed"]);
+  useSSE((ev) => {
+    if (ev.paper_id === paperId) void qc.invalidateQueries({ queryKey: ["passes", paperId] }); // pass 4's suggestions (M16)
+  }, ["mechanisms.changed"]);
   return q;
 }
 

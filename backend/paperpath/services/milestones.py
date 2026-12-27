@@ -102,11 +102,19 @@ def _notebook_has_code(p: Path) -> bool:
 
 
 def outside_changes(home: Path, eid: str) -> bool:
-    """The folder differs from the scaffold: main.py changed, an extra file, or a notebook with code.
-    requirements.txt isn't compared (live installs write it)."""
+    """The experiment's folder differs from the scaffold (`differs_from_scaffold`)."""
     from paperpath.services import experiments as exps
 
-    root = exps.folder(home, eid)
+    return differs_from_scaffold(exps.folder(home, eid))
+
+
+def differs_from_scaffold(root: Path, *, notebooks: bool = True) -> bool:
+    """A folder (an experiment's, or a run's code snapshot) differs from the seeded scaffold: main.py's code
+    changed, an extra file, or (with `notebooks`) a notebook with code. requirements.txt isn't compared (live
+    installs write it), nor a snapshot's COMMAND file. One rule for M15's First run and M16's pass 4 code
+    check; the pass 4 check passes notebooks=False, since a command run never executes a notebook."""
+    from paperpath.services import experiments as exps
+
     if not root.is_dir():
         return False
     for p in root.rglob("*"):
@@ -114,7 +122,7 @@ def outside_changes(home: Path, eid: str) -> bool:
         if rel.parts[0] in exps.SKIP_DIRS or rel.parts[0].startswith(".") or not p.is_file():
             continue
         name = rel.as_posix()
-        if name == "requirements.txt":
+        if name in ("requirements.txt", "COMMAND"):
             continue
         if name == "main.py":
             try:
@@ -124,7 +132,7 @@ def outside_changes(home: Path, eid: str) -> bool:
                 return True
             continue
         if p.suffix == ".ipynb":
-            if _notebook_has_code(p):
+            if notebooks and _notebook_has_code(p):
                 return True
             continue
         return True
@@ -159,14 +167,10 @@ def first_run_for_run(c: sqlite3.Connection, home: Path, rid: str) -> str | None
 def backfill(c: sqlite3.Connection) -> None:
     """First run from the earliest recorded cell request or run that reached running. Started coding and
     Done can't be told from what's stored, so they stay NULL."""
-    from paperpath.services.kernels import INSTALL_CELL
+    from paperpath.services import code_runs
 
     cand: dict[str, tuple[int, RunKind]] = {}
-    for eid, ts in c.execute(
-        "SELECT s.experiment_id, r.created_at FROM notebook_requests r JOIN notebook_sessions s ON s.id = r.session_id "
-        "WHERE r.state IN ('running','ok','error') AND r.cell_id != ?",
-        (INSTALL_CELL,),
-    ):
+    for eid, ts in code_runs.cell_requests(c, ("running", "ok", "error"), finished=False):
         t = focus.unix(ts)
         if eid not in cand or t < cand[eid][0]:
             cand[eid] = (t, "cell")

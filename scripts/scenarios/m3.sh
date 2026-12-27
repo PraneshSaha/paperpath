@@ -253,9 +253,9 @@ D)  # the detail card
     return [!!d && /not yet seen/i.test(t) && /Introduced by|Used by/i.test(t) && /On your paths/i.test(t), t.slice(0,140)];'
   shot D5-concept-card
   $AB press Escape >/dev/null; sleep 0.5
-  check D6 "on a draft, Read/Quiz/Implement are all off until the path is finalised" '
+  check D6 "on a draft, Read/Quiz/Reproduce are all off until the path is finalised" '
     const b = (n)=>btnIn(detail(),n); const st = (await P()).status;
-    return [st==="draft" && ["Read","Quiz","Implement"].every(n=>b(n)?.disabled), "status "+st+" · disabled: "+["Read","Quiz","Implement"].filter(n=>b(n)?.disabled)];'
+    return [st==="draft" && ["Read","Quiz","Reproduce"].every(n=>b(n)?.disabled), "status "+st+" · disabled: "+["Read","Quiz","Reproduce"].filter(n=>b(n)?.disabled)];'
   ;;
 
 E)  # draft edits: remove, add back, move, implementability, add by DOI, regenerate
