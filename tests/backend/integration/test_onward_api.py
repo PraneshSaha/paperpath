@@ -6,8 +6,9 @@ quiz result outlives its path and carries over, and combining paths keeps unfini
 
 from __future__ import annotations
 
+from tests.backend.conftest import build
 from tests.backend.integration.test_library_reader import wait_idle
-from tests.backend.integration.test_paths_api import ai, build, client  # noqa: F401
+from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 
 from paperpath.db.connect import open_connection
 
@@ -180,7 +181,7 @@ def test_combining_paths_keeps_unfinished_primary_papers_and_skips_what_youve_re
     on = {n["paper_id"]: n for n in c["nodes"]}
     assert keep in on and on[keep]["primary"] == "primary", "kept, and still primary"
     assert not set(on) & set(known)
-    assert c["built_from"] == "2 combined paths" and [p["id"] for p in c["parents"]] == [
+    assert c["built_from"] == "built from 2 combined paths" and [p["id"] for p in c["parents"]] == [
         a["id"],
         b["id"],
     ]

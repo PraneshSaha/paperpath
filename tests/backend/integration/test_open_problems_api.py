@@ -9,8 +9,9 @@ from __future__ import annotations
 import time
 import zlib
 
+from tests.backend.conftest import build
 from tests.backend.integration.test_library_reader import wait_idle
-from tests.backend.integration.test_paths_api import ai, build, client  # noqa: F401
+from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 
 from paperpath.db.connect import open_connection
 

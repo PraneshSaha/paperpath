@@ -328,6 +328,7 @@ _PAPER_REFS = (
     ("findings", "paper_id"),
     ("answer_candidates", "paper_id"),
     ("answer_candidates", "cites_paper_id"),
+    ("paths", "seed_paper_id"),  # the paper a path expands from (M18)
 )
 
 

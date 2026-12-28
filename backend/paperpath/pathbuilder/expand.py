@@ -54,7 +54,7 @@ async def expand(
         )[-5:]
     )
     for k in fwd_from:
-        got = await scholar.citing(pool.cands[k].rec, 25)
+        got = await scholar.citing_where([pool.cands[k].rec], limit=25)
         if not got:
             pool.log.append(f"no citing papers found for {pool.cands[k].rec.title!r}")
         for rec in got:
@@ -68,7 +68,7 @@ async def expand(
         for rec in await scholar.fetch(list(dict.fromkeys(r for r in refs if r not in pool.cands))):
             pool.add(rec, "backward1")
         for k in known:
-            for rec in await scholar.citing(pool.cands[k].rec, KNOWN_CITING):
+            for rec in await scholar.citing_where([pool.cands[k].rec], limit=KNOWN_CITING):
                 pool.add(rec, "forward")
         pool.log.append(f"onward from {len(known)} papers you've read")
     # recent (the frontier window) by citation count, and surveys
@@ -88,20 +88,22 @@ async def expand(
     pool.log.append(f"pool: {len(pool.cands)} papers, {pool.graph.number_of_edges()} citation edges")
 
 
-def cap(pool: Pool, limit: int = POOL_CAP) -> None:
-    """Keep anchors + seeds, then the most seed-similar papers up to the cap. Papers the learner has read
-    stay (why-not lists them) but don't count against the cap, nor pull its centre to the old topic."""
-    known = {k for k in pool.cands if pool.is_known(k) and k not in pool.anchors}
-    if len(pool.cands) - len(known) <= limit:
+def cap(pool: Pool, limit: int = POOL_CAP, *, centre: np.ndarray | None = None) -> None:
+    """Keep anchors + seeds (and an expansion's seed paper), then the papers closest to `centre` (the seeds'
+    centroid when not given) up to the cap. Papers the learner has read, and papers an expansion skips (on
+    the parent path), stay (why-not lists them) but don't count against the cap, nor pull its centre."""
+    exempt = {k for k in pool.cands if (pool.is_known(k) or pool.is_skipped(k)) and k not in pool.anchors}
+    if len(pool.cands) - len(exempt) <= limit:
         return
-    keep = (set(pool.anchors) | set(pool.seeds)) - known
-    vecs = [v for s in pool.seeds if s not in known and (v := pool.cands[s].vec) is not None]
-    centroid = np.mean(vecs, axis=0) if vecs else None
+    keep = (set(pool.anchors) | set(pool.seeds) | ({pool.seed_key} if pool.seed_key else set())) - exempt
+    if centre is None:
+        vecs = [v for s in pool.seeds if s not in exempt and (v := pool.cands[s].vec) is not None]
+        centre = np.mean(vecs, axis=0) if vecs else None
 
     def sim(k: str) -> float:
         v = pool.cands[k].vec
-        return cos(v, centroid) if v is not None and centroid is not None else 0.0
+        return cos(v, centre) if v is not None and centre is not None else 0.0
 
-    rest = sorted((k for k in pool.cands if k not in keep and k not in known), key=sim, reverse=True)
+    rest = sorted((k for k in pool.cands if k not in keep and k not in exempt), key=sim, reverse=True)
     for k in rest[max(0, limit - len(keep)) :]:
         del pool.cands[k]

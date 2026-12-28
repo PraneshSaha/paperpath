@@ -298,6 +298,125 @@ ANSWERS: dict[str, tuple[str, int, list[str], int, str | None, str, str | None]]
         None,
     ),
 }
+# Expanding from one paper (M18 §18.5): works citing Faster R-CNN (A4) or YOLO (B1), up to 3 hops, each with a
+# primary topic. They come back only from a `cites:` request that also has a full-text search, a topic filter,
+# `group_by` or `select=id` (the lineage walk), or that cites a LINEAGE work itself: no existing build sees them.
+GRASP = "robotic grasping with learned detectors"
+LINEAGE: dict[str, tuple[str, int, list[str], int, str, str | None]] = {
+    # hop 1 from A4: G1, G2, G3, M1, M3, O1. Hop 2: G4 (via G1), G5 (via G2), G7 (only via O1), M2. Hop 3: G6.
+    "G1": (
+        "Region proposal networks for robotic grasping",
+        2019,
+        ["A4"],
+        900,
+        f"Anchors and region proposals locate graspable parts: {GRASP} on a real arm.",
+        None,
+    ),
+    "G2": (
+        "Real-time grasp detection with single-shot networks",
+        2019,
+        ["A4", "B1"],
+        700,
+        f"A one-pass network predicts grasp rectangles in real time: {GRASP}.",
+        None,
+    ),
+    "G3": (
+        "Multi-object grasp detection from region features",
+        2020,
+        ["A4", "G1"],
+        400,
+        f"Region features shared across objects rank grasps in clutter: {GRASP}.",
+        None,
+    ),
+    "G4": (
+        "Grasp proposals transferred across robot embodiments",
+        2021,
+        ["G1"],
+        300,
+        f"Grasp proposals learned on one arm transfer to another: {GRASP} across embodiments.",
+        None,
+    ),
+    "G5": (
+        "Fast grasp detection for mobile manipulators",
+        2022,
+        ["G2"],
+        150,
+        f"A light single-shot detector runs on a mobile manipulator: {GRASP}.",
+        None,
+    ),
+    "G6": (
+        "Grasp transfer to soft grippers",
+        2023,
+        ["G4"],
+        60,
+        f"Transferred grasp proposals adapted to soft grippers: {GRASP} (three citation steps from A4).",
+        None,
+    ),
+    "G7": (
+        "Grasp pose detection transferred from traffic-sign detectors",
+        2023,
+        ["O1"],
+        80,
+        f"Detectors trained on traffic signs are fine-tuned to grasp poses: {GRASP}.",
+        None,
+    ),
+    "O1": (
+        "Faster R-CNN for traffic sign recognition",
+        2018,
+        ["A4"],
+        1200,
+        "Region proposals and anchors recognise traffic signs in road scenes.",
+        None,
+    ),
+    "M1": (
+        "Region proposal networks for lesion detection in CT scans",
+        2018,
+        ["A4"],
+        800,
+        "Anchors locate lesions in CT slices: lesion detection in medical images.",
+        None,
+    ),
+    "M2": (
+        "Single-shot lesion detection in mammograms",
+        2019,
+        ["B1", "M1"],
+        500,
+        "A single-shot network finds masses in mammograms: lesion detection at screening scale.",
+        None,
+    ),
+    "M3": (
+        "Two-stage lesion detection with feature pyramids",
+        2020,
+        ["A4"],
+        300,
+        "Region proposals over a feature pyramid improve lesion detection in small lesions.",
+        None,
+    ),
+}
+TOPICS = {  # primary topic id → name; every work has one
+    "T9101": "Object Detection",
+    "T9102": "Image Classification",
+    "T9103": "Protein Structure",
+    "T9104": "Machine Translation",
+    "T9201": "Robotic Grasping",
+    "T9202": "Medical Image Analysis",
+}
+
+
+def topic_of(k: str) -> str:
+    if k.startswith("G"):
+        return "T9201"
+    if k.startswith("M"):
+        return "T9202"
+    if k == "X1":
+        return "T9103"
+    if k == "X2":
+        return "T9104"
+    if k[0] in "IF" and k not in ("F2", "F3"):
+        return "T9102"
+    return "T9101"
+
+
 REVIEWS = {"SV", "SV2"}
 THESES = {"TH"}
 PAGES = {"SV": (1, 20), "SV2": (261, 318)}  # biblio page ranges: the in-depth survey is 58 pages
@@ -310,13 +429,17 @@ def doi_of(k: str) -> str:
     return f"10.5555/dev.{k.lower()}"
 
 
+def _row(k: str) -> tuple[str, int, list[str], int, str, str | None]:
+    return LINEAGE[k] if k in LINEAGE else WORLD[k]
+
+
 def work(k: str) -> dict[str, Any]:
     if k in ANSWERS:
         title, year, refs, cites, abs_, pd_, arxiv = ANSWERS[k]
         abstract: str | None = abs_
         pd: str | None = pd_
     else:
-        title, year, refs, cites, abstract, pd = WORLD[k]
+        title, year, refs, cites, abstract, pd = _row(k)
         arxiv = None
     words = (abstract or "").split()
     doi = doi_of(k)
@@ -340,11 +463,29 @@ def work(k: str) -> dict[str, Any]:
         "biblio": {"first_page": str(PAGES[k][0]), "last_page": str(PAGES[k][1])} if k in PAGES else {},
         "authorships": [{"author": {"display_name": "A. Researcher"}}],
         "primary_location": {"source": {"display_name": "Dev Proceedings"}},
+        "primary_topic": {"id": f"https://openalex.org/{topic_of(k)}", "display_name": TOPICS[topic_of(k)]},
     }
 
 
 def _refs(k: str) -> list[str]:
-    return ANSWERS[k][2] if k in ANSWERS else WORLD[k][2]
+    return ANSWERS[k][2] if k in ANSWERS else _row(k)[2]
+
+
+def _text(k: str) -> str:
+    v = ANSWERS[k] if k in ANSWERS else _row(k)
+    return f"{v[0]} {v[4] or ''}".lower()
+
+
+def _cites_n(k: str) -> int:
+    return (ANSWERS[k] if k in ANSWERS else _row(k))[3]
+
+
+def _only(w: dict[str, Any], select: str | None) -> dict[str, Any]:
+    """`select=a,b`: only the listed fields come back, as from OpenAlex."""
+    if not select:
+        return w
+    keep = set(select.split(","))
+    return {k: v for k, v in w.items() if k in keep}
 
 
 def _key(wid: str) -> str:
@@ -370,42 +511,74 @@ class SyntheticOpenAlex:
         p = dict(params or {})
         if "/works/" in url:  # a single work by doi
             ident = url.rsplit("/works/", 1)[1].lower()
-            for k in [*WORLD, *ANSWERS]:
+            for k in [*WORLD, *ANSWERS, *LINEAGE]:
                 if ident.endswith(f"doi:{doi_of(k)}") or ident.endswith(f"dev.{k.lower()}"):
                     return work(k)
             from paperpath.ingest.http import HttpError
 
             raise HttpError(404, url, "not found")
         f, q = str(p.get("filter", "")), str(p.get("search", "")).lower()
+        parts = dict(x.split(":", 1) for x in f.split(",") if ":" in x) if f else {}
+        topic = parts.get("primary_topic.id")
+        # the lineage walk's requests: a search or topic inside `cites:`, the topic counts, the bridge ids
+        walk = bool(q or topic or p.get("group_by") or p.get("select") == "id")
+        words = [w for w in q.replace(":", " ").split() if len(w) > 2]
         keys: list[str]
-        if f.startswith("openalex_id:"):
-            keys = [_key(x) for x in f.split(":", 1)[1].split("|")]
-        elif f.startswith("doi:"):
+        if "openalex_id" in parts:
+            keys = [_key(x) for x in parts["openalex_id"].split("|")]
+        elif "doi" in parts:
             keys = [
-                k for k in WORLD if any(d.endswith(f"dev.{k.lower()}") for d in f.split(":", 1)[1].split("|"))
+                k
+                for k in [*WORLD, *LINEAGE]
+                if any(d.endswith(f"dev.{k.lower()}") for d in parts["doi"].split("|"))
             ]
-        elif f.startswith("cites:"):
-            targets = {_key(x) for x in f.split(":", 1)[1].split("|")}
-            if p.get("sort") == "publication_date:desc":  # Find answers' newest page: the follow-ups too
+        elif "cites" in parts:
+            targets = {_key(x) for x in parts["cites"].split("|")}
+            if (
+                p.get("sort") == "publication_date:desc" and not walk
+            ):  # Find answers' newest page: follow-ups too
                 found = [k for k in [*WORLD, *ANSWERS] if targets & set(_refs(k))]
                 keys = sorted(found, key=lambda k: str(work(k)["publication_date"]), reverse=True)
             else:
-                keys = sorted(
-                    (k for k, v in WORLD.items() if targets & set(v[2])), key=lambda k: -WORLD[k][3]
-                )
-        elif "from_publication_date" in f:
-            since = f.split("from_publication_date:", 1)[1][:10]
+                pool = [*WORLD, *(LINEAGE if walk or targets & set(LINEAGE) else [])]
+                found = [k for k in pool if targets & set(_refs(k))]
+                if words:  # a search inside a filter needs every word (the plain search below: any word)
+                    found = [k for k in found if all(w in _text(k) for w in words)]
+                if topic:
+                    found = [k for k in found if topic_of(k) == topic]
+                keys = sorted(found, key=lambda k: (-_cites_n(k), k))
+        elif "from_publication_date" in parts:
+            since = parts["from_publication_date"][:10]
             keys = [k for k, v in WORLD.items() if (v[5] or f"{v[1]}-06-15") >= since and k[0] != "X"]
-        elif "type:review" in f:
+        elif "type" in parts and parts["type"] == "review":
             keys = sorted(REVIEWS)
         else:
-            words = [w for w in q.replace(":", " ").split() if len(w) > 2]
             scored = [(sum(w in (v[0] + " " + v[4]).lower() for w in words), k) for k, v in WORLD.items()]
             keys = [k for s, k in sorted(scored, key=lambda t: (-t[0], t[1])) if s > 0]
             exact = [k for k, v in WORLD.items() if q and v[0].lower().startswith(q[:40])]
             keys = list(dict.fromkeys(exact + keys))
-        keys = [k for k in keys if k in WORLD or k in ANSWERS][: int(p.get("per-page", 25))]
-        return {"results": [work(k) for k in keys]}
+        keys = [k for k in keys if k in WORLD or k in ANSWERS or k in LINEAGE]
+        if p.get("group_by") == "primary_topic.id":
+            import asyncio
+            import os
+
+            if delay := float(os.environ.get("PAPERPATH_DEV_TOPICS_DELAY", "0") or 0):
+                await asyncio.sleep(min(delay, 10.0))  # the scenario's "suggestions still loading"
+            counts: dict[str, int] = {}
+            for k in keys:
+                counts[topic_of(k)] = counts.get(topic_of(k), 0) + 1
+            groups = sorted(counts.items(), key=lambda t: (-t[1], t[0]))[: int(p.get("per-page", 25))]
+            return {
+                "meta": {"count": len(keys)},
+                "group_by": [
+                    {"key": f"https://openalex.org/{t}", "key_display_name": TOPICS[t], "count": n}
+                    for t, n in groups
+                ],
+            }
+        per = int(p.get("per-page", 25))
+        page = int(p.get("page", 1))
+        keys = keys[(page - 1) * per : page * per]
+        return {"results": [_only(work(k), p.get("select")) for k in keys]}
 
 
 def enabled() -> bool:

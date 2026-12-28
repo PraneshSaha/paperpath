@@ -34,10 +34,10 @@ export function CheckboxField({
   );
 }
 
-export function ErrorText({ error }: { error: unknown }) {
+export function ErrorText({ error, testId }: { error: unknown; testId?: string }) {
   if (!error) return null;
   return (
-    <p role="alert" className="text-[13px] text-bad">
+    <p role="alert" className="text-[13px] text-bad" data-testid={testId}>
       {error instanceof Error ? error.message : String(error)}
     </p>
   );

@@ -45,11 +45,13 @@ const newPath = createRoute({
   }),
 });
 const spike = createRoute({ getParentRoute: () => root, path: "/paths/spike", component: SpikeB });
-// The path page (dagre + d3-force) is its own chunk.
+// The path page (dagre + d3-force) is its own chunk. node: a node to select on arrival (an expansion's lineage
+// line links to its seed's node on the parent; an unknown id is ignored).
 const pathPage = createRoute({
   getParentRoute: () => root,
   path: "/paths/$pathId",
   component: lazyRouteComponent(() => import("./routes/paths/Path"), "PathPage"),
+  validateSearch: (s: Record<string, unknown>): { node?: string } => (typeof s.node === "string" && s.node ? { node: s.node.slice(0, 40) } : {}),
 });
 const library = createRoute({ getParentRoute: () => root, path: "/library", component: Library });
 // The reader (pdf.js) is its own chunk: the shell stays small.

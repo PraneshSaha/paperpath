@@ -74,7 +74,7 @@ export function PrimaryControl({ pathId, paperId, state, full }: { pathId: strin
     <span className={cn("inline-flex items-center gap-1.5", full ? "flex-wrap" : "flex-nowrap whitespace-nowrap")} onClick={stop} data-testid="primary-control" data-state={state}>
       {state === "suggested" ? (
         <>
-          <Pill className="pill-sugg" title="Suggested by PaperPath: a landmark this path is built around">
+          <Pill tone="acc" outline title="Suggested by PaperPath: a landmark this path is built around">
             Suggested
           </Pill>
           <Button size="sm" onClick={() => set(true)} disabled={m.isPending}>

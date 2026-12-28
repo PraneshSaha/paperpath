@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from paperpath.ingest.http import ScholarlyHttp
@@ -12,6 +13,13 @@ SELECT = (
     "id,doi,title,publication_year,cited_by_count,ids,primary_location,authorships,abstract_inverted_index,"
     "type,biblio,locations"
 )
+
+
+LEAN_SELECT = (
+    "id,doi,ids,title,type,publication_year,biblio,abstract_inverted_index"  # what the survey rules read
+)
+TOPIC_TTL_S = 86400  # a citing list grows: topic counts and lineage walks are at most a day old
+TOPIC_ID = re.compile(r"^T\d+$")
 
 
 def _abstract(inv: dict[str, list[int]] | None) -> str | None:
@@ -70,6 +78,16 @@ def to_record(w: dict[str, Any]) -> PaperRecord:
     )
 
 
+async def oa_id_of(oa: OpenAlex, rec: PaperRecord) -> str | None:
+    """`rec`'s OpenAlex work id: its own, or one lookup by DOI (an arXiv paper by arXiv's DOI). None when
+    OpenAlex doesn't know it. The one way every caller maps a paper to OpenAlex."""
+    if rec.openalex_id:
+        return rec.openalex_id
+    ident = f"doi:{rec.doi}" if rec.doi else (f"doi:10.48550/arxiv.{rec.arxiv_id}" if rec.arxiv_id else None)
+    work = await oa.work(ident) if ident else None
+    return work.openalex_id if work is not None else None
+
+
 class OpenAlex:
     def __init__(self, http: ScholarlyHttp) -> None:
         self.http = http
@@ -85,19 +103,6 @@ class OpenAlex:
                 return None
             raise
 
-    async def citing(self, openalex_id: str, limit: int = 50) -> list[PaperRecord]:
-        """Forward citations, most-cited first."""
-        data = await self.http.get_json(
-            f"{BASE}/works",
-            {
-                "filter": f"cites:{openalex_id}",
-                "sort": "cited_by_count:desc",
-                "per-page": min(limit, 200),
-                "select": SELECT,
-            },
-        )
-        return [to_record(w) for w in data.get("results") or []]
-
     async def search_title(self, title: str, limit: int = 5) -> list[PaperRecord]:
         data = await self.http.get_json(
             f"{BASE}/works",
@@ -108,6 +113,26 @@ class OpenAlex:
 
     async def by_doi(self, doi: str) -> PaperRecord | None:
         return await self.work(f"doi:{doi}")
+
+    async def group_topics(self, openalex_id: str, n: int = 6) -> tuple[int, list[dict[str, Any]]]:
+        """The most common primary topics among the works citing `openalex_id` (M18 §18.2.3), one request:
+        (how many works cite it, [{id: "T…", name, count}] by count). The `unknown` group is dropped; the
+        groups needn't add up to the total (some works have no primary topic)."""
+        data = await self.http.get_json(
+            f"{BASE}/works",
+            {"filter": f"cites:{openalex_id}", "group_by": "primary_topic.id", "per-page": n},
+            ttl_s=TOPIC_TTL_S,
+        )
+        groups: list[dict[str, Any]] = []
+        for g in data.get("group_by") or []:
+            tid = short_id(str(g.get("key") or ""))
+            if not tid or not TOPIC_ID.match(tid):
+                continue  # "unknown": works with no primary topic
+            groups.append(
+                {"id": tid, "name": str(g.get("key_display_name") or tid), "count": int(g.get("count") or 0)}
+            )
+        groups.sort(key=lambda g: -int(g["count"]))
+        return int((data.get("meta") or {}).get("count") or 0), groups[:n]
 
     async def references(self, openalex_id: str, limit: int = 200) -> list[PaperRecord]:
         """The works this paper cites (OpenAlex `referenced_works`), with metadata, in batches of 50."""

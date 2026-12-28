@@ -87,14 +87,22 @@ class FakeS2:
 
 
 class FakeOA:
+    """OpenAlex for an S2 build: an id lookup, and the citing query (works mapped to S2 by arXiv id)."""
+
+    def __init__(self) -> None:
+        self.http = self
+
     async def work(self, ident):
         return PaperRecord(title="x", openalex_id="W" + ident[-2:])
 
-    async def citing(self, oa_id, limit=25):
-        return [
-            PaperRecord(title=WORLD["E"][0], arxiv_id="00E"),
-            PaperRecord(title=WORLD["X"][0], arxiv_id="00X"),
-        ]
+    async def get_json(self, url, params=None, **_kw):
+        assert str((params or {}).get("filter", "")).startswith("cites:")
+        return {
+            "results": [
+                {"id": f"https://openalex.org/W{k}", "title": WORLD[k][0], "ids": {"arxiv": f"00{k}"}}
+                for k in ("E", "X")
+            ]
+        }
 
 
 class FakeArxiv:

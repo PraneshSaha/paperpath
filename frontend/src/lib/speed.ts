@@ -126,10 +126,11 @@ export function useLearningSpeed() {
 
 const PATH_EXP_EVENTS = ["journal.changed", "path.changed", "steps.changed", "library.changed"] as const;
 
-/** A path's Experiments card: experiments link, unlink, change status or get deleted; nodes come and go. */
-export function usePathExperiments(pathId: string) {
+/** A path's experiments (the card's counts and the paper table's column, one query): experiments link, unlink,
+ * change status or get deleted; nodes come and go. `enabled: false` on a draft (no column, no request). */
+export function usePathExperiments(pathId: string, { enabled = true }: { enabled?: boolean } = {}) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["path-experiments", pathId], queryFn: () => speed.path(pathId) });
+  const q = useQuery({ queryKey: ["path-experiments", pathId], queryFn: () => speed.path(pathId), enabled });
   useSSE((ev) => {
     if (ev.type === "path.changed" && ev.path_id && ev.path_id !== pathId) return;
     void qc.invalidateQueries({ queryKey: ["path-experiments", pathId] });

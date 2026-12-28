@@ -6,6 +6,7 @@ from __future__ import annotations
 import zlib
 
 import pytest
+from tests.backend.conftest import build
 from tests.backend.integration.test_library_reader import wait_idle
 
 from paperpath.llm import registry as reg
@@ -39,17 +40,6 @@ def ai(client, monkeypatch):
     )
     assert r.status_code in (200, 201), r.text
     return r.json()
-
-
-def build(client, **body) -> dict:
-    r = client.post(
-        "/api/paths", json={"topic": "R-CNN and fast object detection", "depth": "overview", **body}
-    )
-    assert r.status_code == 201, r.text
-    wait_idle(client, timeout=60)
-    p = client.get(f"/api/paths/{r.json()['id']}").json()
-    assert p["status"] == "draft", (p["status"], p["error"], p["steps"])
-    return p
 
 
 STEPS = [

@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from paperpath.ingest.records import PaperRecord
+
 log = logging.getLogger(__name__)
 
 MAX_SEEDS = 3
@@ -639,10 +641,12 @@ class Search:
                 if not ids:
                     continue
                 got = []
-                for sort in ("publication_date:desc", "cited_by_count:desc"):
-                    got += await self._works(
-                        {"filter": "cites:" + "|".join(ids), "sort": sort, "per-page": PAGE}, ttl
+                works = [PaperRecord(title="", openalex_id=i) for i in ids]
+                for sort in ("publication_date:desc", "cited_by_count:desc"):  # the one citing query (M18)
+                    page = await self.scholar.citing_where(
+                        works, sort=sort, fields="meta", limit=PAGE, ttl_s=ttl
                     )
+                    got += [r for r in page if r.title]
                 await self.stage(f"Follow-ups of {short(s['title'])}: {len({r.openalex_id for r in got})}")
                 recs += [record_of(r, "follow_up", s["paper_id"]) for r in got]
         # what's already in the list (Search more widely adds to it) and what was dismissed stay out
@@ -929,7 +933,6 @@ async def read_now(rt: Any, cid: str) -> dict[str, Any]:
     """Add the candidate to the library (and fetch its PDF when there's a source) and remember it was read.
     It is not linked to the question: Record answer does that."""
     from paperpath.ingest import resolver
-    from paperpath.ingest.records import PaperRecord
     from paperpath.services import library
 
     with rt.db.read() as c:

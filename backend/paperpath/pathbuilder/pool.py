@@ -12,6 +12,65 @@ from paperpath.ingest.records import PaperRecord
 from paperpath.pathbuilder.source import key_of
 
 
+def rec_ids(rec: PaperRecord, key: str | None = None) -> set[str]:
+    """Every id a record goes by, in one key space: S2 and OpenAlex ids as they are, "doi:…", "arxiv:…"."""
+    out = {x for x in (rec.s2_id, rec.openalex_id, key) if x}
+    if rec.doi:
+        out.add(f"doi:{rec.doi.lower()}")
+    if rec.arxiv_id:
+        out.add(f"arxiv:{rec.arxiv_id}")
+    return out
+
+
+def row_ids(r: dict[str, Any]) -> set[str]:
+    """The same ids for a `papers` row (s2_id, openalex_id, doi, arxiv_id)."""
+    rec = PaperRecord(
+        title=r.get("title") or "", s2_id=r.get("s2_id"), openalex_id=r.get("openalex_id"),
+        doi=r.get("doi"), arxiv_id=r.get("arxiv_id"),
+    )  # fmt: skip
+    return rec_ids(rec)
+
+
+def matches(rec: PaperRecord, key: str | None, ids: set[str], titles: set[str]) -> bool:
+    """`rec` is one of the papers in `ids`/`titles`: by any id, or by its normalised title (the same paper
+    found under another id). The one rule for "already read" and "skipped" (M8, M18)."""
+    return bool(rec_ids(rec, key) & ids) or bool(rec.title and rec.title_norm in titles)
+
+
+@dataclass
+class Match:
+    """A set of papers to recognise: their ids (rec_ids form), titles (title_norm) and pool keys."""
+
+    ids: set[str] = field(default_factory=set)
+    titles: set[str] = field(default_factory=set)
+    keys: set[str] = field(default_factory=set)  # restored from a saved draft (keys are paper ids there)
+
+    def hit(self, rec: PaperRecord, key: str | None = None) -> bool:
+        return bool(key and key in self.keys) or matches(rec, key, self.ids, self.titles)
+
+
+@dataclass
+class Skip:
+    """What an expansion never picks (M18 §18.2.8): the seed paper, the parent path's papers, the papers the
+    learner has read. Skipped papers still bridge to hop 2; they are just never picked."""
+
+    seed: Match = field(default_factory=Match)
+    parent: Match = field(default_factory=Match)
+    read: Match = field(default_factory=Match)
+    parent_title: str = ""
+    parent_gone: bool = False  # the parent path was deleted: only the seed and read papers are skipped
+
+    def why(self, rec: PaperRecord, key: str | None = None) -> str | None:
+        """ "seed" | "parent" | "read" | None (pickable as far as skipping goes)."""
+        if self.seed.hit(rec, key):
+            return "seed"
+        if self.parent.hit(rec, key):
+            return "parent"
+        if self.read.hit(rec, key):
+            return "read"
+        return None
+
+
 @dataclass
 class Candidate:
     rec: PaperRecord
@@ -59,20 +118,35 @@ class Pool:
     known_keys: set[str] = field(
         default_factory=set
     )  # restored from a saved draft (keys are paper ids there)
+    # M18: an expansion from one paper toward a direction. Only the lineage's direction matches are on topic
+    # (`direction_hits`), and the seed and the parent path's papers are never picked (`skip`).
+    mode: str = "topic"  # "topic" | "expand"
+    direction_hits: set[str] = field(default_factory=set)
+    seed_key: str | None = None
+    skip: Skip = field(default_factory=Skip)
+
+    def _matches(self, k: str, ids: set[str], titles: set[str]) -> bool:
+        c = self.cands.get(k)
+        if c is None:
+            return k in ids
+        return matches(c.rec, k, ids, titles)
 
     def is_known(self, k: str) -> bool:
         if k in self.known_keys:
             return True
         if not (self.known_ids or self.known_titles):
             return False
+        return self._matches(k, self.known_ids, self.known_titles)
+
+    def is_skipped(self, k: str) -> bool:
+        """The seed or a paper on the parent path (an expansion; read papers are `is_known`)."""
+        if self.mode != "expand":
+            return False
+        if k == self.seed_key:
+            return True
         c = self.cands.get(k)
-        if c is None:
-            return k in self.known_ids
-        r = c.rec
-        return bool(
-            {x for x in (r.s2_id, r.openalex_id, k) if x} & self.known_ids
-            or r.title_norm in self.known_titles
-        )
+        rec = c.rec if c is not None else PaperRecord(title="")
+        return self.skip.why(rec, k) in ("seed", "parent")
 
     def is_survey(self, k: str) -> bool:
         from paperpath.pathbuilder.surveys import is_survey
@@ -92,6 +166,12 @@ class Pool:
             m["companion"] = True
         if self.is_known(k):
             m["known"] = True
+        if k in self.direction_hits:
+            m["hit"] = True
+        if k == self.seed_key:
+            m["seed"] = True
+        elif self.is_skipped(k):
+            m["skip"] = True
         # the citations this build used, as paper ids. The shared citations table is the union of every
         # build's, so a draft reading it would order with links this build never had (seen live: a reload
         # found a chain the build didn't, and gave 5 stages for the build's 4)
@@ -113,6 +193,13 @@ class Pool:
             self.companions.add(k)
         if m.get("known"):
             self.known_keys.add(k)
+        if m.get("hit"):
+            self.direction_hits.add(k)
+        if m.get("seed"):
+            self.seed_key = k
+            self.skip.seed.keys.add(k)
+        if m.get("skip"):
+            self.skip.parent.keys.add(k)
 
     def left_out(self, k: str) -> bool:
         """Never picked automatically (still in the pool, and addable by hand): surveys and theses."""

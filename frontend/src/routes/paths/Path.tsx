@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { useConceptCard } from "../../components/path/ConceptDrawer";
-import { ScoreRows } from "../../components/path/bits";
+import { Carried, ScoreRows } from "../../components/path/bits";
+import { ExpandDrawer, expandedCount } from "../../components/path/Expand";
+import { PaperTable } from "../../components/path/PaperTable";
 import { useToast } from "../../components/toast";
-import { Segmented } from "../../components/ui/bits";
+import { PickList, Segmented } from "../../components/ui/bits";
 import { Button } from "../../components/ui/button";
 import { Callout } from "../../components/ui/callout";
 import { Card, CardHeader, Label } from "../../components/ui/card";
@@ -16,11 +18,10 @@ import { BusyPill, Pill, type Tone } from "../../components/ui/pill";
 import { QueryState } from "../../components/ui/state";
 import { Toolbar } from "../../components/ui/toolbar";
 import { post } from "../../lib/api";
-import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, usePath, type Impl, type Path, type PathNode, type Regen } from "../../lib/paths";
+import { DEPTH_LABEL, IMPL_LABEL, fmtK, paths, statusLabel, totalScore, useBuilderGate, usePath, type Impl, type Path, type PathNode, type Regen } from "../../lib/paths";
 import { NODE_STATUS_LABEL, nodeTone, quiz as quizApi } from "../../lib/learn";
 import { PathExperiments } from "../../components/path/PathExperiments";
 import { openProblems, type ExtendKind } from "../../lib/openProblems";
-import { cn } from "../../lib/utils";
 import { BuildProgress } from "./NewPath";
 import { CitationGraph, ConceptMap, SpineGraph } from "./graphs/Graphs";
 import { ComparisonView } from "./Comparison";
@@ -45,18 +46,26 @@ function useEdit<A>(id: string, fn: (a: A) => Promise<unknown>, done?: string) {
 
 export function PathPage() {
   const { pathId } = useParams({ from: "/paths/$pathId" });
+  const { node } = useSearch({ from: "/paths/$pathId" });
   const q = usePath(pathId);
   return (
     <QueryState pending={q.isPending} error={q.error}>
-      {q.data && <PathView p={q.data} />}
+      {q.data && <PathView key={`${q.data.id}:${node ?? ""}`} p={q.data} initialNode={node} />}
     </QueryState>
   );
 }
 
-function PathView({ p }: { p: Path }) {
+function PathView({ p, initialNode }: { p: Path; initialNode?: string }) {
   const navigate = useNavigate();
   const [view, setView] = useState<View>("path");
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(() => (initialNode && p.nodes.some((n) => n.id === initialNode) ? initialNode : null));
+  const [expandFrom, setExpandFrom] = useState<PathNode | null>(null);
+  const tableBox = useRef<HTMLDivElement>(null);
+  const showList = () => {
+    setView("list");
+    const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => tableBox.current?.scrollIntoView?.({ block: "start", behavior: smooth ? "smooth" : "auto" }));
+  };
   const [adding, setAdding] = useState(false);
   const [rebuild, setRebuild] = useState(false);
   const openConcept = useConceptCard((s) => s.open);
@@ -85,7 +94,7 @@ function PathView({ p }: { p: Path }) {
             <Link to="/paths" className="text-accent hover:underline">
               Paths
             </Link>{" "}
-            / built from {p.built_from} · {DEPTH_LABEL[p.depth] ?? p.depth} · {statusLabel(p.status, p.archived)}
+            / {p.built_from} · {DEPTH_LABEL[p.depth] ?? p.depth} · {statusLabel(p.status, p.archived)}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <h1>{p.title}</h1>
@@ -108,7 +117,15 @@ function PathView({ p }: { p: Path }) {
                 Accept all suggestions ({nSuggested})
               </Button>
             )}
-            {p.status === "active" && <ExtendMenu p={p} />}
+            {p.status === "active" && (
+              <ExtendMenu
+                p={p}
+                onPaper={(n) => {
+                  setSel(n.id);
+                  setExpandFrom(n);
+                }}
+              />
+            )}
             <Button onClick={() => setRebuild(true)}>Rebuild</Button>
             {draft && <Button onClick={() => setAdding(true)}>Add paper</Button>}
             {p.status === "active" && (
@@ -139,11 +156,11 @@ function PathView({ p }: { p: Path }) {
 
       {!built && <BuildProgress id={p.id} onOpen={() => undefined} />}
 
-      {(p.parent || p.children.length > 0 || p.parents.length > 0 || p.combined_into.length > 0 || p.question) && <Lineage p={p} />}
+      {(p.parent || p.expansion || p.children.length > 0 || p.parents.length > 0 || p.combined_into.length > 0 || p.question) && <Lineage p={p} />}
       {built && draft && <DraftBanner p={p} sel={node} />}
       {built && <BuiltOn p={p} />}
       {built && p.status === "active" && <RequirePass p={p} />}
-      {built && !draft && <PathExperiments p={p} />}
+      {built && !draft && <PathExperiments p={p} onShowList={showList} />}
 
       {built && (
         <>
@@ -167,7 +184,9 @@ function PathView({ p }: { p: Path }) {
               {view === "dims" ? (
                 <ComparisonView p={p} />
               ) : view === "list" ? (
-                <ListView p={p} sel={sel} onSelect={setSel} />
+                <div ref={tableBox} className="scroll-mt-4">
+                  <PaperTable p={p} sel={sel} onSelect={setSel} />
+                </div>
               ) : (
                 <div className="graph-box">
                   {view === "path" && <SpineGraph path={p} sel={sel} onSelect={setSel} />}
@@ -179,11 +198,12 @@ function PathView({ p }: { p: Path }) {
               {p.status === "active" && <LastStage p={p} />}
               <WhyNot p={p} />
             </div>
-            {node && <Detail p={p} n={node} />}
+            {node && <Detail p={p} n={node} onExpand={() => setExpandFrom(node)} />}
           </div>
         </>
       )}
       <AddPaper p={p} open={adding} onOpenChange={setAdding} />
+      {p.status === "active" && <ExpandDrawer p={p} node={expandFrom} onClose={() => setExpandFrom(null)} />}
     </div>
   );
 }
@@ -285,50 +305,6 @@ function RegenStatus({ pathId, r, onToast }: { pathId: string; r: Regen; onToast
   );
 }
 
-function ListView({ p, sel, onSelect }: { p: Path; sel: string | null; onSelect: (id: string) => void }) {
-  return (
-    <Card className="overflow-x-auto p-0">
-      <table>
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Paper</th>
-            <th>Stage</th>
-            <th className="hidden sm:table-cell">Score</th>
-            <th>Primary</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {p.nodes.map((n, i) => (
-            <tr key={n.id} className={cn("cursor-pointer hover:bg-surface-2", sel === n.id && "bg-accent-weak")} onClick={() => onSelect(n.id)}>
-              <td className="tabular-nums text-muted">{i + 1}</td>
-              <td>
-                <button type="button" className="text-left" onClick={() => onSelect(n.id)} aria-pressed={sel === n.id}>
-                  <b className="font-paper">{n.title}</b> <span className="text-muted">{n.year ?? ""}</span>
-                </button>{" "}
-                {!n.spine && <Pill>branch</Pill>}
-                {n.carried && <Carried note={n.carried} />}
-              </td>
-              <td className="text-[13px]">{n.stage + 1}</td>
-              <td className="hidden tabular-nums sm:table-cell">{totalScore(n.scores, p.weights).toFixed(2)}</td>
-              <td>
-                <div className="flex flex-wrap items-center gap-2">
-                  <PrimaryControl pathId={p.id} paperId={n.paper_id} state={n.primary} />
-                  {n.passes && <PassDots strip={n.passes} />}
-                </div>
-              </td>
-              <td>
-                <Pill tone={nodeTone(n.status)}>{p.status === "draft" ? "draft" : (NODE_STATUS_LABEL[n.status] ?? n.status)}</Pill>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Card>
-  );
-}
-
 function WhyNot({ p }: { p: Path }) {
   const add = useEdit(p.id, (paperId: number) => paths.add(p.id, { paper_id: paperId }), "Added as a branch");
   if (!p.why_not.length) return null;
@@ -357,8 +333,9 @@ function WhyNot({ p }: { p: Path }) {
   );
 }
 
-function Detail({ p, n }: { p: Path; n: PathNode }) {
+function Detail({ p, n, onExpand }: { p: Path; n: PathNode; onExpand: () => void }) {
   const navigate = useNavigate();
+  const gate = useBuilderGate();
   const toast = useToast((s) => s.show);
   const openConcept = useConceptCard((s) => s.open);
   const remove = useEdit(p.id, () => paths.remove(p.id, n.id), "Removed. Add it back from “Why weren't these included?”");
@@ -515,12 +492,26 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
         >
           {n.reproduce?.status === "done" ? "✓ Reproduced" : "Reproduce"}
         </Button>
+        {p.status === "active" && (
+          <Button size="sm" disabled={Boolean(gate)} title={gate ?? "A new path from the papers citing this one, toward a direction you choose"} onClick={onExpand} data-testid="node-expand">
+            Expand from this paper…
+          </Button>
+        )}
         {draft && (
           <Button variant="danger" size="sm" onClick={() => remove.mutate(undefined)} disabled={remove.isPending}>
             Remove from path
           </Button>
         )}
       </Toolbar>
+      {p.status === "active" && gate && (
+        <span className="text-xs text-muted" data-testid="builder-gate">
+          {gate}{" "}
+          <Link to="/preferences/providers" className="text-accent hover:underline">
+            Set one up in Preferences
+          </Link>
+        </span>
+      )}
+      {n.expanded.length > 0 && <Expanded xs={n.expanded} />}
       {n.status === "locked" && !draft && n.unlock_hint && (
         <span className="text-xs text-muted" data-testid="unlock-hint">
           {n.unlock_hint}
@@ -536,18 +527,6 @@ function Detail({ p, n }: { p: Path; n: PathNode }) {
       {n.status === "retake" && <span className="text-xs text-warn">This path requires a pass: retake the quiz to unlock what comes next.</span>}
       <ErrorText error={remove.error ?? setImpl.error ?? move.error ?? fetch.error} />
     </Card>
-  );
-}
-
-/** Pill tone and words for a node's status (M4 adds needs review / retake). */
-/** A quiz result from another path (or before a rebuild): "✓ Passed on X (78%)" or "↻ Quiz 62% on X · retest to pass". */
-function Carried({ note }: { note: string }) {
-  const passed = note.startsWith("Passed");
-  return (
-    <div className={cn("mt-1 text-xs", passed ? "text-good" : "text-warn")} data-testid="carried">
-      {passed ? "✓ " : "↻ "}
-      {note}
-    </div>
   );
 }
 
@@ -606,10 +585,11 @@ function AddPaper({ p, open, onOpenChange }: { p: Path; open: boolean; onOpenCha
 const EXT_LABEL: Record<string, string> = { frontier: "newer papers", deeper: "a deeper stage", weak_concept: "a weak concept", open_problem: "an open problem", question: "toward your question" };
 const clip = (t: string, n = 90) => (t.length > n ? `${t.slice(0, n).trimEnd()}…` : t);
 
-function Lineage({ p }: { p: Path }) {
+export function Lineage({ p }: { p: Path }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted" data-testid="lineage">
-      {p.parent && (
+      {p.expansion && <ExpandedFrom p={p} />}
+      {p.parent && !p.expansion && (
         <span>
           Extended from{" "}
           <Link to="/paths/$pathId" params={{ pathId: p.parent.id }} className="text-accent hover:underline">
@@ -674,6 +654,59 @@ function Lineage({ p }: { p: Path }) {
   );
 }
 
+/** An expansion's lineage: "Expanded from <seed> in <parent> · toward <direction>". The seed links to its node
+ * on the parent; a removed seed or a deleted parent is said so. */
+function ExpandedFrom({ p }: { p: Path }) {
+  const x = p.expansion;
+  if (!x) return null;
+  const seed = x.seed ? (
+    p.parent && x.parent_node_id ? (
+      <Link to="/paths/$pathId" params={{ pathId: p.parent.id }} search={{ node: x.parent_node_id }} className="font-paper text-accent hover:underline" data-testid="expanded-from-seed">
+        {x.seed.title}
+      </Link>
+    ) : (
+      <span className="font-paper" data-testid="expanded-from-seed">
+        {x.seed.title}
+      </span>
+    )
+  ) : (
+    <span data-testid="expanded-from-removed">a removed paper</span>
+  );
+  return (
+    <span data-testid="expanded-from">
+      Expanded from {seed}{" "}
+      {p.parent ? (
+        <>
+          in{" "}
+          <Link to="/paths/$pathId" params={{ pathId: p.parent.id }} className="text-accent hover:underline" data-testid="expanded-from-parent">
+            {p.parent.title}
+          </Link>
+        </>
+      ) : (
+        <span data-testid="expanded-from-parent-gone">(its path was deleted)</span>
+      )}{" "}
+      · toward <b className="text-fg">{x.direction}</b>
+    </span>
+  );
+}
+
+/** The details panel's list of paths expanded from this paper: each with its status, or "k of n done". */
+function Expanded({ xs }: { xs: PathNode["expanded"] }) {
+  return (
+    <div className="flex flex-col gap-1 rounded-[var(--radius-control)] bg-surface-2 px-3 py-2.5 text-[13px]" data-testid="detail-expanded" data-count={expandedCount(xs)}>
+      <Label>Expanded</Label>
+      {xs.map((x) => (
+        <span key={x.id} data-status={x.status}>
+          <Link to="/paths/$pathId" params={{ pathId: x.id }} className="text-accent hover:underline">
+            {x.title || "Building…"}
+          </Link>{" "}
+          <span className={x.status === "failed" ? "text-bad" : "text-muted"}>· {x.status === "active" ? `${x.done} of ${x.total} done` : statusLabel(x.status)}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** A map of a field: each stage is one family of approaches, and each can become a path of its own. */
 function Families({ p }: { p: Path }) {
   const navigate = useNavigate();
@@ -727,11 +760,12 @@ function Families({ p }: { p: Path }) {
 }
 
 /** Extend…: a child path through the usual builder (docs/phases/M6.md §1.6). */
-function ExtendMenu({ p }: { p: Path }) {
+export function ExtendMenu({ p, onPaper }: { p: Path; onPaper: (n: PathNode) => void }) {
   const navigate = useNavigate();
   const toast = useToast((s) => s.show);
   const qc = useQueryClient();
-  const [pick, setPick] = useState<null | "deeper" | "weak_concept">(null);
+  const gate = useBuilderGate();
+  const [pick, setPick] = useState<null | "deeper" | "weak_concept" | "paper">(null);
   const [toward, setToward] = useState(false);
   const go = useMutation({
     mutationFn: ({ kind, ref }: { kind: ExtendKind; ref?: string }) => openProblems.extend(p.id, kind, ref),
@@ -746,15 +780,22 @@ function ExtendMenu({ p }: { p: Path }) {
   });
   const weak = [...p.concepts].filter((c) => c.mastery != null).sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1));
   const concepts = weak.length ? weak : p.concepts;
+  // expand from which paper: primary papers first, then the rest, each in path order (one row per paper)
+  const seen = new Set<number>();
+  const papers = [...p.nodes.filter((n) => n.primary === "primary"), ...p.nodes.filter((n) => n.primary !== "primary")].filter((n) => !seen.has(n.paper_id) && seen.add(n.paper_id));
+  const TITLES = { deeper: "Go deeper on which stage?", weak_concept: "Which concept?", paper: "Expand from which paper?" } as const;
   return (
     <>
-      <Menu label="Extend" trigger="Extend…" width={280} buttonProps={{ disabled: go.isPending, "data-testid": "extend" } as never}>
+      <Menu label="Extend" trigger="Extend…" width={280} buttonProps={{ disabled: go.isPending || Boolean(gate), title: gate ?? undefined, "data-testid": "extend" } as never}>
         {(close) => (
           <>
             <MenuItem hint="last 12 months" onSelect={() => (close(), go.mutate({ kind: "frontier" }))}>
               Fresh papers on this topic
             </MenuItem>
             <MenuItem onSelect={() => (close(), setPick("deeper"))}>Go deeper on a stage…</MenuItem>
+            <MenuItem hint="toward a topic" onSelect={() => (close(), setPick("paper"))}>
+              From one paper…
+            </MenuItem>
             <MenuItem onSelect={() => (close(), setPick("weak_concept"))} disabled={!p.concepts.length}>
               A concept you're weak on…
             </MenuItem>
@@ -772,22 +813,35 @@ function ExtendMenu({ p }: { p: Path }) {
         )}
       </Menu>
       <TowardQuestionDrawer p={p} open={toward} onOpenChange={setToward} />
-      <Drawer open={pick !== null} onOpenChange={(v) => !v && setPick(null)} title={pick === "deeper" ? "Go deeper on which stage?" : "Which concept?"}>
-        <div className="flex flex-col gap-1.5" data-testid="extend-pick">
-          {pick === "deeper" &&
-            p.stages.map((s, i) => (
-              <Button key={i} variant="ghost" className="justify-start" onClick={() => go.mutate({ kind: "deeper", ref: String(i) })} disabled={go.isPending}>
-                Stage {i + 1}: {s.title}
-                {s.approach ? <span className="text-muted"> · {s.approach}</span> : null}
-              </Button>
-            ))}
-          {pick === "weak_concept" &&
-            concepts.slice(0, 12).map((c) => (
-              <Button key={c.id} variant="ghost" className="justify-start" onClick={() => go.mutate({ kind: "weak_concept", ref: String(c.id) })} disabled={go.isPending}>
-                {c.name}
-                {c.mastery != null && <span className="ml-auto text-[12px] tabular-nums text-muted">{Math.round(c.mastery * 100)}%</span>}
-              </Button>
-            ))}
+      <Drawer open={pick !== null} onOpenChange={(v) => !v && setPick(null)} title={pick ? TITLES[pick] : ""} description={pick === "paper" ? "Primary papers first, then the rest of the path." : undefined}>
+        <div data-testid="extend-pick">
+          {pick === "deeper" && (
+            <PickList
+              label="Stages"
+              disabled={go.isPending}
+              items={p.stages.map((s, i) => ({ key: String(i), label: `Stage ${i + 1}: ${s.title}`, meta: s.approach || undefined }))}
+              onPick={(k) => go.mutate({ kind: "deeper", ref: k })}
+            />
+          )}
+          {pick === "weak_concept" && (
+            <PickList
+              label="Concepts"
+              disabled={go.isPending}
+              items={concepts.slice(0, 12).map((c) => ({ key: String(c.id), label: c.name, meta: c.mastery != null ? `${Math.round(c.mastery * 100)}%` : undefined }))}
+              onPick={(k) => go.mutate({ kind: "weak_concept", ref: k })}
+            />
+          )}
+          {pick === "paper" && (
+            <PickList
+              label="Papers"
+              items={papers.map((n) => ({ key: n.id, label: <span className="font-paper">{n.title}</span>, meta: n.primary === "primary" ? "primary" : (n.year ?? ""), testId: `pick-paper-${n.paper_id}` }))}
+              onPick={(k) => {
+                const n = p.nodes.find((x) => x.id === k);
+                setPick(null);
+                if (n) onPaper(n);
+              }}
+            />
+          )}
         </div>
       </Drawer>
     </>

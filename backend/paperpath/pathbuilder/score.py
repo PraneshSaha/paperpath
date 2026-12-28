@@ -62,8 +62,11 @@ def seed_centroid(pool: Pool) -> np.ndarray | None:
     return np.mean(vecs, axis=0) if vecs else None
 
 
-def score_pool(pool: Pool, w: Weights, today: date | None = None) -> None:
-    centroid = seed_centroid(pool)
+def score_pool(
+    pool: Pool, w: Weights, today: date | None = None, *, centre: np.ndarray | None = None
+) -> None:
+    """Relevance is the cosine to `centre`: an expansion's direction (M18 §18.2.7), else the seeds' centroid."""
+    centroid = centre if centre is not None else seed_centroid(pool)
     cands = list(pool.cands.values())
     by_bucket: dict[int, list[Candidate]] = {}
     for c in cands:

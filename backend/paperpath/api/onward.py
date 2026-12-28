@@ -33,8 +33,7 @@ async def _build(rt: Any, make: Any) -> dict[str, Any]:
     with _Err():
         async with rt.db.write() as c:
             pid = make(c)
-    label = f"{av['provider']} · {av['model']}" if av.get("model") else av["provider"]
-    jid = await _enqueue_build(rt.db, rt, pid, label)
+    jid = await _enqueue_build(rt.db, rt, pid)
     rt.bus.publish("path.status", path_id=pid, status="queued")
     return {"id": pid, "job_id": jid}
 

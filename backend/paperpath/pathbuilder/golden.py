@@ -29,7 +29,7 @@ from paperpath.ingest.embed import DIM, Embedder
 from paperpath.ingest.records import title_norm
 from paperpath.pathbuilder.builder import BuildResult, build
 from paperpath.pathbuilder.checks import run_checks
-from paperpath.pathbuilder.select import relevance_cut
+from paperpath.pathbuilder.select import on_topic
 from paperpath.pathbuilder.topicspec import TopicSpec, load_topicspec
 
 TOPICS = ("rcnn", "diffusion", "gnn", "rlhf", "nerf")
@@ -183,7 +183,7 @@ def invariants(res: BuildResult, today: date) -> list[tuple[str, bool, str]]:
     off = [
         pool.cands[k].rec.title
         for k in o.spine
-        if k not in pool.anchors and pool.cands[k].scores.get("relevance", 1.0) < relevance_cut(pool)
+        if k not in pool.anchors and not on_topic(pool, pool.cands[k])
     ]
     out.append(("no off-topic paper on the spine", not off, f"off-topic: {off}" if off else "none"))
     sv = [pool.cands[k].rec.title for k in o.spine if pool.is_survey(k)]

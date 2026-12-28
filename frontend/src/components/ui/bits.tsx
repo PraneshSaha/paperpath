@@ -103,3 +103,54 @@ export function BackBar({ children, onBack, className, testId }: { children: Rea
     </div>
   );
 }
+
+/** Placeholder rows while a list loads: `count` rows of `lines` pulsing bars (reduced motion: still). `card`
+ * gives each row the card radius (pass 4's mechanism cards); otherwise rows are control-sized (a PickList). */
+export function SkeletonRows({ count = 3, lines = 1, card, className }: { count?: number; lines?: number; card?: boolean; className?: string }) {
+  const widths = ["70%", "100%", "85%", "55%"];
+  return (
+    <>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className={cn("skel-row", card && "card", className)} aria-hidden data-testid="skeleton-row">
+          {Array.from({ length: lines }, (_, j) => (
+            <div key={j} className="bar" style={{ width: lines === 1 ? "60%" : widths[j % widths.length] }} />
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+export interface PickItem {
+  key: string;
+  label: ReactNode;
+  /** muted, at the right: "primary", a year, "38 citing papers", a mastery % */
+  meta?: ReactNode;
+  testId?: string;
+}
+
+/** A column of choices, one button each: the label on the left, a muted note on the right. `picked` marks the
+ * chosen one (aria-pressed). The Extend pickers (stage, concept, paper) and expand's suggested topics. */
+export function PickList({ items, onPick, picked, disabled, label, testId }: { items: PickItem[]; onPick: (key: string) => void; picked?: string | null; disabled?: boolean; label: string; testId?: string }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-col gap-1.5" data-testid={testId}>
+      {items.map((it) => (
+        <button
+          key={it.key}
+          type="button"
+          aria-pressed={picked === undefined ? undefined : picked === it.key}
+          disabled={disabled}
+          onClick={() => onPick(it.key)}
+          data-testid={it.testId}
+          className={cn(
+            "flex min-h-[var(--h-control)] items-center justify-between gap-2.5 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-2 text-left text-[13px] text-fg hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50",
+            picked === it.key && "border-accent bg-accent-weak hover:bg-accent-weak",
+          )}
+        >
+          <span className="min-w-0">{it.label}</span>
+          {it.meta != null && <small className="shrink-0 whitespace-nowrap text-[12px] tabular-nums text-muted">{it.meta}</small>}
+        </button>
+      ))}
+    </div>
+  );
+}

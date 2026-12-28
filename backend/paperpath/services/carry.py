@@ -77,10 +77,11 @@ def carried_note(b: dict[str, Any] | None) -> str | None:
 
 # ---- known papers -----------------------------------------------------------------------------------
 def known_papers(
-    c: sqlite3.Connection, parent_ids: list[str], *, linked: list[int] | None = None
+    c: sqlite3.Connection, parent_ids: list[str], *, linked: list[int] | None = None, library: bool = False
 ) -> list[dict[str, Any]]:
     """Papers the learner has read on these paths (plus `linked`, first), with why each counts.
-    Linked papers first, then the most recently read: the builder expands from the first few."""
+    Linked papers first, then the most recently read: the builder expands from the first few. `library`
+    adds the papers finished in the library that are on no path (an expansion skips those too, M18)."""
     out: dict[int, dict[str, Any]] = {}
     for pid in linked or []:
         r = c.execute("SELECT id, title, year FROM papers WHERE id = ?", (pid,)).fetchone()
@@ -112,5 +113,18 @@ def known_papers(
                 why += " (read, needs review)"
             when = finished or (b["at"] if b else "")
             read.append((when, {"paper_id": pid, "title": title, "year": year, "why": why}))
+    if library:
+        seen = set(out) | {x["paper_id"] for _, x in read}
+        for pid, title, year, finished in c.execute(
+            "SELECT p.id, p.title, p.year, rp.finished_at FROM reading_progress rp JOIN papers p ON p.id = rp.paper_id "
+            "WHERE rp.finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM path_nodes n WHERE n.paper_id = p.id)"
+        ):
+            if pid not in seen:
+                read.append(
+                    (
+                        finished,
+                        {"paper_id": pid, "title": title, "year": year, "why": "finished in your library"},
+                    )
+                )
     read.sort(key=lambda x: x[0], reverse=True)
     return [*out.values(), *(x for _, x in read)]

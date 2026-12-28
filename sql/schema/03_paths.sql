@@ -59,7 +59,7 @@ CREATE TABLE paths (
   id TEXT PRIMARY KEY, title TEXT, input_kind TEXT, input_json TEXT, depth TEXT, topic_spec_json TEXT,
   status TEXT, build_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, parent_path_id TEXT REFERENCES paths(id) ON DELETE SET NULL,
   extension_kind TEXT, completed_at TEXT, archived_at TEXT, created_at TEXT, updated_at TEXT
-, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER, op_status TEXT, op_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, op_error TEXT, dims_status TEXT, dims_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, dims_error TEXT);
+, source TEXT, model_label TEXT, error TEXT, stages_json TEXT, require_pass INTEGER, op_status TEXT, op_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, op_error TEXT, dims_status TEXT, dims_job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, dims_error TEXT, seed_paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL);
 
 CREATE INDEX ix_candidate_pool_paper_id ON candidate_pool(paper_id);
 
@@ -92,5 +92,7 @@ CREATE INDEX ix_paths_dims_job_id ON paths(dims_job_id);
 CREATE INDEX ix_paths_op_job_id ON paths(op_job_id);
 
 CREATE INDEX ix_paths_parent_path_id ON paths(parent_path_id);
+
+CREATE INDEX ix_paths_seed_paper_id ON paths(seed_paper_id);
 
 CREATE INDEX ix_paths_status_updated_at ON paths(status, updated_at);

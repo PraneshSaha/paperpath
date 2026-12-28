@@ -97,27 +97,26 @@ class ExtendIn(BaseModel):
 @router.post("/paths/{path_id}/extend", status_code=201)
 async def extend(path_id: str, body: ExtendIn, rt: RT) -> dict[str, Any]:
     """A child path, built by the usual builder, linked to this one."""
-    from paperpath.api.paths import _availability, _enqueue_build
+    from paperpath.api.paths import _availability, create_child
     from paperpath.pathbuilder.pipeline import BuildOptions
-    from paperpath.services import paths as psvc
 
     av = _availability(rt)
     if not av["ok"]:
         raise HTTPException(409, f"The path builder needs an AI model. {av['reason']}")
-    with _Err():
-        async with rt.db.write() as c:
-            topic, extra = svc.extend_topic(c, path_id, body.kind, body.ref)
-            parent = c.execute("SELECT depth FROM paths WHERE id = ?", (path_id,)).fetchone()
-            opts = BuildOptions(kind="topic", topic=topic, depth=(parent[0] if parent and parent[0] else "overview"), branches=True,
-                                frontier_months=int(extra.get("frontier_months", 24)),
-                                **{k: extra[k] for k in ("recency", "from_year", "keep_foundations") if k in extra})  # fmt: skip
-            pid = psvc.create_path(c, opts)
-            c.execute(
-                "UPDATE paths SET parent_path_id = ?, extension_kind = ? WHERE id = ?",
-                (path_id, body.kind, pid),
-            )
-            if body.kind == "open_problem":
-                c.execute("UPDATE open_problems SET child_path_id = ? WHERE id = ?", (pid, body.ref))
-    label = f"{av['provider']} · {av['model']}" if av.get("model") else av["provider"]
-    jid = await _enqueue_build(rt.db, rt, pid, label)
+    with _Err(), rt.db.read() as c:
+        topic, extra = svc.extend_topic(c, path_id, body.kind, body.ref)
+        parent = c.execute("SELECT depth FROM paths WHERE id = ?", (path_id,)).fetchone()
+    opts = BuildOptions(kind="topic", topic=topic, depth=(parent[0] if parent and parent[0] else "overview"), branches=True,
+                        frontier_months=int(extra.get("frontier_months", 24)),
+                        **{k: extra[k] for k in ("recency", "from_year", "keep_foundations") if k in extra})  # fmt: skip
+
+    def recheck(c: Any) -> None:
+        svc.extend_topic(c, path_id, body.kind, body.ref)
+
+    def after(c: Any, pid: str) -> None:
+        if body.kind == "open_problem":
+            c.execute("UPDATE open_problems SET child_path_id = ? WHERE id = ?", (pid, body.ref))
+
+    with _Err():  # the same checks again inside the write: an open problem gets one path
+        pid, jid = await create_child(rt, path_id, opts, body.kind, recheck=recheck, after=after)
     return {"id": pid, "job_id": jid, "topic": topic}

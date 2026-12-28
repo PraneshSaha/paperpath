@@ -60,6 +60,18 @@ export interface PathNode {
   reproduce: { status: "active" | "done" } | null;
   /** M8: a quiz taken on another path (or before a rebuild), not retaken here: "Passed on X (78%)". */
   carried: string | null;
+  /** M18: the paths expanded from this paper, oldest first (failed ones too, out of the count) */
+  expanded: Expansion[];
+}
+
+/** One path expanded from a paper (M18 §18.2.10). */
+export interface Expansion {
+  id: string;
+  title: string;
+  status: PathStatus;
+  done: number;
+  total: number;
+  direction: string;
 }
 
 export interface Concept {
@@ -103,7 +115,7 @@ export interface Path {
   archived: boolean;
   require_pass: boolean | null;
   require_pass_effective: boolean;
-  input_kind: "topic" | "papers" | "folder";
+  input_kind: "topic" | "papers" | "folder" | "expand";
   built_from: string;
   depth: Depth;
   source: "s2" | "openalex" | null;
@@ -123,8 +135,10 @@ export interface Path {
   concept_edges: { src: number; dst: number }[];
   why_not: WhyNot[];
   parent: { id: string; title: string; status: PathStatus } | null;
-  extension_kind: "frontier" | "deeper" | "weak_concept" | "open_problem" | "question" | null;
-  children: { id: string; title: string; status: PathStatus; extension_kind: string | null }[];
+  extension_kind: "frontier" | "deeper" | "weak_concept" | "open_problem" | "question" | "expand" | null;
+  children: { id: string; title: string; status: PathStatus; extension_kind: string | null; seed_paper_id: number | null; direction: string }[];
+  /** M18: an expansion's seed (null once removed), direction, and the seed's node on the parent (null when gone) */
+  expansion: { seed: { paper_id: number; title: string; year: number | null } | null; direction: string; topic: string | null; parent_node_id: string | null } | null;
   /** M8: papers you'd read that this path builds on instead of repeating. */
   known: { paper_id: number; title: string; year: number | null; why: string; on_path: boolean }[];
   /** M8: a combine's parents (id null: deleted since) and the paths this one was combined into. */
@@ -217,6 +231,38 @@ export interface ConceptPaper {
   year: number | null;
 }
 
+/** M18 §18.4: the expand drawer's three reads and the create. */
+export interface ExpandContext {
+  read_total: number;
+  parent_total: number;
+  depth: Depth;
+  parent_title: string;
+  /** the new path's title before " → <direction>": the seed's short name */
+  seed_short: string;
+}
+export interface ExpandSuggestions {
+  state: "ok" | "s2" | "none" | "unknown" | "unreachable";
+  citing_total: number;
+  topics: { id: string; name: string; count: number }[];
+}
+export interface ExpandPreview {
+  checked: boolean;
+  new: number;
+  read: number;
+  on_parent: number;
+  /** false: the walk stopped at its budget, so there may be more ("at least n") */
+  complete: boolean;
+  /** complete, and fewer than the depth holds: the path will be short */
+  short: boolean;
+}
+export interface ExpandBody {
+  paper_id: number;
+  direction: string;
+  topic_id?: string;
+}
+/** select's own minimum (lineage.LINEAGE_MIN): fewer new papers can't make a path */
+export const LINEAGE_MIN = 2;
+
 const enc = encodeURIComponent;
 
 export const paths = {
@@ -237,15 +283,25 @@ export const paths = {
   delete: (id: string) => api<void>(`/paths/${enc(id)}`, { method: "DELETE" }),
   concept: (id: number) => get<ConceptCardData>(`/concepts/${id}`),
   conceptByName: (name: string) => get<ConceptCardData>(`/concepts?name=${enc(name)}`),
+  expandContext: (id: string, paperId: number) => get<ExpandContext>(`/paths/${enc(id)}/expand/context?paper_id=${paperId}`),
+  expandSuggestions: (id: string, paperId: number) => get<ExpandSuggestions>(`/paths/${enc(id)}/expand/suggestions?paper_id=${paperId}`),
+  expandPreview: (id: string, body: ExpandBody, signal?: AbortSignal) => api<ExpandPreview>(`/paths/${enc(id)}/expand/preview`, { method: "POST", json: body, signal }),
+  expand: (id: string, body: ExpandBody) => api<{ id: string; job_id: string; title: string; checked: boolean }>(`/paths/${enc(id)}/expand`, { method: "POST", json: body }),
 };
 
 export const PATH_EVENTS = ["path.step", "path.status", "path.changed"] as const;
 
-/** A path, kept fresh by build-step and edit events. */
+/** A path, kept fresh by build-step and edit events, and by its children's status changes (an expansion
+ * finishing building moves the parent's "→ n paths" and its panel list; M18 §18.2.10). */
 export function usePath(id: string) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["path", id], queryFn: () => paths.get(id) });
+  const children = q.data?.children;
   useSSE((ev) => {
+    if (ev.type === "path.status" && ev.path_id !== id && children?.some((c) => c.id === ev.path_id)) {
+      void qc.invalidateQueries({ queryKey: ["path", id] });
+      return;
+    }
     if (ev.path_id !== id) return;
     if (ev.type === "path.step") {
       // patch the step in place (no refetch per step), then refetch once the build ends
@@ -282,6 +338,14 @@ export function usePathList(filter: PathFilter) {
 
 export function usePathAvailability() {
   return useQuery({ queryKey: ["paths-availability"], queryFn: paths.availability, staleTime: 10_000 });
+}
+
+/** Whether the path builder can run (M18 §18.2.1): null, or the reason it can't. Disables everything that builds
+ * a path from this page (the Extend menu, Expand from this paper). Unknown while loading: not blocked. */
+export function useBuilderGate(): string | null {
+  const av = usePathAvailability().data;
+  if (!av || av.ok) return null;
+  return `The path builder needs an AI model. ${av.reason ?? ""}`.trim();
 }
 
 /** The build steps as the mock lists them; the server's step ids map onto these labels. */

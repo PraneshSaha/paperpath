@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sqlite3
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
@@ -105,7 +107,10 @@ async def _import_folder(body: NewPathIn, db: Any, rt: Any) -> list[int]:
     return [r.file_id for r in results]
 
 
-async def _enqueue_build(db: Any, rt: Any, path_id: str, label: str | None) -> str:
+async def _enqueue_build(db: Any, rt: Any, path_id: str) -> str:
+    """Queue the path's build, labelled with the provider and model that will run it."""
+    av = _availability(rt)
+    label = (f"{av['provider']} · {av['model']}" if av.get("model") else av["provider"]) if av["ok"] else None
     async with db.write() as c:
         jid = queue.enqueue(c, "path_build", {"path_id": path_id})
         svc.set_build_job(c, path_id, jid, label)
@@ -153,9 +158,37 @@ async def create(body: NewPathIn, db: DB, rt: RT) -> dict[str, Any]:
     )
     async with db.write() as c:
         pid = svc.create_path(c, opts)
-    label = f"{av['provider']} · {av['model']}" if av.get("model") else av["provider"]
-    jid = await _enqueue_build(db, rt, pid, label)
+    jid = await _enqueue_build(db, rt, pid)
     return {"id": pid, "job_id": jid}
+
+
+async def create_child(
+    rt: Any,
+    parent_id: str,
+    opts: BuildOptions,
+    kind: str,
+    *,
+    title: str | None = None,
+    seed_paper_id: int | None = None,
+    recheck: Callable[[sqlite3.Connection], None] | None = None,
+    after: Callable[[sqlite3.Connection, str], None] | None = None,
+) -> tuple[str, str]:
+    """A child path of `parent_id` (Extend, Expand), in one write transaction: `recheck` re-runs the checks
+    made before it (it raises to refuse), then the row, its link to the parent and the kind's `after`
+    update. Then its build is queued and the parent page told. → (path id, job id)."""
+    async with rt.db.write() as c:
+        if recheck is not None:
+            recheck(c)
+        pid = svc.create_path(c, opts, title=title)
+        c.execute(
+            "UPDATE paths SET parent_path_id = ?, extension_kind = ?, seed_paper_id = ? WHERE id = ?",
+            (parent_id, kind, seed_paper_id, pid),
+        )
+        if after is not None:
+            after(c, pid)
+    jid = await _enqueue_build(rt.db, rt, pid)
+    _changed(rt, parent_id)
+    return pid, jid
 
 
 @router.post("/paths/{path_id}/retry")
@@ -169,8 +202,7 @@ async def retry(path_id: str, db: DB, rt: RT, fresh: bool = False) -> dict[str, 
             (svc.rebuild_fresh if fresh else svc.retry_path)(c, path_id)
     except svc.PathError as e:
         raise _err(e) from None
-    label = f"{av['provider']} · {av['model']}" if av.get("model") else av["provider"]
-    return {"id": path_id, "job_id": await _enqueue_build(db, rt, path_id, label)}
+    return {"id": path_id, "job_id": await _enqueue_build(db, rt, path_id)}
 
 
 # ---- read -----------------------------------------------------------------------------------------

@@ -41,7 +41,7 @@ function PathCard({ p }: { p: PathItem }) {
         actions={<span className="text-[13px] tabular-nums text-muted">{p.total ? `${p.done} / ${p.total}` : ""}</span>}
       />
       <div className="text-xs text-muted">
-        Built from {p.built_from} · started {when(p.created_at)} · {p.stages ? `${p.stages} stages · ` : ""}
+        {p.built_from.charAt(0).toUpperCase() + p.built_from.slice(1)} · started {when(p.created_at)} · {p.stages ? `${p.stages} stages · ` : ""}
         {p.source === "openalex" ? "OpenAlex" : p.source === "s2" ? "Semantic Scholar" : ""}
       </div>
       {p.spine.length > 0 && <MiniSpine spine={p.spine} label={`${p.spine.length} papers on the spine`} />}

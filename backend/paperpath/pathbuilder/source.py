@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from paperpath.ingest.embed import Embedder
 from paperpath.ingest.openalex import BASE as OA_BASE
+from paperpath.ingest.openalex import LEAN_SELECT as OA_LEAN
 from paperpath.ingest.openalex import SELECT as OA_SELECT
-from paperpath.ingest.openalex import OpenAlex, short_id
+from paperpath.ingest.openalex import OpenAlex, oa_id_of, short_id
 from paperpath.ingest.openalex import to_record as oa_record
 from paperpath.ingest.records import PaperRecord
 from paperpath.ingest.s2 import S2
@@ -47,10 +48,79 @@ class Scholar(Protocol):
     async def search(self, query: str, limit: int) -> list[PaperRecord]: ...
     async def by_arxiv(self, arxiv_ids: Sequence[str]) -> list[PaperRecord]: ...
     async def fetch(self, keys: Sequence[str]) -> list[PaperRecord]: ...
-    async def citing(self, rec: PaperRecord, limit: int) -> list[PaperRecord]: ...
+    async def citing_where(
+        self,
+        recs: Sequence[PaperRecord],
+        *,
+        search: str | None = None,
+        topic: str | None = None,
+        sort: str = "cited_by_count:desc",
+        fields: Fields = "full",
+        limit: int = 50,
+        page: int = 1,
+        ttl_s: int | None = None,
+    ) -> list[PaperRecord]: ...
     async def recent(self, query: str, since_year: int, limit: int) -> list[PaperRecord]: ...
     async def surveys(self, query: str, limit: int) -> list[PaperRecord]: ...
     async def text_vectors(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+# What a citing query returns (M18 §18.4): `full` complete records (references, embedded: the only one that
+# embeds), `lean` what the survey rules read (no embedding), `id` just the work id, `meta` the library record
+# Find answers reads (with publication date and open-access PDF; it embeds its own text later).
+Fields = Literal["full", "lean", "id", "meta"]
+CITING_CHUNK = 50  # OpenAlex takes at most 50 ids in one `cites:` filter
+_SELECT: dict[str, str] = {
+    "lean": OA_LEAN,
+    "id": "id",
+    "meta": OA_SELECT + ",publication_date,best_oa_location",
+}
+
+
+async def oa_citing(
+    oa: OpenAlex,
+    ids: Sequence[str],
+    *,
+    search: str | None,
+    topic: str | None,
+    sort: str,
+    select: str,
+    limit: int,
+    page: int,
+    ttl_s: int | None,
+) -> list[dict[str, Any]]:
+    """The one OpenAlex citing query: works citing any of `ids` (50 per request), optionally matching a
+    full-text `search` (relevance order) or a primary topic, else in `sort` order. Raw works."""
+    out: list[dict[str, Any]] = []
+    ids = list(dict.fromkeys(i for i in ids if i))
+    for i in range(0, len(ids), CITING_CHUNK):
+        f = "cites:" + "|".join(ids[i : i + CITING_CHUNK])
+        if topic:
+            f += f",primary_topic.id:{topic}"
+        params: dict[str, Any] = {"filter": f, "per-page": min(limit, 200), "select": select}
+        if search:
+            params["search"] = search[:300]
+        else:
+            params["sort"] = sort
+        if page > 1:
+            params["page"] = page
+        kw = {"ttl_s": ttl_s} if ttl_s else {}
+        data = await oa.http.get_json(f"{OA_BASE}/works", params, **kw)
+        out += [w for w in data.get("results") or [] if w.get("id")]
+    return out
+
+
+async def _oa_ids(oa: OpenAlex, recs: Sequence[PaperRecord]) -> list[str]:
+    return [x for r in recs if (x := await oa_id_of(oa, r))]
+
+
+def _lean(w: dict[str, Any]) -> PaperRecord:
+    """A lean or id-only work as a record (no references, no embedding)."""
+    if not w.get("title"):
+        return PaperRecord(title="", openalex_id=short_id(w.get("id")), source="openalex")
+    rec = oa_record(w)
+    rec.publication_date = w.get("publication_date") or None
+    return rec
 
 
 def key_of(rec: PaperRecord) -> str | None:
@@ -59,6 +129,17 @@ def key_of(rec: PaperRecord) -> str | None:
 
 
 # ---- Semantic Scholar -----------------------------------------------------------------------------
+def s2_keys(recs: Sequence[PaperRecord]) -> list[str]:
+    """S2 batch keys for records from OpenAlex: by DOI, else arXiv id; records with neither are dropped."""
+    out = []
+    for r in recs:
+        if r.doi:
+            out.append(f"DOI:{r.doi}")
+        elif r.arxiv_id:
+            out.append(f"ARXIV:{r.arxiv_id}")
+    return out
+
+
 class S2Scholar:
     name = "s2"
     has_influence = True
@@ -85,20 +166,27 @@ class S2Scholar:
     async def fetch(self, keys: Sequence[str]) -> list[PaperRecord]:
         return await self._full(keys)
 
-    async def citing(self, rec: PaperRecord, limit: int) -> list[PaperRecord]:
-        ident = (
-            f"doi:{rec.doi}" if rec.doi else (f"doi:10.48550/arxiv.{rec.arxiv_id}" if rec.arxiv_id else None)
-        )
-        work = await self.oa.work(ident) if ident else None
-        if work is None or not work.openalex_id:
-            return []
-        ids = []
-        for w in await self.oa.citing(work.openalex_id, limit=limit):
-            if w.doi:
-                ids.append(f"DOI:{w.doi}")
-            elif w.arxiv_id:
-                ids.append(f"ARXIV:{w.arxiv_id}")
-        return await self._full(ids)
+    async def citing_where(
+        self,
+        recs: Sequence[PaperRecord],
+        *,
+        search: str | None = None,
+        topic: str | None = None,
+        sort: str = "cited_by_count:desc",
+        fields: Fields = "full",
+        limit: int = 50,
+        page: int = 1,
+        ttl_s: int | None = None,
+    ) -> list[PaperRecord]:
+        """Citing works come from OpenAlex (by the papers' OpenAlex ids); `full` maps them to S2 by DOI or
+        arXiv id (works with neither are dropped)."""
+        works = await oa_citing(
+            self.oa, await _oa_ids(self.oa, recs), search=search, topic=topic, sort=sort,
+            select=_SELECT.get(fields, OA_SELECT), limit=limit, page=page, ttl_s=ttl_s,
+        )  # fmt: skip
+        if fields != "full":
+            return [_lean(w) for w in works]
+        return await self._full(s2_keys([oa_record(w) for w in works]))
 
     async def recent(self, query: str, since_year: int, limit: int) -> list[PaperRecord]:
         recs = await self.s2.bulk(query, year=f"{since_year}-", limit=limit)
@@ -180,12 +268,27 @@ class OpenAlexScholar:
             out += await self._works({"filter": "openalex_id:" + "|".join(ids[i : i + 50]), "per-page": 50})
         return out
 
-    async def citing(self, rec: PaperRecord, limit: int) -> list[PaperRecord]:
-        if not rec.openalex_id:
-            return []
-        return await self._works(
-            {"filter": f"cites:{rec.openalex_id}", "sort": "cited_by_count:desc", "per-page": min(limit, 200)}
-        )
+    async def citing_where(
+        self,
+        recs: Sequence[PaperRecord],
+        *,
+        search: str | None = None,
+        topic: str | None = None,
+        sort: str = "cited_by_count:desc",
+        fields: Fields = "full",
+        limit: int = 50,
+        page: int = 1,
+        ttl_s: int | None = None,
+    ) -> list[PaperRecord]:
+        works = await oa_citing(
+            self.oa, await _oa_ids(self.oa, recs), search=search, topic=topic, sort=sort,
+            select=SCHOLAR_SELECT if fields == "full" else _SELECT[fields], limit=limit, page=page, ttl_s=ttl_s,
+        )  # fmt: skip
+        if fields != "full":
+            return [_lean(w) for w in works]
+        out = [_oa_full(w) for w in works if w.get("title")]
+        await self._embed(out)
+        return out
 
     async def recent(self, query: str, since_year: int, limit: int) -> list[PaperRecord]:
         return await self._works(

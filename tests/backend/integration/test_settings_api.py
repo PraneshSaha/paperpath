@@ -92,6 +92,7 @@ def test_no_get_route_writes(lib_client, pdfs, settings, monkeypatch):
 
     monkeypatch.setenv("PAPERPATH_DEV", "1")  # (only so the RunPod URL override below is honoured)
     monkeypatch.setenv("PAPERPATH_RUNPOD_API", "http://127.0.0.1:9/v2")  # never the real RunPod
+    monkeypatch.setenv("PAPERPATH_SCHOLAR", "synthetic")  # never the real OpenAlex (expand suggestions, M18)
     client = lib_client
     pid = upload(client, pdfs["gridpool"])["imported"][0]["paper_id"]
     jobs = wait_idle(client)
@@ -131,7 +132,8 @@ def test_no_get_route_writes(lib_client, pdfs, settings, monkeypatch):
     called: dict[str, int] = {}
     seeded: list[str] = []
     # (routers are included lazily, so app.routes doesn't list them: the OpenAPI schema does)
-    gets = [p for p, ops in client.app.app.openapi()["paths"].items() if "get" in ops]
+    spec = client.app.app.openapi()["paths"]
+    gets = [p for p, ops in spec.items() if "get" in ops]
     assert len(gets) >= 50
     for path in gets:
         if path == "/api/events":  # an endless stream; read-only by construction
@@ -139,6 +141,14 @@ def test_no_get_route_writes(lib_client, pdfs, settings, monkeypatch):
         url, params = path, re.findall(r"\{(\w+)\}", path)
         for name in params:
             url = url.replace("{" + name + "}", str(ids.get(name, "1")))
+        # required query ids too (M18's expand reads take ?paper_id=)
+        query = [
+            q["name"]
+            for q in spec[path]["get"].get("parameters", [])
+            if q["in"] == "query" and q.get("required")
+        ]
+        if query:
+            url += "?" + "&".join(f"{q}={ids.get(q, '1')}" for q in query)
         called[path] = client.get(url).status_code
         if params and set(params) <= ids.keys():
             seeded.append(path)

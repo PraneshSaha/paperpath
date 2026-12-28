@@ -46,15 +46,36 @@ def relevance_cut(pool: Pool) -> float:
 
 
 def on_topic(pool: Pool, c: Any) -> bool:
+    """The one "on topic" rule. An expansion: OpenAlex matched it to the direction in the seed's lineage
+    (M18 §18.2.7; embedding relevance still ranks). Otherwise: relevance at or above the cut."""
+    if pool.mode == "expand":
+        return bool(c.key in pool.direction_hits)
     return bool(c.scores.get("relevance", 0) >= relevance_cut(pool))
 
 
 def pickable(pool: Pool, c: Any, from_year: int | None = None) -> bool:
     """May be picked for a path automatically: on topic, not a survey or thesis, not before the From year.
     The one rule for the build's selection, the pedagogy pass's swaps and regenerating a stage (each had
-    its own copy, and regenerating let surveys and too-old papers in)."""
+    its own copy, and regenerating let surveys and too-old papers in). An expansion adds `lineage.can_pick`:
+    never the seed, a paper on the parent path or a paper read anywhere."""
+    if pool.mode == "expand":
+        from paperpath.pathbuilder.lineage import can_pick
+
+        return (
+            on_topic(pool, c)
+            and can_pick(c.rec, pool.skip, key=c.key, survey=pool.left_out(c.key))
+            and not pool.is_known(c.key)
+            and not pool.is_skipped(c.key)
+        )
     early = bool(from_year and (c.rec.year or 9999) < from_year)
     return on_topic(pool, c) and not pool.left_out(c.key) and not early and not pool.is_known(c.key)
+
+
+def frontier_gated(pool: Pool) -> bool:
+    """Topic builds keep recent papers to the frontier slots (with evidence) and, under Recent, the oldest
+    quartile to the foundations. An expansion has neither cut, so every pickable hit can enter the fill and
+    the drawer's count is what the build can pick (M18 §R1 #1)."""
+    return pool.mode != "expand"
 
 
 def select(
@@ -134,6 +155,7 @@ def select(
             and on_topic(pool, c)
             and not survey(c)
             and not pool.is_known(c.key)
+            and not pool.is_skipped(c.key)
             and c.key not in chosen
             and (not early(c) or n_early < allowed_early)
         ),  # a foundation must still be on topic
@@ -170,7 +192,8 @@ def select(
     # frontier quota: last 18 months, by relevance + citation velocity, only with evidence (recent.py)
     from paperpath.pathbuilder.recent import recent_evidence
 
-    quota = frontier_quota(total, recency)
+    gated = frontier_gated(pool)
+    quota = frontier_quota(total, recency) if gated else 0  # an expansion's recent papers go into the fill
     frontier = sorted(
         (
             c
@@ -207,8 +230,10 @@ def select(
             if (
                 c.key in chosen
                 or not pickable(pool, c, from_year)
-                or is_frontier(c, today)
-                or (recency == "recent" and (c.rec.year or 9999) <= q1)  # older ones only as foundations
+                or (gated and is_frontier(c, today))
+                or (
+                    gated and recency == "recent" and (c.rec.year or 9999) <= q1
+                )  # older ones only as foundations
             ):
                 continue
             c.scores["coverage"] = round(_coverage_gain(sims.get(c.key), covered), 4)

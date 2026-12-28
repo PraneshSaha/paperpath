@@ -3,14 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Path } from "../../lib/paths";
 import type { PathExperiments as Data } from "../../lib/speed";
 
-const state: { data: Data | undefined; prefill: unknown } = { data: undefined, prefill: undefined };
+const state: { data: Data | undefined } = { data: undefined };
 vi.mock("../../lib/speed", async (orig) => ({ ...(await orig<typeof import("../../lib/speed")>()), usePathExperiments: () => ({ data: state.data }) }));
-vi.mock("../journal/StartExperiment", () => ({
-  StartExperimentDrawer: ({ open, prefill }: { open: boolean; prefill?: unknown }) => {
-    state.prefill = open ? prefill : undefined;
-    return open ? <div data-testid="drawer" /> : null;
-  },
-}));
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, params: _p, to: _t, ...rest }: { children: React.ReactNode; params?: unknown; to?: string }) => <a {...rest}>{children}</a>,
 }));
@@ -35,33 +29,30 @@ function data(over: Partial<Data> = {}): Data {
   }; // fmt: skip
 }
 
-describe("PathExperiments (M15 §15.7.3)", () => {
-  it("one running: counts by status, empty weeks, the finished paper with none gets New experiment with it attached", () => {
+describe("PathExperiments (M15 §15.7.3, M18 §18.1.1)", () => {
+  it("one running: counts by status and empty weeks; no per-paper rows, and the link opens the table", () => {
     state.data = data();
-    render(<PathExperiments p={path()} />);
+    const onShowList = vi.fn();
+    render(<PathExperiments p={path()} onShowList={onShowList} />);
     expect(screen.getByTestId("xp-done").textContent).toBe("0");
     expect(screen.getByTestId("xp-running").textContent).toBe("1");
     expect(screen.getByTestId("xp-papers-with").textContent).toMatch(/1 of 3/);
-    expect(screen.getByTestId("path-experiments").textContent).toMatch(/Nothing is done yet/);
-    expect(screen.getByTestId("xp-chip-exp-2").className).toMatch(/line-through/);
-    expect(screen.queryByTestId("xp-new-1")).toBeNull();
-    expect(screen.queryByTestId("xp-new-3")).toBeNull(); // not finished yet
-    fireEvent.click(screen.getByTestId("xp-new-2"));
-    expect(screen.getByTestId("drawer")).toBeTruthy();
-    expect(state.prefill).toMatchObject({ papers: [{ id: 2, title: "I-JEPA" }], from: "JEPA and its variants" });
+    expect(screen.queryByTestId("xp-paper-1")).toBeNull();
+    expect(screen.queryByTestId("xp-new-2")).toBeNull();
+    expect(screen.queryByTestId("xp-chip-exp-1")).toBeNull();
+    fireEvent.click(screen.getByTestId("xp-show-list"));
+    expect(onShowList).toHaveBeenCalledTimes(1);
   });
 
   it("four done on an archived path: the card still shows its weeks and the comparison", () => {
     const weeks = zeros();
     weeks[9].done = 1;
     weeks[11].done = 3;
-    const papers = data().papers.map((p, i) => ({ ...p, experiments: i === 0 ? [1, 2, 3, 4].map((k) => ({ id: `exp-d${k}`, title: `Done ${k}`, state: "done" as const, done_at: k === 4 ? null : "2026-12-20T10:00:00Z" })) : [] }));
-    state.data = data({ counts: { done: 4, running: 0, planned: 0, dropped: 0 }, weeks, compare: { this_week: 3, last4: 4, prev4: 0 }, done_untimed: 1, papers });
-    render(<PathExperiments p={path({ archived_at: "2026-12-21T00:00:00Z" } as Partial<Path>)} />);
+    state.data = data({ counts: { done: 4, running: 0, planned: 0, dropped: 0 }, weeks, compare: { this_week: 3, last4: 4, prev4: 0 }, done_untimed: 1 });
+    const { container } = render(<PathExperiments p={path({ archived_at: "2026-12-21T00:00:00Z" } as Partial<Path>)} onShowList={() => undefined} />);
     expect(screen.getByTestId("xp-done").textContent).toBe("4");
-    expect(screen.getByTestId("path-experiments").textContent).toMatch(/This week: 3 so far/);
-    expect(screen.getByTestId("path-experiments").textContent).toMatch(/1 marked done before this was recorded/);
-    expect(screen.getByTestId("xp-chip-exp-d4").textContent).toMatch(/time not recorded/);
+    expect(container.querySelectorAll(".wk i")).toHaveLength(12);
+    expect(screen.getByTestId("path-experiments").textContent).toMatch(/3/);
   });
 });
 

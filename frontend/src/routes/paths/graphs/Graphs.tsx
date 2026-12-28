@@ -1,6 +1,13 @@
 import { useMemo, type KeyboardEvent } from "react";
 import { fmtK, type Path, type PathNode } from "../../../lib/paths";
 import { cn } from "../../../lib/utils";
+import { ExpandBadge, expandedCount, expandedLabel } from "../../../components/path/Expand";
+
+/** ", expanded into 2 paths" for a node's label (empty when none). */
+function grownLabel(n: PathNode): string {
+  const k = expandedCount(n.expanded);
+  return k ? `, expanded into ${expandedLabel(k).slice(2)}` : "";
+}
 import { citationLayout, conceptLayout, edgePath, NODE_H, NODE_W, shortTitle, spineLayout } from "./layout";
 
 function keyActivate(fn: () => void) {
@@ -41,7 +48,7 @@ export function SpineGraph({ path, sel, onSelect }: { path: Path; sel: string | 
             className={nodeClass(n, draft, sel === n.id)}
             tabIndex={0}
             role="button"
-            aria-label={`${n.title} (${n.year ?? "?"}), stage ${n.stage + 1}${n.spine ? ", spine" : ", branch"}`}
+            aria-label={`${n.title} (${n.year ?? "?"}), stage ${n.stage + 1}${n.spine ? ", spine" : ", branch"}${grownLabel(n)}`}
             aria-pressed={sel === n.id}
             data-node={n.id}
             onClick={() => onSelect(n.id)}
@@ -57,6 +64,7 @@ export function SpineGraph({ path, sel, onSelect }: { path: Path; sel: string | 
               {n.kind === "frontier" ? " · new" : ""}
             </text>
             {n.status === "available" && <circle className="dot" cx={q.x + NODE_W - 12} cy={q.y + 12} r={5} fill="var(--accent)" />}
+            <ExpandBadge x={q.x + NODE_W} y={q.y} n={expandedCount(n.expanded)} />
           </g>
         );
       })}
@@ -103,7 +111,7 @@ export function CitationGraph({ path, sel, onSelect }: { path: Path; sel: string
         const q = L.pos[n.id];
         const on = sel === n.id;
         return (
-          <g key={n.id} className={cn("gnode", on && "sel")} tabIndex={0} role="button" aria-pressed={on} aria-label={`${n.title} (${n.year ?? "?"})`} data-node={n.id} onClick={() => onSelect(n.id)} onKeyDown={keyActivate(() => onSelect(n.id))}>
+          <g key={n.id} className={cn("gnode", on && "sel")} tabIndex={0} role="button" aria-pressed={on} aria-label={`${n.title} (${n.year ?? "?"})${grownLabel(n)}`} data-node={n.id} onClick={() => onSelect(n.id)} onKeyDown={keyActivate(() => onSelect(n.id))}>
             <title>{n.title}</title>
             <circle className="dot" cx={q.x} cy={q.y} r={q.r} fill={n.spine ? "var(--accent)" : "var(--muted)"} opacity={on ? 1 : 0.75} />
             {(n.spine || on) && (
@@ -112,6 +120,7 @@ export function CitationGraph({ path, sel, onSelect }: { path: Path; sel: string
                 {shortTitle(n.title).length > 16 ? "…" : ""}
               </text>
             )}
+            <ExpandBadge x={q.x + q.r - 2} y={q.y - q.r} n={expandedCount(n.expanded)} align="start" />
           </g>
         );
       })}

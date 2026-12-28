@@ -99,3 +99,31 @@ def add_pass4_code(c, paper_id: int, *, state: str = "ok", eid: str | None = Non
 def pass4_code():
     """`pass4_code(c, paper_id)`: see add_pass4_code."""
     return add_pass4_code
+
+
+# ---- path builds on the synthetic world (M3; M18 moved them here) -------------------------------------
+def build(client, **body) -> dict:
+    """Build a path through the worker and return it as a draft (default: "R-CNN and fast object detection",
+    Quick depth)."""
+    from tests.backend.integration.test_library_reader import wait_idle
+
+    r = client.post(
+        "/api/paths", json={"topic": "R-CNN and fast object detection", "depth": "overview", **body}
+    )
+    assert r.status_code == 201, r.text
+    wait_idle(client, timeout=60)
+    p = client.get(f"/api/paths/{r.json()['id']}").json()
+    assert p["status"] == "draft", (p["status"], p["error"], p["steps"])
+    return p
+
+
+def expand_parent(client) -> dict:
+    """M18: a built and finalised "R-CNN and fast object detection" with Faster R-CNN (A4) on it: the parent
+    an expansion grows from. Returns the active path."""
+    from tests.backend.integration.test_library_reader import wait_idle
+
+    p = build(client)
+    assert any(n["title"].startswith("Faster R-CNN") for n in p["nodes"]), [n["title"] for n in p["nodes"]]
+    assert client.post(f"/api/paths/{p['id']}/finalise").status_code == 200
+    wait_idle(client, timeout=60)
+    return client.get(f"/api/paths/{p['id']}").json()

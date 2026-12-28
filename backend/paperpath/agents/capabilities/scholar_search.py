@@ -89,4 +89,7 @@ async def check_title(ctx: RunContext[Any], title: str) -> str:
 @dataclass
 class ScholarSearchTools(AbstractCapability[Any]):
     def get_toolset(self) -> Any:
-        return FunctionToolset([search_papers, search_arxiv, check_title])
+        # only when the run brings its sources: an expansion's topic step searches nothing (M18 §18.2.6)
+        return FunctionToolset([search_papers, search_arxiv, check_title]).filtered(
+            lambda ctx, _tool: isinstance(getattr(ctx.deps, "services", None), ScholarSearch)
+        )

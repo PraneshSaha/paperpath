@@ -12,7 +12,8 @@
 #   X experiment milestones (§15.6.7): not yet ×3, unchanged save, changed save, the notice's install alone,
 #     a cell run, done / reopen / done, dropped, the seeded old experiment's "not recorded"
 #   P experiments per path (§15.7.8): two paths sharing a paper, No path, SSE done/reopen, dropped, the
-#     finished-paper flag and its drawer, a cell run moving planned → running, archive
+#     finished-paper flag and its drawer, a cell run moving planned → running, archive. Since M18 (§18.8) each
+#     paper's experiments are in the paper table (the List view), not in the card.
 #   A alignment at 1280 and 390 px
 # Needs: AB, EVIDENCE, RESULTS (lib.sh), HOMEDIR, WORK, STATIC (a `make build-frontend-to OUT=` build), PDFS, BASE.
 set -u
@@ -31,6 +32,7 @@ const speed=async()=>(await api('/learning-speed')).body;
 const ptime=async(id)=>(await api('/papers/'+id+'/passes')).body.time;
 const exp=async(id)=>(await api('/experiments/'+id)).body;
 const ms=(id)=>q('[data-testid='+id+']')?.dataset.state;
+const listView=async()=>{await waitFor(()=>q('[aria-label=View] button')); qa('[aria-label=View] button').find(b=>norm(b.innerText)==='List')?.click(); return waitFor(()=>q('[data-testid=paper-table]'));};
 const spill=()=>{const out=[]; for(const c of qa('[data-testid=learning-speed],[data-testid=milestones],[data-testid=path-experiments],[data-testid=pass-timeline]')){const r=c.getBoundingClientRect(); for(const x of c.querySelectorAll('*')){const b=x.getBoundingClientRect(); if(b.width>0 && b.right>r.right+1 && getComputedStyle(x).position!=='fixed' && !x.closest('.overflow-auto,.overflow-x-auto,[class*=overflow-hidden],.truncate')) out.push(x.tagName+'.'+String(x.className).slice(0,30));}} return out;};"
 
 tokcurl() { curl -s $BASE/ | grep -o 'paperpath-token" content="[^"]*' | cut -d'"' -f3; }
@@ -272,7 +274,7 @@ P)  # experiments per path
     return [by["'"$(P1)"'"] && by["'"$P"'"] && by["none"] && q("[data-testid=xp-row-none]") && /No path/.test(txt("[data-testid=xp-row-none]")), rows.map(r=>r.title.slice(0,20)+":"+r.done+"/"+r.running+"/"+r.papers_with).join(" | ")+" · total done "+s.experiments.paths.total_done];'
   shot P1-today
   go "/paths/$P"; sleep 3
-  check P2 "the second path's card lists the shared paper with its chip" 'await waitFor(()=>q("[data-testid=path-experiments]")); return [!!q("[data-testid=xp-chip-'"$ES"']") && /1 of \d+ papers have one/.test(txt("[data-testid=xp-papers-with]")), txt("[data-testid=xp-counts]")];'
+  check P2 "the second path: the card counts the shared paper, the table shows its chip" 'await waitFor(()=>q("[data-testid=path-experiments]")); await listView(); await waitFor(()=>q("[data-testid=xp-chip-'"$ES"']"),8000); return [!!q("[data-testid=xp-paper-'"$A"'] [data-testid=xp-chip-'"$ES"']") && /1 of \d+ papers have one/.test(txt("[data-testid=xp-papers-with]")), txt("[data-testid=xp-counts]")];'
   js 'window.__d0=Number(txt("[data-testid=xp-done]")); return 1;' >/dev/null
   apiSh PATCH /experiments/$ES '{"status":"done"}' >/dev/null
   check P3 "marked done: done count and this week bar go up without a reload" '
@@ -284,29 +286,29 @@ P)  # experiments per path
   apiSh PATCH /experiments/$ES '{"status":"done"}' >/dev/null
   check P5 "done again: up" 'const ok=await waitFor(()=>Number(txt("[data-testid=xp-done]"))===window.__d0+1,8000); return [!!ok, txt("[data-testid=xp-counts]")];'
   go "/paths/$(P1)"; sleep 3
-  check P6 "the first path counts the same experiment done too" 'await waitFor(()=>q("[data-testid=path-experiments]")); return [Number(txt("[data-testid=xp-done]"))>=1 && !!q("[data-testid=xp-chip-'"$ES"']"), txt("[data-testid=xp-counts]")];'
+  check P6 "the first path counts the same experiment done too" 'await waitFor(()=>q("[data-testid=path-experiments]")); await listView(); await waitFor(()=>q("[data-testid=xp-chip-'"$ES"']"),8000); return [Number(txt("[data-testid=xp-done]"))>=1 && !!q("[data-testid=xp-paper-'"$A"'] [data-testid=xp-chip-'"$ES"']"), txt("[data-testid=xp-counts]")];'
   ED=$(apiSh POST /experiments "{\"title\":\"Dropped on path\",\"paper_ids\":[$A]}" | jget "['id']")
   apiSh PATCH /experiments/$ED '{"status":"dropped"}' >/dev/null
-  check P7 "dropped: a struck-through chip, not in done" 'const c=await waitFor(()=>q("[data-testid=xp-chip-'"$ED"']"),8000); return [!!c && /line-through/.test(c.className) && Number((txt("[data-testid=xp-counts]").match(/(\d+) dropped/)||[])[1])>=1 && !/[2-9] done/.test(txt("[data-testid=xp-counts]")), txt("[data-testid=xp-counts]")];'
+  check P7 "dropped: a struck-through chip in the table, not in done" 'await listView(); const c=await waitFor(()=>q("[data-testid=xp-chip-'"$ED"']"),8000); return [!!c && /line-through/.test(c.className) && Number((txt("[data-testid=xp-counts]").match(/(\d+) dropped/)||[])[1])>=1 && !/[2-9] done/.test(txt("[data-testid=xp-counts]")), txt("[data-testid=xp-counts]")];'
   # finish a non-primary paper with no experiment
   F=$(sql "select n.paper_id from path_nodes n where n.path_id='$(P1)' and n.paper_id not in (select paper_id from path_primary where is_primary=1) and n.paper_id not in (select paper_id from experiment_papers) and n.paper_id is not null order by n.order_idx limit 1")
   curl -s -H "x-paperpath-token: $(tokcurl)" -F "files=@$PDFS/twocolumn.pdf" $BASE/api/library/papers/$F/upload >/dev/null  # the reader's Finish needs a PDF
   for i in $(seq 1 30); do [ -n "$(sql "select 1 from paper_files where paper_id=$F")" ] && break; sleep 1; done
   apiSh PUT /papers/$F/progress '{"page":0,"finished":true}' >/dev/null
-  check P8 "a finished paper with no experiment: the flag and New experiment; the drawer has the paper attached" '
-    const b=await waitFor(()=>q("[data-testid=xp-new-'"$F"']"),8000); b?.click(); const d=await waitFor(()=>q("[role=dialog]"),4000);
-    return [!!b && /no experiment/.test(txt("[data-testid=xp-paper-'"$F"']")) && !!d && d.innerText.includes(txt("[data-testid=xp-paper-'"$F"'] .font-paper").slice(0,20)), norm(d?.innerText).slice(0,120)];'
+  check P8 "a finished paper with no experiment: the flag and New experiment in its row; the drawer has the paper attached" '
+    await listView(); const b=await waitFor(()=>q("[data-testid=xp-new-'"$F"']"),8000); b?.click(); const d=await waitFor(()=>q("[role=dialog]"),4000);
+    return [!!b && /no experiment/.test(txt("[data-testid=xp-paper-'"$F"']")) && !!d && d.innerText.includes(txt("[data-testid=path-row-'"$F"'] .font-paper").slice(0,20)), norm(d?.innerText).slice(0,120)];'
   shot P8-drawer
   js 'const d=q("[role=dialog]"); const t=d.querySelector("input"); const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set; s.call(t,"From the flag"); t.dispatchEvent(new Event("input",{bubbles:true})); return 1;' >/dev/null
   js 'const b=[...q("[role=dialog]").querySelectorAll("button")].find(x=>/^(Start|Create)/.test(norm(x.innerText))); b?.click(); return b?norm(b.innerText):"none";' >/dev/null; sleep 2
   go "/paths/$(P1)"; sleep 3
-  check P9 "the paper now has a planned chip and no flag" 'await waitFor(()=>q("[data-testid=xp-paper-'"$F"'] [data-testid^=xp-chip-]"),8000); return [!q("[data-testid=xp-new-'"$F"']") && /planned/.test(txt("[data-testid=xp-paper-'"$F"']")), txt("[data-testid=xp-paper-'"$F"']")];'
+  check P9 "the paper now has a planned chip and no flag" 'await listView(); await waitFor(()=>q("[data-testid=xp-paper-'"$F"'] [data-testid^=xp-chip-]"),8000); return [!q("[data-testid=xp-new-'"$F"']") && /planned/.test(txt("[data-testid=xp-paper-'"$F"']")), txt("[data-testid=xp-paper-'"$F"']")];'
   # a cell run in a planned experiment whose code was edited moves it to running
   EP=$(EXPN 'From the flag'); [ -n "$EP" ] || EP=$(apiSh POST /experiments "{\"title\":\"From the flag\",\"paper_ids\":[$F]}" | jget "['id']")
   R=$(nb_ready $EP); C=$(first_cell $EP $R)
   apiSh PATCH "/experiments/$EP/notebook?path=$R" "{\"ops\":[{\"op\":\"set_source\",\"id\":\"$C\",\"source\":\"print('flag')\"}]}" >/dev/null
   kernel_up $EP $R; apiSh POST "/experiments/$EP/notebook/run?path=$R" "{\"cells\":[\"$C\"]}" >/dev/null
-  check P10 "a cell run moves it to running on the path card" 'const ok=await waitFor(()=>/running/.test(txt("[data-testid=xp-paper-'"$F"']")),30000); return [!!ok, txt("[data-testid=xp-paper-'"$F"']")];'
+  check P10 "a cell run moves it to running in the paper table" 'await listView(); const ok=await waitFor(()=>/running/.test(txt("[data-testid=xp-paper-'"$F"']")),30000); return [!!ok, txt("[data-testid=xp-paper-'"$F"']")];'
   kernel_down $EP $R
   apiSh PATCH /paths/$P '{"archived":true}' >/dev/null
   go /; sleep 3

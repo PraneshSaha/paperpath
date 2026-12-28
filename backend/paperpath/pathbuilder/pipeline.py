@@ -33,7 +33,7 @@ from paperpath.pathbuilder.order import Ordered, order
 from paperpath.pathbuilder.pool import Pool
 from paperpath.pathbuilder.score import Weights, is_frontier, score_pool
 from paperpath.pathbuilder.seeds import add_anchor_records, resolve_seeds, resolve_web_papers
-from paperpath.pathbuilder.select import on_topic, pickable, select
+from paperpath.pathbuilder.select import frontier_gated, on_topic, pickable, select
 from paperpath.pathbuilder.source import Scholar
 from paperpath.pathbuilder.topicspec import DEPTH_BUDGET, Depth, TopicSpec
 
@@ -63,8 +63,11 @@ Recency = Literal["classics", "balanced", "recent"]
 class BuildOptions(BaseModel):
     """What the learner asked for (stored as `paths.input_json`)."""
 
-    kind: Literal["topic", "papers", "folder"] = "topic"
+    kind: Literal["topic", "papers", "folder", "expand"] = "topic"
     topic: str = Field(default="", max_length=500)
+    # M18: an expansion from one paper (`paths.seed_paper_id`) toward a direction, or one OpenAlex topic
+    direction: str = Field(default="", max_length=200)
+    direction_topic: str = Field(default="", max_length=20, pattern=r"^(T\d+)?$")
     paper_ids: list[int] = []  # library papers (papers input)
     file_ids: list[int] = []  # PDFs imported for this build (papers drop / folder input)
     folder: str = ""
@@ -162,11 +165,20 @@ class PathBuild:
             self.w = self.w.without_influence()
         self.check_cancelled = check_cancelled
         self.on_step = on_step
+        self.pool = Pool()
         with db.read() as c:
-            row = c.execute("SELECT input_json FROM paths WHERE id = ?", (path_id,)).fetchone()
+            row = c.execute(
+                "SELECT input_json, title, seed_paper_id, parent_path_id FROM paths WHERE id = ?", (path_id,)
+            ).fetchone()
             if row is None:
                 raise StepError("that path no longer exists")
             self.opts = BuildOptions.model_validate_json(row[0] or "{}")
+            self.title, self.seed_id, self.parent_id = row[1] or "", row[2], row[3]
+            if self.opts.kind == "expand":  # M18: what it skips is derived at build start, never stored
+                from paperpath.pathbuilder.lineage import skip_sets
+
+                self.pool.mode = "expand"
+                self.pool.skip = skip_sets(c, self.parent_id, self.seed_id, keep=self.opts.kept_ids)
             self.saved = {
                 s: json.loads(r) if r else None
                 for s, st, r in c.execute(
@@ -174,8 +186,9 @@ class PathBuild:
                 )
                 if st == "ok" and s in LLM_STEPS
             }
-        self.pool = Pool()
         self.pool.calibrate = scholar.name != "s2"
+        self.centre: np.ndarray | None = None  # an expansion's direction (score, cap)
+        self.seed_rec = PaperRecord(title="")  # an expansion's seed, as the source knows it (seeds step)
         self.timings: dict[str, float] = {}
         self.known = self._known_rows()
 
@@ -203,8 +216,15 @@ class PathBuild:
         return rows
 
     def _known_input(self) -> list[dict[str, Any]]:
-        """For the prompts: at most 20, as given (closest to the question first). Untrusted, under input.*."""
-        return [{"title": r["title"], "year": r["year"]} for r in self.known[:20]]
+        """For the prompts: at most 20, as given (closest to the question first). Untrusted, under input.*.
+        An expansion names only the read papers its own lineage holds (M18 §18.2.10)."""
+        rows = self.known
+        if self.opts.kind == "expand":
+            from paperpath.ingest.records import title_norm
+
+            here = {c.rec.title_norm for c in self.pool.cands.values()}
+            rows = [r for r in rows if title_norm(r["title"]) in here]
+        return [{"title": r["title"], "year": r["year"]} for r in rows[:20]]
 
     # ---- step bookkeeping -----------------------------------------------------------------------
     async def _set(self, step: str, status: str, detail: str = "", result: Any = None) -> None:
@@ -307,7 +327,7 @@ class PathBuild:
     # ---- 0. the learner's papers ----------------------------------------------------------------
     async def _load_user_papers(self) -> list[dict[str, Any]]:
         o = self.opts
-        if o.kind == "topic":
+        if o.kind in ("topic", "expand"):
             return []
         with self.db.read() as c:
             ids = list(o.paper_ids)
@@ -360,12 +380,14 @@ class PathBuild:
                 **spec.model_dump(),
                 "searches": searches,
             }
+        expand = o.kind == "expand"
         question = o.topic.strip() or "Build a reading path around these papers"
         listed = [
             {"n": i + 1, "title": p["title"], "year": p["year"], "abstract": (p["abstract"] or "")[:400]}
             for i, p in enumerate(papers)
         ]
-        search = ScholarSearch(self.scholar, self.arxiv)
+        # an expansion stays in the seed's citation lineage: the topic step gets no search tool (M18)
+        search = None if expand else ScholarSearch(self.scholar, self.arxiv)
         deps = PathBuildDeps(
             input=Input.model_validate(
                 {
@@ -381,13 +403,13 @@ class PathBuild:
         )
         out: TopicSpecOut = await self.run_agent("path_intent", deps)
         shape = out.shape if o.shape == "auto" else o.shape
-        focus_method = out.focus_method.strip() if shape == "story" else ""
-        landmarks = [] if papers else [t for t in out.landmark_titles if t.strip()][:8]
+        focus_method = out.focus_method.strip() if shape == "story" and not expand else ""
+        landmarks = [] if papers or expand else [t for t in out.landmark_titles if t.strip()][:8]
         if focus_method and not papers and focus_method.lower() not in {t.lower() for t in landmarks}:
             landmarks = [*landmarks[:7], focus_method]  # the story's method is always an anchor
         spec = TopicSpec(
             slug=slugify(out.title),
-            title=out.title.strip() or question[:80],
+            title=(self.title if expand and self.title else out.title.strip()) or question[:80],
             core_query=out.core_query.strip() or question[:120],
             aliases=[a for a in out.aliases if a.strip()][:5],
             subtopics=[s for s in out.subtopics if s.strip()][:6] or [out.core_query or question],
@@ -398,14 +420,17 @@ class PathBuild:
             shape_reason=(out.shape_reason.strip() if o.shape == "auto" else "you chose it")[:160],
             focus_method=focus_method,
         )
-        return _intent_detail(spec, searches=search.searches), {
-            **spec.model_dump(),
-            "searches": search.searches,
-        }
+        searches = search.searches if search else []
+        detail = _intent_detail(spec, searches=searches)
+        if expand:
+            detail = f"reading the direction “{o.direction}”\n{detail}"
+        return detail, {**spec.model_dump(), "searches": searches}
 
     # ---- 2. web ---------------------------------------------------------------------------------
     async def _web(self, spec: TopicSpec) -> tuple[str, Any]:
         """Papers the web recommends. Only names: the seeds step matches each to a real record."""
+        if self.opts.kind == "expand":
+            return "Skipped: an expansion stays in the paper's citation lineage.", None
         r = self.saved.get("web")
         if r:
             return "(saved) " + _web_detail(r), r
@@ -448,6 +473,8 @@ class PathBuild:
     async def _seeds(
         self, spec: TopicSpec, papers: list[dict[str, Any]], web: dict[str, Any] | None = None
     ) -> tuple[str, None]:
+        if self.opts.kind == "expand":
+            return await self._expand_seed(), None
         lines = []
         if papers:
             recs, missing = [], []
@@ -501,6 +528,34 @@ class PathBuild:
         lines.append(f"{len(self.pool.seeds)} seeds")
         return "\n".join(lines), None
 
+    async def _expand_seed(self) -> str:
+        """An expansion's seeds step: just the seed paper (origin `seed_paper`), resolved in the source. No
+        search, arXiv, web or read papers: only the lineage walk fills the pool (M18 §18.2.6)."""
+        from paperpath.services.speed import short_name
+
+        rows = self._paper_rows([self.seed_id]) if self.seed_id else []
+        if not rows:
+            raise StepError("The paper this path expands from was removed.")
+        p = rows[0]
+        rec = await self._find(p)
+        cand = self.pool.add(rec, "seed_paper") if rec is not None else None
+        if cand is None:
+            raise StepError(
+                f"{_src(self.scholar)} doesn't know “{p['title']}”, the paper this path expands from, so its "
+                "citation lineage can't be followed."
+            )
+        self.pool.seed_key = cand.key
+        self.seed_rec = cand.rec
+        skip = self.pool.skip
+        short = short_name(p["title"], p["abstract"])
+        line = f"starting from {short}; papers you've read and papers already on {skip.parent_title or 'the path it expands'} are skipped"
+        if skip.parent_gone:
+            line = (
+                f"starting from {short}; the path it expands was deleted, so only it and the papers you've "
+                "read are skipped"
+            )
+        return line
+
     async def _find(self, p: dict[str, Any]) -> PaperRecord | None:
         key = p["s2_id"] if self.scholar.name == "s2" else p["openalex_id"]
         if key:
@@ -515,6 +570,8 @@ class PathBuild:
 
     # ---- 3. expand ------------------------------------------------------------------------------
     async def _expand(self, spec: TopicSpec) -> tuple[str, None]:
+        if self.opts.kind == "expand":
+            return await self._expand_lineage(spec), None
         n0 = len(self.pool.log)
         await expand(
             spec, self.scholar, self.pool, frontier_months=self.opts.frontier_months, today=self.today
@@ -522,10 +579,32 @@ class PathBuild:
         new = [x for x in self.pool.log[n0:] if not x.startswith("landmark")]
         return "\n".join(new[-4:]) or f"pool: {len(self.pool.cands)} candidates", None
 
+    async def _expand_lineage(self, spec: TopicSpec) -> str:
+        from paperpath.pathbuilder.lineage import direction_centre, expand_lineage
+        from paperpath.services.speed import short_name
+
+        o = self.opts
+        self.centre = await direction_centre(self.scholar, o.direction, spec.core_query)
+        hits = await expand_lineage(
+            self.scholar, self.pool, self.seed_rec, o.direction, o.direction_topic or None, centre=self.centre
+        )
+        short = short_name(self.seed_rec.title, self.seed_rec.abstract)
+        lines = [
+            f"collecting papers citing {short}, then papers citing those (2 steps)",
+            f"hop 1: {len(hits.hop1)} · hop 2: {len(hits.hop2)} (through {hits.bridges} papers) · "
+            f"new: {hits.new} · skipped: {hits.read} read, {hits.on_parent} on the parent path",
+        ]
+        if not hits.complete:
+            lines.append("stopped at the walk's budget: the lineage has more matches than these")
+        lines.append(
+            f"pool: {len(self.pool.cands)} papers, {self.pool.graph.number_of_edges()} citation edges"
+        )
+        return "\n".join(lines)
+
     # ---- 4. score -------------------------------------------------------------------------------
     async def _score(self, spec: TopicSpec) -> tuple[str, list[np.ndarray]]:
         subs = await subtopic_vectors(spec, self.scholar)
-        score_pool(self.pool, self.w, self.today)
+        score_pool(self.pool, self.w, self.today, centre=self.centre)
         vec = "SPECTER2" if self.scholar.name == "s2" else "local vectors"
         extra = (
             ""
@@ -549,6 +628,10 @@ class PathBuild:
             around=self.pool.focus if spec.shape == "story" else None,
         )  # fmt: skip
         if len(chosen) < 2:
+            if o.kind == "expand":
+                raise StepError(
+                    f"Fewer than two new papers in this paper's citation lineage match “{o.direction}”."
+                )
             raise StepError("Too few related papers were found to make a path. Try a broader topic.")
         years = sorted(
             self.pool.cands[k].rec.year or 0 for k in self.pool.cands if self.pool.cands[k].rec.year
@@ -814,7 +897,9 @@ class PathBuild:
         rest = [
             c
             for k, c in self.pool.cands.items()
-            if k not in s and pickable(self.pool, c, self.opts.from_year) and not is_frontier(c, self.today)
+            if k not in s
+            and pickable(self.pool, c, self.opts.from_year)
+            and not (frontier_gated(self.pool) and is_frontier(c, self.today))
         ]
         return [c.key for c in sorted(rest, key=lambda c: c.score, reverse=True)[:n]]
 

@@ -23,13 +23,17 @@ class PathError(Exception):
         self.status = status
 
 
-def create_path(c: sqlite3.Connection, opts: BuildOptions) -> str:
-    """A `paths` row in status `queued`; the `path_build` job fills it."""
+def create_path(c: sqlite3.Connection, opts: BuildOptions, *, title: str | None = None) -> str:
+    """A `paths` row in status `queued`; the `path_build` job fills it. Titled from the topic unless given."""
     pid = f"path-{uuid.uuid4().hex[:12]}"
-    title = opts.topic.strip()[:120] or (
-        f"{len(opts.paper_ids) + len(opts.file_ids)} papers"
-        if opts.kind == "papers"
-        else opts.folder or "New path"
+    title = (
+        title
+        or opts.topic.strip()[:120]
+        or (
+            f"{len(opts.paper_ids) + len(opts.file_ids)} papers"
+            if opts.kind == "papers"
+            else opts.folder or "New path"
+        )
     )
     c.execute(
         "INSERT INTO paths(id, title, input_kind, input_json, depth, status, created_at, updated_at) "
@@ -67,7 +71,8 @@ def _json(s: str | None, default: Any = None) -> Any:
 def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
     row = c.execute(
         "SELECT id, title, status, input_kind, input_json, depth, topic_spec_json, source, model_label, error, "
-        "stages_json, build_job_id, created_at, updated_at, archived_at, require_pass, parent_path_id, extension_kind, op_status "
+        "stages_json, build_job_id, created_at, updated_at, archived_at, require_pass, parent_path_id, extension_kind, op_status, "
+        "seed_paper_id "
         "FROM paths WHERE id = ?",
         (path_id,),
     ).fetchone()
@@ -78,14 +83,60 @@ def _path_row(c: sqlite3.Connection, path_id: str) -> sqlite3.Row:
 
 
 def built_from(kind: str | None, inp: dict[str, Any]) -> str:
+    """Where a path came from, as a whole phrase with its verb ("built from topic “…”")."""
+    if kind == "expand":  # M18: the lineage line names the paper and the direction
+        return "expanded from a paper"
     if kind == "topic" and inp.get("parents"):  # a combine (M8): a topic build with a goal and parents
-        return f"{len(inp['parents'])} combined paths"  # the lineage line names them
+        return f"built from {len(inp['parents'])} combined paths"  # the lineage line names them
     if kind == "topic":
-        return f"topic “{inp.get('topic', '')}”"
+        return f"built from topic “{inp.get('topic', '')}”"
     if kind == "folder":
-        return f"folder {inp.get('folder', '')}"
+        return f"built from folder {inp.get('folder', '')}"
     n = len(inp.get("paper_ids", [])) + len(inp.get("file_ids", []))
-    return f"{n} paper{'s' if n != 1 else ''}"
+    return f"built from {n} paper{'s' if n != 1 else ''}"
+
+
+def progress(c: sqlite3.Connection, ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Each path's node counts (total, done, stages) and its spine statuses in order: two grouped queries
+    for any number of paths (the paths list, and a parent's expansions)."""
+    out: dict[str, dict[str, Any]] = {i: {"total": 0, "done": 0, "stages": 0, "spine": []} for i in ids}
+    if not ids:
+        return out
+    q = ",".join("?" * len(ids))
+    for pid, total, done, stages in c.execute(
+        f"SELECT path_id, count(*), coalesce(sum(status = 'done'), 0), count(DISTINCT stage_idx) FROM path_nodes "
+        f"WHERE path_id IN ({q}) GROUP BY path_id",
+        ids,
+    ):
+        out[pid].update(total=total, done=done, stages=stages)
+    for pid, st in c.execute(
+        f"SELECT path_id, status FROM path_nodes WHERE path_id IN ({q}) AND is_on_spine = 1 ORDER BY path_id, order_idx",
+        ids,
+    ):
+        out[pid]["spine"].append(st)
+    return out
+
+
+def expansions(c: sqlite3.Connection, parent_id: str) -> list[dict[str, Any]]:
+    """The paths expanded from this path's papers (M18 §18.2.10), oldest first, with their progress."""
+    rows = c.execute(
+        "SELECT id, title, status, seed_paper_id, json_extract(input_json, '$.direction') FROM paths "
+        "WHERE parent_path_id = ? AND extension_kind = 'expand' ORDER BY created_at",
+        (parent_id,),
+    ).fetchall()
+    prog = progress(c, [r[0] for r in rows])
+    return [
+        {
+            "id": r[0],
+            "title": r[1],
+            "status": r[2],
+            "seed_paper_id": r[3],
+            "direction": r[4] or "",
+            "done": prog[r[0]]["done"],
+            "total": prog[r[0]]["total"],
+        }
+        for r in rows
+    ]
 
 
 NODE_SQL = """
@@ -154,6 +205,13 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         )
     by_paper = {n["paper_id"]: n["id"] for n in nodes}
     pids = list(by_paper)
+    grown = expansions(c, path_id)  # M18: the paths expanded from each paper, failed ones listed too
+    for n in nodes:
+        n["expanded"] = [
+            {k: x[k] for k in ("id", "title", "status", "done", "total", "direction")}
+            for x in grown
+            if x["seed_paper_id"] == n["paper_id"]
+        ]
     from paperpath.services import passes  # M7: PaperPath suggests primary papers, the learner decides
 
     primary = passes.primary_states(c, path_id)
@@ -277,15 +335,49 @@ def get_path(c: sqlite3.Connection, path_id: str, why_not_n: int = 8) -> dict[st
         "parent": _link(c, p["parent_path_id"]),
         "extension_kind": p["extension_kind"],
         "children": [
-            {"id": r[0], "title": r[1], "status": r[2], "extension_kind": r[3]}
+            {
+                "id": r[0],
+                "title": r[1],
+                "status": r[2],
+                "extension_kind": r[3],
+                "seed_paper_id": r[4],
+                "direction": r[5] or "",
+            }
             for r in c.execute(
-                "SELECT id, title, status, extension_kind FROM paths WHERE parent_path_id = ? ORDER BY created_at",
+                "SELECT id, title, status, extension_kind, seed_paper_id, json_extract(input_json, '$.direction') "
+                "FROM paths WHERE parent_path_id = ? ORDER BY created_at",
                 (path_id,),
             )
         ],
+        "expansion": _expansion(c, p, inp),
         "op_status": p["op_status"],
         "regen": regen_status(c, path_id),
         **lineage_m8(c, path_id, inp, {n["paper_id"] for n in nodes}),
+    }
+
+
+def _expansion(c: sqlite3.Connection, p: sqlite3.Row, inp: dict[str, Any]) -> dict[str, Any] | None:
+    """An expansion's seed paper (null once removed), direction and topic, and the seed's node on the parent
+    (null when the parent or the node is gone): the lineage line links there."""
+    if p["input_kind"] != "expand":
+        return None
+    seed = None
+    if p["seed_paper_id"] is not None:
+        r = c.execute("SELECT id, title, year FROM papers WHERE id = ?", (p["seed_paper_id"],)).fetchone()
+        seed = {"paper_id": r[0], "title": r[1], "year": r[2]} if r else None
+    node = (
+        c.execute(
+            "SELECT id FROM path_nodes WHERE path_id = ? AND paper_id = ?",
+            (p["parent_path_id"], p["seed_paper_id"]),
+        ).fetchone()
+        if p["parent_path_id"] and p["seed_paper_id"] is not None
+        else None
+    )
+    return {
+        "seed": seed,
+        "direction": inp.get("direction", ""),
+        "topic": inp.get("direction_topic") or None,
+        "parent_node_id": node[0] if node else None,
     }
 
 
@@ -295,6 +387,9 @@ def lineage_m8(c: sqlite3.Connection, path_id: str, inp: dict[str, Any], on_path
     from paperpath.services.carry import known_papers
 
     ids = [int(x) for x in inp.get("known_ids") or []]
+    if inp.get("kind") == "expand":  # M18: only the read papers this path's own lineage holds
+        held = {r[0] for r in c.execute("SELECT paper_id FROM candidate_pool WHERE path_id = ?", (path_id,))}
+        ids = [i for i in ids if i in held]
     linked = [
         r[0]
         for r in c.execute(
@@ -304,7 +399,12 @@ def lineage_m8(c: sqlite3.Connection, path_id: str, inp: dict[str, Any], on_path
         )
     ]
     # the same reasons the build drawer showed ("linked to the question", "finished · quiz 86%", …)
-    why = {k["paper_id"]: k for k in known_papers(c, lineage_parents(c, path_id), linked=linked)}
+    if inp.get("kind") == "expand":
+        from paperpath.pathbuilder.lineage import read_papers
+
+        why = {k["paper_id"]: k for k in read_papers(c)}
+    else:
+        why = {k["paper_id"]: k for k in known_papers(c, lineage_parents(c, path_id), linked=linked)}
     rows = {
         r[0]: r
         for r in c.execute(
@@ -414,22 +514,13 @@ def list_paths(c: sqlite3.Connection, status: str = "all") -> list[dict[str, Any
         "archived": "archived_at IS NOT NULL",
     }.get(status, "archived_at IS NULL")
     out = []
-    for r in c.execute(
+    rows = c.execute(
         f"SELECT id, title, status, input_kind, input_json, created_at, updated_at, archived_at, source "
         f"FROM paths WHERE {where} ORDER BY updated_at DESC LIMIT 200"
-    ):
-        spine = [
-            s
-            for (s,) in c.execute(
-                "SELECT status FROM path_nodes WHERE path_id = ? AND is_on_spine = 1 ORDER BY order_idx",
-                (r[0],),
-            )
-        ]
-        total, done, stages = c.execute(
-            "SELECT count(*), coalesce(sum(status = 'done'), 0), count(DISTINCT stage_idx) FROM path_nodes "
-            "WHERE path_id = ?",
-            (r[0],),
-        ).fetchone()
+    ).fetchall()
+    prog = progress(c, [r[0] for r in rows])
+    for r in rows:
+        g = prog[r[0]]
         out.append(
             {
                 "id": r[0],
@@ -440,10 +531,10 @@ def list_paths(c: sqlite3.Connection, status: str = "all") -> list[dict[str, Any
                 "updated_at": r[6],
                 "archived": r[7] is not None,
                 "source": r[8],
-                "spine": spine,
-                "total": total,
-                "done": done,
-                "stages": stages,
+                "spine": g["spine"],
+                "total": g["total"],
+                "done": g["done"],
+                "stages": g["stages"],
             }
         )
     return out
@@ -581,6 +672,7 @@ def add_paper(c: sqlite3.Connection, path_id: str, paper_id: int) -> str:
             raise draft.EditError("That paper is already on the path.")
         unknow(c, path_id, paper_id)  # M8 "Add back": a paper you'd read, put on the path on purpose
         d.pool.known_keys.discard(k)
+        d.pool.skip.parent.keys.discard(k)  # M18: a paper an expansion skipped, added back by hand
         if k not in d.pool.cands:
             r = c.execute(
                 "SELECT title, year, citation_count FROM papers WHERE id = ?", (paper_id,)
@@ -703,7 +795,7 @@ def unknow(c: sqlite3.Connection, path_id: str, paper_id: int) -> None:
         inp["kept_ids"] = list(dict.fromkeys([*(inp.get("kept_ids") or []), paper_id]))[:500]
         c.execute("UPDATE paths SET input_json = ? WHERE id = ?", (json.dumps(inp), path_id))
     c.execute(
-        "UPDATE candidate_pool SET order_json = json_remove(order_json, '$.known') "
+        "UPDATE candidate_pool SET order_json = json_remove(order_json, '$.known', '$.skip') "
         "WHERE path_id = ? AND paper_id = ? AND order_json IS NOT NULL",
         (path_id, paper_id),
     )
@@ -770,6 +862,13 @@ def refresh_known(c: sqlite3.Connection, path_id: str) -> None:
 
     p = _path_row(c, path_id)
     inp = _json(p["input_json"], {}) or {}
+    if p["input_kind"] == "expand":  # M18: read anywhere, even when nothing was read at the first build
+        from paperpath.pathbuilder.lineage import read_papers
+
+        keep = set(inp.get("kept_ids") or [])
+        inp["known_ids"] = [k["paper_id"] for k in read_papers(c) if k["paper_id"] not in keep]
+        c.execute("UPDATE paths SET input_json = ? WHERE id = ?", (json.dumps(inp), path_id))
+        return
     if not inp.get("known_ids"):
         return
     linked = [
@@ -791,7 +890,7 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
     from paperpath.agents.deps import Input, PathBuildDeps, TopicCtx
     from paperpath.pathbuilder import draft
     from paperpath.pathbuilder.score import is_frontier
-    from paperpath.pathbuilder.select import pickable
+    from paperpath.pathbuilder.select import frontier_gated, pickable
     from paperpath.pathbuilder.store import save_concepts
 
     with db.read() as c:
@@ -814,7 +913,7 @@ async def regenerate_stage(db: Any, path_id: str, stage: int, run_agent: Any, n_
             if k not in d.selected
             and pickable(d.pool, cand, from_year)  # the build's rule: on topic, no surveys, not too old
             and lo <= (cand.rec.year or 0) <= hi
-            and (last or not is_frontier(cand))
+            and (last or not frontier_gated(d.pool) or not is_frontier(cand))
             and cand.reason not in ("removed by you",)
         ]
         removed = {

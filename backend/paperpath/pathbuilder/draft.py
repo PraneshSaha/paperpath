@@ -57,13 +57,18 @@ class Draft:
 
 def load(c: sqlite3.Connection, path_id: str) -> Draft:
     p = c.execute(
-        "SELECT status, topic_spec_json, stages_json, source FROM paths WHERE id = ?", (path_id,)
+        "SELECT pa.status, pa.topic_spec_json, pa.stages_json, pa.source, pa.input_kind, par.title "
+        "FROM paths pa LEFT JOIN paths par ON par.id = pa.parent_path_id WHERE pa.id = ?",
+        (path_id,),
     ).fetchone()
     if p is None:
         raise EditError("That path doesn't exist.")
     spec = TopicSpec.model_validate({k: v for k, v in json.loads(p[1]).items() if k != "weights"})
     pool = Pool()
     pool.calibrate = p[3] != "s2"
+    if p[4] == "expand":  # edits and stage regeneration keep the expansion's rules (M18 §18.2.6)
+        pool.mode = "expand"
+        pool.skip.parent_title = p[5] or ""
     rows = c.execute(
         "SELECT cp.paper_id, cp.score, cp.score_breakdown_json, cp.reason, pa.title, pa.year, pa.citation_count, "
         "cp.order_json FROM candidate_pool cp JOIN papers pa ON pa.id = cp.paper_id WHERE cp.path_id = ?",

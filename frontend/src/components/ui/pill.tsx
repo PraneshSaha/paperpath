@@ -10,16 +10,37 @@ export const PILL_TONES = {
 } as const;
 export type Tone = keyof typeof PILL_TONES;
 
-/** Short status label. `wrap` lets long text break onto several lines (used for test results). */
-export function Pill({ tone = "neutral", wrap, children, className, title, "data-testid": testId }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string; title?: string; "data-testid"?: string }) {
+/** Short status label. `wrap` lets long text break onto several lines (used for test results). `outline`: the
+ * tone's colour on the surface with a 1px ring (a suggested primary, "→ 2 paths"). */
+export function Pill({
+  tone = "neutral",
+  wrap,
+  outline,
+  children,
+  className,
+  title,
+  "data-testid": testId,
+  "data-count": count,
+}: {
+  tone?: Tone;
+  wrap?: boolean;
+  outline?: boolean;
+  children: ReactNode;
+  className?: string;
+  title?: string;
+  "data-testid"?: string;
+  "data-count"?: number;
+}) {
   return (
     <span
       title={title}
       data-testid={testId}
+      data-count={count}
       className={cn(
         "inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] leading-[18px] font-medium",
         wrap ? "rounded-lg whitespace-normal" : "rounded-full whitespace-nowrap",
         PILL_TONES[tone],
+        outline && "pill-outline",
         className,
       )}
     >

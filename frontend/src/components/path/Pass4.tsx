@@ -11,6 +11,7 @@ import { answerMutationKey, answerSavesLanded, fillTexts, mechanisms, passes, ty
 import { shortDate } from "../../lib/speed";
 import { StartExperimentDrawer } from "../journal/StartExperiment";
 import { useToast } from "../toast";
+import { SkeletonRows } from "../ui/bits";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/field";
 import { Modal } from "../ui/modal";
@@ -176,14 +177,7 @@ export function ChooseMechanism({ data }: { data: PaperPasses }) {
           <span className="spin" aria-hidden /> Reading the method and your pass 2–3 answers…
         </span>
         <div className="mechs">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="mech-skel" aria-hidden>
-              <div className="bar w-[70%]" />
-              <div className="bar" />
-              <div className="bar w-[85%]" />
-              <div className="bar w-[55%]" />
-            </div>
-          ))}
+          <SkeletonRows count={3} lines={4} card />
         </div>
       </div>
     );

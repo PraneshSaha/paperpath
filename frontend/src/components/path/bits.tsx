@@ -36,3 +36,14 @@ export function ScoreRows({ scores, weights, noInfluence }: { scores: Partial<Re
     </div>
   );
 }
+
+/** A quiz result from another path (or before a rebuild): "✓ Passed on X (78%)" or "↻ Quiz 62% on X · retest to pass". */
+export function Carried({ note }: { note: string }) {
+  const passed = note.startsWith("Passed");
+  return (
+    <div className={cn("mt-1 text-xs", passed ? "text-good" : "text-warn")} data-testid="carried">
+      {passed ? "✓ " : "↻ "}
+      {note}
+    </div>
+  );
+}

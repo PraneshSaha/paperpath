@@ -11,8 +11,9 @@ import asyncio
 import json
 from pathlib import Path
 
+from tests.backend.conftest import build
 from tests.backend.integration.test_impl_api import world  # noqa: F401
-from tests.backend.integration.test_paths_api import ai, build, client  # noqa: F401
+from tests.backend.integration.test_paths_api import ai, client  # noqa: F401
 
 from paperpath.services import focus
 

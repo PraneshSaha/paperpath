@@ -48,6 +48,11 @@ WHITELIST: dict[str, str] = {
     "reader.annotations": "sorts one paper's annotations (tens of rows) found via ix_annotations_paper_id_page",
     "speed.pass_groups": "the Learning speed card's one grouped pass over the covering index (M15 §15.1.5); "
     "every timed slot is the input",
+    "path.expansions_by_parent": "sorts one parent's children (a handful), found via ix_paths_parent_path_id",
+    "path.progress_counts": "count(DISTINCT stage_idx) over each listed path's nodes (~100 rows a path), found "
+    "via ix_path_nodes_path_id_order_idx",
+    "carry.read_everywhere": "one pass over reading_progress (a row per paper ever opened, not per paper known) "
+    "when an expansion is created or rebuilt; each row probes ix_path_nodes_paper_id",
 }
 
 QUERIES: list[Q] = [
@@ -382,6 +387,37 @@ QUERIES: list[Q] = [
         5,
         "SELECT COUNT(*) FROM focus_slots WHERE experiment_id = ? AND slot >= ? AND slot < ?",
         ("exp-000000000001", 0, 2**40),
+    ),  # ---- M18 expand from one paper -----------------------------------------------------------------
+    Q(
+        "path.expansions_by_parent",
+        "UI",
+        20,
+        "SELECT id, title, status, seed_paper_id, json_extract(input_json, '$.direction') FROM paths "
+        "WHERE parent_path_id = ? AND extension_kind = 'expand' ORDER BY created_at",
+        (PATH,),
+    ),
+    Q(
+        "path.progress_counts",
+        "UI",
+        30,
+        "SELECT path_id, count(*), coalesce(sum(status = 'done'), 0), count(DISTINCT stage_idx) FROM path_nodes "
+        "WHERE path_id IN (?, ?, ?) GROUP BY path_id",
+        (PATH, "P000000000000001", "P000000000000002"),
+    ),
+    Q(
+        "path.progress_spine",
+        "UI",
+        30,
+        "SELECT path_id, status FROM path_nodes WHERE path_id IN (?, ?, ?) AND is_on_spine = 1 "
+        "ORDER BY path_id, order_idx",
+        (PATH, "P000000000000001", "P000000000000002"),
+    ),
+    Q(
+        "carry.read_everywhere",
+        "BG",
+        100,
+        "SELECT p.id, p.title, p.year, rp.finished_at FROM reading_progress rp JOIN papers p ON p.id = rp.paper_id "
+        "WHERE rp.finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM path_nodes n WHERE n.paper_id = p.id)",
     ),
 ]
 

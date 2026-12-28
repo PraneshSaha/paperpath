@@ -194,6 +194,7 @@ class Paths(SQLModel, table=True):
     dims_status: str | None = Field(default=None)
     dims_job_id: str | None = Field(default=None)
     dims_error: str | None = Field(default=None)
+    seed_paper_id: int | None = Field(default=None)
 
 
 class PathBuildSteps(SQLModel, table=True):
